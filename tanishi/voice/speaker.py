@@ -19,6 +19,7 @@ from typing import Optional, Callable
 from dataclasses import dataclass
 
 from tanishi.config.models import OPENAI_TTS
+from tanishi.core.privacy import cloud_block_reason
 
 
 @dataclass
@@ -134,7 +135,7 @@ class TanishiSpeaker:
 
     async def precache_fillers(self):
         """Pre-generate filler audio files for instant playback. Call once at startup."""
-        if self.backend != "openai" or not self._openai_key:
+        if self.backend != "openai" or not self._openai_key or cloud_block_reason():
             return
 
         import httpx
@@ -205,7 +206,10 @@ class TanishiSpeaker:
             clean = self._clean_for_speech(text)
             if not clean.strip():
                 return
-            if self.backend == "openai":
+            if self.backend in ("openai", "edge-tts") and cloud_block_reason():
+                # A reply can quote the user, so it goes to the local voice or stays silent.
+                await asyncio.to_thread(self._speak_locally, clean)
+            elif self.backend == "openai":
                 await self._speak_openai(clean)
             elif self.backend == "edge-tts":
                 await self._speak_edge_tts(clean)
@@ -214,6 +218,16 @@ class TanishiSpeaker:
         finally:
             self._is_speaking = False
             self._stop_requested = False
+
+    def _speak_locally(self, text: str):
+        try:
+            import pyttsx3
+
+            engine = pyttsx3.init()
+            engine.say(text)
+            engine.runAndWait()
+        except Exception:
+            self._status("No local voice available: install pyttsx3 to hear replies in privacy or offline mode.")
 
     async def _speak_openai(self, text: str):
         """Speak using OpenAI TTS — sounds like a real person."""

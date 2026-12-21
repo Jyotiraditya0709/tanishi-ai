@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 import anthropic
 
 from tanishi.config.models import CLAUDE_DEFAULT
+from tanishi.core.privacy import cloud_block_reason, ensure_cloud_allowed
 from tanishi.tools.registry import ToolDefinition
 
 
@@ -167,6 +168,7 @@ class MultiAgentEngine:
             prompt = f"Previous agents' results for context:\n\n{context}\n\n---\n\nYour task: {task}"
 
         try:
+            ensure_cloud_allowed()
             response = self.client.messages.create(
                 model=self.model,
                 max_tokens=2000,
@@ -199,6 +201,7 @@ class MultiAgentEngine:
     async def decompose_task(self, task: str) -> dict:
         """Use Claude to break a complex task into agent subtasks."""
         try:
+            ensure_cloud_allowed()
             response = self.client.messages.create(
                 model=self.model,
                 max_tokens=1000,
@@ -351,6 +354,8 @@ def _get_engine():
 
 async def multi_agent_task(task: str) -> str:
     """Execute a complex task using multiple specialist agents working in parallel."""
+    if reason := cloud_block_reason():
+        return f"Specialist agents run on a cloud model, and {reason}."
     engine = _get_engine()
     if not engine:
         return "Multi-agent needs ANTHROPIC_API_KEY in .env"
@@ -380,6 +385,8 @@ async def multi_agent_task(task: str) -> str:
 
 async def spawn_agent(role: str, task: str) -> str:
     """Spawn a single specialist agent for a focused task."""
+    if reason := cloud_block_reason():
+        return f"Specialist agents run on a cloud model, and {reason}."
     engine = _get_engine()
     if not engine:
         return "Needs ANTHROPIC_API_KEY"

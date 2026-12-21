@@ -2,9 +2,13 @@ import os
 import asyncio
 
 from tanishi.config.models import CLAUDE_DEFAULT
+from tanishi.core.privacy import cloud_block_reason
 
 
 async def summarize_clipboard() -> str:
+    if reason := cloud_block_reason():
+        return f"The clipboard summary uses a cloud model, and {reason}."
+
     try:
         import pyperclip
     except Exception:

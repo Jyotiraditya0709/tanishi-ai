@@ -12,6 +12,7 @@ from datetime import datetime
 from pathlib import Path
 
 from tanishi.config.models import CLAUDE_DEFAULT
+from tanishi.core.privacy import ensure_cloud_allowed
 from tanishi.tools.registry import ToolDefinition
 
 
@@ -59,6 +60,7 @@ async def take_screenshot(question: str = "What's on my screen?") -> str:
 async def _analyze_with_vision(img_b64: str, question: str) -> str:
     """Send compressed screenshot to Claude Vision."""
     try:
+        ensure_cloud_allowed()
         import anthropic
         client = anthropic.Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY", ""))
 

@@ -18,6 +18,8 @@ import struct
 import wave
 from pathlib import Path
 
+from tanishi.core.privacy import cloud_block_reason
+
 PICOVOICE_KEY = os.getenv("PICOVOICE_ACCESS_KEY", "")
 CUSTOM_KEYWORD_PATH = os.getenv("TANISHI_KEYWORD_PATH", "")
 
@@ -46,6 +48,10 @@ def _pcm_to_wav_bytes(pcm_bytes: bytes, sample_rate: int) -> bytes:
 def _on_wake_default(recorder, porcupine) -> None:
     """Default handler: acknowledge, record 6s, transcribe, route through brain."""
     from tanishi.proactive.proactive_speak import speak_raw, speak_through_brain
+
+    if reason := cloud_block_reason():
+        speak_raw(f"I can't take voice commands while {reason}, sir. Speech recognition is a cloud service.")
+        return
 
     speak_raw("Yes, sir?")
 

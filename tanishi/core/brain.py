@@ -25,6 +25,7 @@ from tanishi.config import routing as routing_cfg
 from tanishi.core import get_config
 from tanishi.core_state.events import emit, task_scope
 from tanishi.core.personality import get_system_prompt
+from tanishi.core.privacy import cloud_block_reason, ensure_cloud_allowed
 from tanishi.memory.manager import MemoryManager
 from tanishi.tools.registry import ToolRegistry, ToolResult
 
@@ -172,10 +173,14 @@ class TanishiBrain:
                     "Offline mode is enabled but Ollama is not running. Start Ollama first."
                 )
             return "ollama"
+        if self.config.privacy_mode:
+            if not self.ollama_available:
+                raise RuntimeError(
+                    "Privacy mode is on but Ollama is not running. Start Ollama, or turn privacy mode off."
+                )
+            return "ollama"
         if self._needs_realtime_tools(user_input) and self.claude_client:
             return "claude"
-        if self.config.privacy_mode and self.ollama_available:
-            return "ollama"
         if should_use_local(user_input, self.config) and self.ollama_available:
             return "ollama"
         if (
@@ -344,7 +349,7 @@ class TanishiBrain:
         system_prompt = self._system_prompt(user_input, mood, style, extra_context)
         recent = self.conversation_history[-self.config.max_conversation_history:]
         history = "\n".join(f"{m.role}: {m.content}" for m in recent if m.role in ("user", "assistant"))
-        personal = bool(getattr(self.config, "privacy_mode", False)) or classify_sensitivity(user_input) == "high"
+        personal = bool(cloud_block_reason(self.config)) or classify_sensitivity(user_input) == "high"
         try:
             from tanishi.substrate import loop as substrate_loop
             from tanishi.substrate import router
@@ -386,6 +391,7 @@ class TanishiBrain:
                 if resp.failed:
                     raise RuntimeError(resp.error or "local model failed")
                 return resp.content
+            ensure_cloud_allowed(self.config)
             client = getattr(self, "claude_client", None)
             if client is None:
                 raise RuntimeError("no Claude client configured")
@@ -435,6 +441,7 @@ class TanishiBrain:
         self, system_prompt: str, messages: list[dict], user_input: str
     ) -> BrainResponse:
         """Claude with full agentic tool use loop."""
+        ensure_cloud_allowed(self.config)
         tools = self.tool_registry.get_claude_tools()
         total_in = 0
         total_out = 0

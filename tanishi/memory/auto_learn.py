@@ -18,6 +18,7 @@ from datetime import datetime
 from typing import Optional
 
 from tanishi.config.models import CLAUDE_DEFAULT
+from tanishi.core.privacy import cloud_block_reason
 from tanishi.memory.manager import MemoryManager, MemoryEntry
 
 
@@ -70,6 +71,10 @@ class AutoMemory:
         Returns list of newly stored memories.
         """
         if not self.enabled or not self.claude_client:
+            return []
+
+        # The extractor is a cloud model: in privacy or offline mode nothing is learned automatically.
+        if cloud_block_reason():
             return []
 
         # Skip very short exchanges (greetings, etc.)

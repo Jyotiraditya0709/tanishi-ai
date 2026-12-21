@@ -22,6 +22,7 @@ import asyncio
 import os
 
 from tanishi.config.models import OPENAI_TTS, OPENAI_TTS_VOICE_DEFAULT
+from tanishi.core.privacy import cloud_block_reason
 import tempfile
 import threading
 from pathlib import Path
@@ -105,6 +106,10 @@ def _openai_tts_to_file(text: str, voice: str = OPENAI_TTS_VOICE_DEFAULT) -> str
     is a she. Override with env var TANISHI_VOICE if you want something else.
     Valid voices: alloy, echo, fable, onyx, nova, shimmer
     """
+    if reason := cloud_block_reason():
+        print(f"[proactive_speak] {reason}, skipping OpenAI TTS")
+        return None
+
     if not OPENAI_KEY:
         print("[proactive_speak] no OPENAI_API_KEY, skipping OpenAI TTS")
         return None
