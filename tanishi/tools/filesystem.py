@@ -10,7 +10,7 @@ import json
 from pathlib import Path
 from datetime import datetime
 
-from tanishi.tools.registry import ToolDefinition
+from tanishi.tools.registry import ToolDefinition, ToolFailure
 
 
 async def read_file(path: str) -> str:
@@ -18,18 +18,18 @@ async def read_file(path: str) -> str:
     try:
         p = Path(path).expanduser().resolve()
         if not p.exists():
-            return f"File not found: {path}"
+            return ToolFailure(f"File not found: {path}")
         if not p.is_file():
-            return f"Not a file: {path}"
+            return ToolFailure(f"Not a file: {path}")
         if p.stat().st_size > 1_000_000:  # 1MB limit
-            return f"File too large ({p.stat().st_size} bytes). I read fast, but not THAT fast."
+            return ToolFailure(f"File too large ({p.stat().st_size} bytes). I read fast, but not THAT fast.")
 
         content = p.read_text(encoding="utf-8", errors="replace")
         return f"Contents of {path} ({len(content)} chars):\n\n{content}"
     except PermissionError:
-        return f"Permission denied: {path}. Even I have limits."
+        return ToolFailure(f"Permission denied: {path}. Even I have limits.")
     except Exception as e:
-        return f"Error reading {path}: {str(e)}"
+        return ToolFailure(f"Error reading {path}: {str(e)}")
 
 
 async def write_file(path: str, content: str, mode: str = "write") -> str:
@@ -47,9 +47,9 @@ async def write_file(path: str, content: str, mode: str = "write") -> str:
             return f"Written {len(content)} chars to {path}"
 
     except PermissionError:
-        return f"Permission denied: {path}"
+        return ToolFailure(f"Permission denied: {path}")
     except Exception as e:
-        return f"Error writing {path}: {str(e)}"
+        return ToolFailure(f"Error writing {path}: {str(e)}")
 
 
 async def list_directory(path: str = ".", pattern: str = "*", max_items: int = 50) -> str:
@@ -57,9 +57,9 @@ async def list_directory(path: str = ".", pattern: str = "*", max_items: int = 5
     try:
         p = Path(path).expanduser().resolve()
         if not p.exists():
-            return f"Directory not found: {path}"
+            return ToolFailure(f"Directory not found: {path}")
         if not p.is_dir():
-            return f"Not a directory: {path}"
+            return ToolFailure(f"Not a directory: {path}")
 
         items = []
         for item in sorted(p.glob(pattern))[:max_items]:
@@ -76,9 +76,9 @@ async def list_directory(path: str = ".", pattern: str = "*", max_items: int = 5
         return header + "\n".join(items)
 
     except PermissionError:
-        return f"Permission denied: {path}"
+        return ToolFailure(f"Permission denied: {path}")
     except Exception as e:
-        return f"Error listing {path}: {str(e)}"
+        return ToolFailure(f"Error listing {path}: {str(e)}")
 
 
 async def search_files(directory: str = ".", pattern: str = "*.py", text: str = "", max_results: int = 20) -> str:
@@ -116,7 +116,7 @@ async def search_files(directory: str = ".", pattern: str = "*.py", text: str = 
         return f"Found {len(results)} results:\n" + "\n".join(results)
 
     except Exception as e:
-        return f"Search error: {str(e)}"
+        return ToolFailure(f"Search error: {str(e)}")
 
 
 def get_filesystem_tools() -> list[ToolDefinition]:

@@ -31,7 +31,7 @@ import anthropic
 
 from tanishi.config.models import CLAUDE_DEFAULT
 from tanishi.core.privacy import cloud_block_reason, ensure_cloud_allowed
-from tanishi.tools.registry import ToolDefinition
+from tanishi.tools.registry import ToolDefinition, ToolFailure
 
 
 # ============================================================
@@ -355,10 +355,10 @@ def _get_engine():
 async def multi_agent_task(task: str) -> str:
     """Execute a complex task using multiple specialist agents working in parallel."""
     if reason := cloud_block_reason():
-        return f"Specialist agents run on a cloud model, and {reason}."
+        return ToolFailure(f"Specialist agents run on a cloud model, and {reason}.")
     engine = _get_engine()
     if not engine:
-        return "Multi-agent needs ANTHROPIC_API_KEY in .env"
+        return ToolFailure("Multi-agent needs ANTHROPIC_API_KEY in .env")
 
     status_lines = []
     engine.on_status = lambda msg: status_lines.append(msg)
@@ -380,27 +380,29 @@ async def multi_agent_task(task: str) -> str:
     for line in status_lines:
         output.append(f"  {line}")
 
-    return "\n".join(output)
+    text = "\n".join(output)
+    return text if any(r["success"] for r in result["results"]) else ToolFailure(text)
 
 
 async def spawn_agent(role: str, task: str) -> str:
     """Spawn a single specialist agent for a focused task."""
     if reason := cloud_block_reason():
-        return f"Specialist agents run on a cloud model, and {reason}."
+        return ToolFailure(f"Specialist agents run on a cloud model, and {reason}.")
     engine = _get_engine()
     if not engine:
-        return "Needs ANTHROPIC_API_KEY"
+        return ToolFailure("Needs ANTHROPIC_API_KEY")
 
     if role not in AGENT_ROLES:
-        return f"Unknown role: {role}. Available: {', '.join(AGENT_ROLES.keys())}"
+        return ToolFailure(f"Unknown role: {role}. Available: {', '.join(AGENT_ROLES.keys())}")
 
     config = AGENT_ROLES[role]
     result = await engine._call_agent(role, task)
 
-    return (
+    text = (
         f"{config['emoji']} **{config['name']}** ({result.time_ms:.0f}ms, {result.tokens_used} tokens):\n\n"
         f"{result.output}"
     )
+    return text if result.success else ToolFailure(text)
 
 
 # ============================================================

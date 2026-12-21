@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Optional
 from datetime import datetime
 
-from tanishi.tools.registry import ToolDefinition
+from tanishi.tools.registry import ToolDefinition, ToolFailure
 
 
 # ============================================================
@@ -125,7 +125,7 @@ async def browse_url(url: str) -> str:
         return f"Page: {title}\nURL: {url_final}\n\nContent:\n{content[:4000]}"
 
     except Exception as e:
-        return f"Failed to open {url}: {str(e)}"
+        return ToolFailure(f"Failed to open {url}: {str(e)}")
 
 
 async def browser_search(query: str, engine: str = "google") -> str:
@@ -225,7 +225,7 @@ async def browser_search(query: str, engine: str = "google") -> str:
             return "\n".join(output)
 
     except Exception as e:
-        return f"Browser search failed: {str(e)}"
+        return ToolFailure(f"Browser search failed: {str(e)}")
 
 
 async def click_element(selector: str = "", text: str = "") -> str:
@@ -233,7 +233,7 @@ async def click_element(selector: str = "", text: str = "") -> str:
     selector = (selector or "").strip()
     text = (text or "").strip()
     if not selector and not text:
-        return "Error: Provide either 'selector' (CSS) or 'text' (visible label)."
+        return ToolFailure("Error: Provide either 'selector' (CSS) or 'text' (visible label).")
     try:
         page = await BrowserManager.get_page()
 
@@ -250,7 +250,7 @@ async def click_element(selector: str = "", text: str = "") -> str:
         return f"Clicked. Now on: {title} ({page.url})"
 
     except Exception as e:
-        return f"Click failed: {str(e)}"
+        return ToolFailure(f"Click failed: {str(e)}")
 
 
 async def fill_form(selector: str, value: str) -> str:
@@ -260,7 +260,7 @@ async def fill_form(selector: str, value: str) -> str:
         await page.fill(selector, value, timeout=5000)
         return f"Filled '{selector}' with '{value[:50]}'"
     except Exception as e:
-        return f"Fill failed: {str(e)}"
+        return ToolFailure(f"Fill failed: {str(e)}")
 
 
 async def get_page_info() -> str:
@@ -334,7 +334,7 @@ async def get_page_info() -> str:
         return "\n".join(output)
 
     except Exception as e:
-        return f"Page info error: {str(e)}"
+        return ToolFailure(f"Page info error: {str(e)}")
 
 
 async def page_screenshot() -> str:
@@ -351,7 +351,7 @@ async def page_screenshot() -> str:
         return f"Browser screenshot saved to {path}"
 
     except Exception as e:
-        return f"Screenshot failed: {str(e)}"
+        return ToolFailure(f"Screenshot failed: {str(e)}")
 
 
 async def browser_back() -> str:
@@ -362,7 +362,7 @@ async def browser_back() -> str:
         title = await page.title()
         return f"Went back to: {title} ({page.url})"
     except Exception as e:
-        return f"Back failed: {str(e)}"
+        return ToolFailure(f"Back failed: {str(e)}")
 
 
 async def scroll_page(direction: str = "down") -> str:
@@ -376,7 +376,7 @@ async def scroll_page(direction: str = "down") -> str:
         await page.wait_for_timeout(500)
         return f"Scrolled {direction}"
     except Exception as e:
-        return f"Scroll failed: {str(e)}"
+        return ToolFailure(f"Scroll failed: {str(e)}")
 
 
 async def close_browser() -> str:

@@ -3,16 +3,17 @@ import asyncio
 
 from tanishi.config.models import CLAUDE_DEFAULT
 from tanishi.core.privacy import cloud_block_reason
+from tanishi.tools.registry import ToolFailure
 
 
 async def summarize_clipboard() -> str:
     if reason := cloud_block_reason():
-        return f"The clipboard summary uses a cloud model, and {reason}."
+        return ToolFailure(f"The clipboard summary uses a cloud model, and {reason}.")
 
     try:
         import pyperclip
     except Exception:
-        return "pyperclip is not installed; cannot read clipboard."
+        return ToolFailure("pyperclip is not installed; cannot read clipboard.")
 
     text = (pyperclip.paste() or "").strip()
     if not text:
@@ -29,7 +30,7 @@ async def summarize_clipboard() -> str:
 
         api_key = os.getenv("ANTHROPIC_API_KEY", "")
         if not api_key:
-            return "ANTHROPIC_API_KEY not set; cannot summarize clipboard."
+            return ToolFailure("ANTHROPIC_API_KEY not set; cannot summarize clipboard.")
         client = anthropic.Anthropic(api_key=api_key)
         msg = await asyncio.to_thread(
             client.messages.create,
@@ -39,4 +40,4 @@ async def summarize_clipboard() -> str:
         )
         return msg.content[0].text.strip()
     except Exception as e:
-        return f"Clipboard summarize failed: {e}"
+        return ToolFailure(f"Clipboard summarize failed: {e}")

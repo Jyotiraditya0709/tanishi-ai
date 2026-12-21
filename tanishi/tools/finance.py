@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Optional
 from dataclasses import dataclass, field
 
-from tanishi.tools.registry import ToolDefinition
+from tanishi.tools.registry import ToolDefinition, ToolFailure
 
 
 # ============================================================
@@ -357,7 +357,7 @@ async def parse_transaction(text: str) -> str:
     parsed = parse_bank_sms(text)
 
     if not parsed:
-        return "Couldn't parse that transaction. Try: 'spent 500 on dinner' or paste a bank SMS."
+        return ToolFailure("Couldn't parse that transaction. Try: 'spent 500 on dinner' or paste a bank SMS.")
 
     if parsed["type"] == "credit":
         return f"Detected CREDIT of ₹{parsed['amount']:,.0f} from {parsed.get('description', 'unknown')}. I only track expenses — credits are good news, enjoy!"
@@ -418,7 +418,7 @@ async def set_budget(category: str, amount: float) -> str:
     """Set a monthly budget for a category."""
     db = _get_db()
     if category not in CATEGORIES:
-        return f"Unknown category: {category}. Available: {', '.join(CATEGORIES.keys())}"
+        return ToolFailure(f"Unknown category: {category}. Available: {', '.join(CATEGORIES.keys())}")
     db.set_budget(category, amount)
     return f"Budget set: ₹{amount:,.0f}/month for {category}"
 

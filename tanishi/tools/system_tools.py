@@ -14,7 +14,7 @@ import asyncio
 from datetime import datetime
 from pathlib import Path
 
-from tanishi.tools.registry import ToolDefinition
+from tanishi.tools.registry import ToolDefinition, ToolFailure
 
 
 async def run_command(command: str, timeout: int = 30) -> str:
@@ -39,7 +39,7 @@ async def run_command(command: str, timeout: int = 30) -> str:
             )
         except asyncio.TimeoutError:
             process.kill()
-            return f"Command timed out after {timeout}s. Either it's stuck or you're mining Bitcoin."
+            return ToolFailure(f"Command timed out after {timeout}s. Either it's stuck or you're mining Bitcoin.")
 
         output = stdout.decode("utf-8", errors="replace").strip()
         errors = stderr.decode("utf-8", errors="replace").strip()
@@ -52,10 +52,12 @@ async def run_command(command: str, timeout: int = 30) -> str:
         if process.returncode != 0:
             result_parts.append(f"Exit code: {process.returncode}")
 
+        if process.returncode != 0:
+            return ToolFailure("\n\n".join(result_parts))
         return "\n\n".join(result_parts) if result_parts else "Command completed with no output."
 
     except Exception as e:
-        return f"Command failed: {str(e)}"
+        return ToolFailure(f"Command failed: {str(e)}")
 
 
 async def get_system_info() -> str:

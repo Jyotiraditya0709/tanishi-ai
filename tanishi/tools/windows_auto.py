@@ -12,7 +12,7 @@ import subprocess
 import asyncio
 from pathlib import Path
 
-from tanishi.tools.registry import ToolDefinition
+from tanishi.tools.registry import ToolDefinition, ToolFailure
 
 
 # ============================================================
@@ -85,7 +85,7 @@ async def open_app(app_name: str) -> str:
     except asyncio.TimeoutError:
         return f"Opened {app_name} (still loading)"
     except Exception as e:
-        return f"Failed to open {app_name}: {str(e)}"
+        return ToolFailure(f"Failed to open {app_name}: {str(e)}")
 
 
 async def open_url(url: str) -> str:
@@ -95,7 +95,7 @@ async def open_url(url: str) -> str:
         webbrowser.open(url)
         return f"Opened {url} in browser"
     except Exception as e:
-        return f"Failed to open URL: {str(e)}"
+        return ToolFailure(f"Failed to open URL: {str(e)}")
 
 
 # ============================================================
@@ -121,7 +121,7 @@ async def get_clipboard() -> str:
             content = subprocess.check_output(["xclip", "-selection", "clipboard", "-o"]).decode()
             return f"Clipboard contents:\n{content[:2000]}"
     except Exception as e:
-        return f"Can't read clipboard: {str(e)}"
+        return ToolFailure(f"Can't read clipboard: {str(e)}")
 
 
 async def set_clipboard(text: str) -> str:
@@ -142,7 +142,7 @@ async def set_clipboard(text: str) -> str:
             await process.communicate()
             return f"Copied to clipboard ({len(text)} chars)"
     except Exception as e:
-        return f"Clipboard error: {str(e)}"
+        return ToolFailure(f"Clipboard error: {str(e)}")
 
 
 # ============================================================
@@ -170,7 +170,7 @@ async def list_processes(filter_name: str = "") -> str:
             stdout, _ = await process.communicate()
             return stdout.decode()
     except Exception as e:
-        return f"Process list error: {str(e)}"
+        return ToolFailure(f"Process list error: {str(e)}")
 
 
 async def kill_process(name: str) -> str:
@@ -190,7 +190,7 @@ async def kill_process(name: str) -> str:
             await process.communicate()
             return f"Killed {name}"
     except Exception as e:
-        return f"Kill error: {str(e)}"
+        return ToolFailure(f"Kill error: {str(e)}")
 
 
 # ============================================================
@@ -202,7 +202,7 @@ async def control_system(action: str) -> str:
     action = action.lower().strip()
 
     if platform.system() != "Windows":
-        return "System control only works on Windows currently."
+        return ToolFailure("System control only works on Windows currently.")
 
     commands = {
         "lock": 'rundll32.exe user32.dll,LockWorkStation',
@@ -218,9 +218,9 @@ async def control_system(action: str) -> str:
             await process.communicate()
             return f"Done: {action}"
         except Exception as e:
-            return f"Failed: {str(e)}"
+            return ToolFailure(f"Failed: {str(e)}")
 
-    return f"Unknown action: {action}. Available: {', '.join(commands.keys())}"
+    return ToolFailure(f"Unknown action: {action}. Available: {', '.join(commands.keys())}")
 
 
 def get_windows_tools() -> list[ToolDefinition]:

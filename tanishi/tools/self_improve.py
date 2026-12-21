@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
-from tanishi.tools.registry import ToolDefinition
+from tanishi.tools.registry import ToolDefinition, ToolFailure
 
 
 @dataclass
@@ -142,7 +142,7 @@ async def scan_github_trending(topic: str = "ai-agent", language: str = "", max_
             )
 
             if resp.status_code == 403:
-                return "GitHub API rate limit hit. I'm too popular for my own good. Try again in a minute."
+                return ToolFailure("GitHub API rate limit hit. I'm too popular for my own good. Try again in a minute.")
 
             data = resp.json()
 
@@ -161,7 +161,7 @@ async def scan_github_trending(topic: str = "ai-agent", language: str = "", max_
         return "\n".join(results)
 
     except Exception as e:
-        return f"GitHub scan failed: {str(e)}"
+        return ToolFailure(f"GitHub scan failed: {str(e)}")
 
 
 async def scan_for_improvements(focus: str = "personal AI assistant tools") -> str:
@@ -179,11 +179,16 @@ async def scan_for_improvements(focus: str = "personal AI assistant tools") -> s
 
     all_results = [f"Self-Improvement Scan Report — {datetime.now().strftime('%Y-%m-%d %H:%M')}\n"]
     all_results.append(f"Focus: {focus}\n")
+    failed = 0
 
     for topic, lang in searches:
         result = await scan_github_trending(topic, lang, max_results=3)
         all_results.append(result)
+        failed += isinstance(result, ToolFailure)
         all_results.append("---\n")
+
+    if failed == len(searches):
+        return ToolFailure("\n".join(all_results))
 
     all_results.append(
         "\nI've found these projects. Want me to analyze any of them in detail "

@@ -86,6 +86,14 @@ class ToolResult:
     error: str = ""
 
 
+class ToolFailure(str):
+    """What a tool returns when it could not do its job: the message, marked as a failure.
+
+    It is still a str, so a handler called directly reads the same as before. Unlike an exception it is not
+    retried, since the tool may already have acted. The registry never guesses failure from the text.
+    """
+
+
 @dataclass
 class ToolDefinition:
     """A registered tool."""
@@ -282,6 +290,10 @@ class ToolRegistry:
                     normalized = json.dumps(result, ensure_ascii=False)
                 else:
                     normalized = str(result) if not isinstance(result, str) else result
+
+                if isinstance(result, ToolFailure):
+                    return ToolResult(success=False, output="", tool_name=tool_name,
+                                      execution_time_ms=elapsed, error=str(result))
 
                 return ToolResult(
                     success=True,
