@@ -11,6 +11,8 @@ Serves the web dashboard and provides API endpoints for:
 """
 
 import os
+import re
+import hmac
 import json
 import uuid
 import asyncio
@@ -24,6 +26,8 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, FileResponse
 from pydantic import BaseModel
+from starlette.datastructures import Headers
+from starlette.responses import JSONResponse
 from typing import Optional
 
 from tanishi import __version__
@@ -116,9 +120,52 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Project Tanishi", version=__version__, lifespan=lifespan)
 
+# ============================================================
+# Access: a bearer token on every route, cross-origin from localhost only
+# ============================================================
+
+LOCAL_ORIGIN = r"https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?"
+
+
+def _token_ok(authorization: str) -> bool:
+    """True for "Bearer <TANISHI_API_TOKEN>". With no token configured nothing is accepted."""
+    expected = get_config().api_token.strip()
+    scheme, _, given = authorization.partition(" ")
+    if not expected or scheme.lower() != "bearer":
+        return False
+    return hmac.compare_digest(given.strip().encode("utf-8"), expected.encode("utf-8"))
+
+
+class RequireToken:
+    """Plain ASGI, so it covers every route: pages, assets, /docs, unknown paths and the websocket."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] not in ("http", "websocket"):
+            return await self.app(scope, receive, send)
+        headers = Headers(scope=scope)
+        allowed = _token_ok(headers.get("authorization", ""))
+        if scope["type"] == "websocket":
+            # CORS does not apply to websockets, so the origin is checked here.
+            origin = headers.get("origin")
+            if allowed and (origin is None or re.fullmatch(LOCAL_ORIGIN, origin)):
+                return await self.app(scope, receive, send)
+            await receive()  # websocket.connect; closing before accept refuses the handshake
+            return await send({"type": "websocket.close", "code": 1008, "reason": "Unauthorized"})
+        if allowed:
+            return await self.app(scope, receive, send)
+        denied = JSONResponse({"detail": "Missing or wrong bearer token"}, status_code=401,
+                              headers={"WWW-Authenticate": "Bearer"})
+        return await denied(scope, receive, send)
+
+
+# CORS is added last, so it runs first: it answers preflights, which never carry a token, and labels the 401s.
+app.add_middleware(RequireToken)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origin_regex=LOCAL_ORIGIN,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -439,6 +486,12 @@ def main():
         os.environ["TANISHI_OFFLINE"] = "1"
 
     config = get_config()
+    if not config.api_token.strip():
+        raise SystemExit(
+            "TANISHI_API_TOKEN is not set, so the API server will not start.\n"
+            'Make a token with: python -c "import secrets; print(secrets.token_urlsafe(32))"\n'
+            "and put TANISHI_API_TOKEN=<token> in .env or the environment."
+        )
     _apply_offline_overrides(config)
     print(f"\n🧠 Starting Tanishi Dashboard on http://localhost:{config.port}")
     uvicorn.run(app, host=config.host, port=config.port)
