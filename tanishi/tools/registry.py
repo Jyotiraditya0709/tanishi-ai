@@ -15,7 +15,6 @@ import asyncio
 import json
 import inspect
 import logging
-import os
 import time
 import uuid
 from typing import Any, Callable, Optional, Self
@@ -24,6 +23,7 @@ from dataclasses import dataclass, field
 from tanishi.config import tool_params as tool_cfg
 from tanishi.core_state import predictions
 from tanishi.core_state.events import current_task, emit, redact
+from tanishi import safety_switch
 from tanishi.guard import check as guard_check
 
 logger = logging.getLogger(__name__)
@@ -31,9 +31,14 @@ logger = logging.getLogger(__name__)
 # What the caller gets when a tool is refused because its tool_call event could not be written.
 EVENT_LOG_UNAVAILABLE = "Event log unavailable: the tool was not run."
 
-# The Warden gate (node W1), read once at import. Off unless TANISHI_GUARD is set, so tests and
-# dev runs need no Warden; production launchers set TANISHI_GUARD=1.
-_GUARD_ON = os.environ.get("TANISHI_GUARD", "").strip().lower() in ("1", "true", "on", "yes")
+# The Warden gate (node W1, on by default since F01). None: follow TANISHI_GUARD, read at each call
+# (tanishi/safety_switch.py: on unless explicitly 0/false/off/no). True or False forces it, for tests.
+_GUARD_ON: bool | None = None
+
+
+def guard_on() -> bool:
+    """Is the Warden gate on for this call? Off only when TANISHI_GUARD explicitly says so (or a test forces it)."""
+    return safety_switch.guard_enabled() if _GUARD_ON is None else bool(_GUARD_ON)
 
 
 def _record(kind: str, payload: dict, session_id: str | None) -> None:
@@ -214,11 +219,12 @@ class ToolRegistry:
         cancelled says nothing about the tool. An unknown name, or a tool that needs approval when there is
         no approval callback, is not predicted at all; the other refused calls leave the prediction unscored.
 
-        When the gate is on (TANISHI_GUARD=1) the Warden is asked first, before all of the above. A deny
+        When the gate is on (the default; TANISHI_GUARD=0 turns it off) the Warden is asked first, before all of the
+        above. An unreachable Warden is a deny (the guard client fails closed). A deny
         returns at once: no prediction, no events. An ask makes the call need approval, exactly like a
         requires_approval tool. actor and session_id go to the Warden only; events keep the task's session.
         """
-        if _GUARD_ON:
+        if guard_on():
             if session_id is None:
                 session_id = current_task()[1]
             # Off the event loop: a slow or hung Warden must not freeze the runtime (it times out and denies).

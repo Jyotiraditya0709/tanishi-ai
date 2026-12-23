@@ -144,8 +144,8 @@ def _watch_notifications(icon, config):
 
 
 def main():
-    from dotenv import load_dotenv
-    load_dotenv()
+    from tanishi.safety_switch import load_env_files_and_warn
+    load_env_files_and_warn()  # F01: cwd and repo .env only; a guard turned off is said loudly
     run_tray()
 
 
