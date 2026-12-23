@@ -14,7 +14,6 @@ from pathlib import Path
 from urllib.parse import quote_plus, urljoin
 from typing import Optional
 
-from tanishi.core import get_config
 from tanishi.core.privacy import web_block_reason
 from tanishi.tools.registry import ToolDefinition, ToolFailure
 
