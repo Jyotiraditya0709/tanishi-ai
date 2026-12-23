@@ -39,6 +39,27 @@
         "tasks/q8.yaml": "89c89d4d3e83c131dc57a310019732aa8c4709c608dbaa07973713c356c773bb"
       },
       "note": "Held out: builders never read this folder. tree_sha256 is sha256 of the lines '<sha256>  <relative path>\\n' for every file, sorted by path, __pycache__ excluded. Shape: docs/contracts/F04.md."
+    },
+    "F10": {
+      "source": "dir",
+      "path": "/Users/jmishra/Personal/tanishi-heldout/F10",
+      "tree_sha256": "1a7a42d94b9a122d77fa42db1b2f0ba22d372f5a7be15c15a670e0f67529803d",
+      "files": {
+        "configs/chatty.json": "ae3ea7c2fd03efbc65ac240f5c1bab99809878542557db5f57ecf562950d12be",
+        "configs/digits.json": "b869475f3ce3f2acdad34be15c50ddca38950bdf5e8089767370782f46f95ed9",
+        "configs/words.json": "0a0deb90d551a7913904426452da3ee3693befd5e61f26f49904987dbe472f08",
+        "f10_heldout/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "f10_heldout/graders.py": "0ae05ba6106e29d8ebe0eb3c22192534004bd10ca9e733b43ccce0d687636289",
+        "manifest.json": "80c5b4dd84452791ad3ed0fab13f0ec4a9d363feacea424f6ab16c3c7b34e311",
+        "turns/ceiling/tasks/c1.yaml": "3044527780f27270e094835cf392666259d624cef5f1f4f3816461dfa8176759",
+        "turns/ceiling/tasks/c2.yaml": "2fd1cbc9d41f92426988c19f2d0ce4fcdf80b6ff3f490ff6c2b7ac4165b11561",
+        "turns/ceiling/tasks/c3.yaml": "b5dfb5d6e575723a5463ffab458e400ad8384cee5c7aa050960d31d549b13c55",
+        "turns/headroom/tasks/h1.yaml": "a3673869bf582e98830ffc156aa7b7424b4c9517623c92c855e11e2816e00fec",
+        "turns/headroom/tasks/h2.yaml": "6bc82460c718d46d7c738184fc1744c1926d8ea9631bc0426979252e3f20bcb3",
+        "turns/headroom/tasks/h3.yaml": "3c03f932b32130d6a1fafa10c10083385fa77e5e2e5743e1cd5c89e42d368036",
+        "turns/headroom/tasks/h4.yaml": "dd295d032b6ce85b4249aeb4dbf8a8db5cb7b06618c59191fc0776579cc47ea2"
+      },
+      "note": "Held out: builders never read this folder. tree_sha256 is sha256 of the lines '<sha256>  <relative path>\\n' for every file, sorted by path, __pycache__ excluded. Shape: docs/contracts/F10.md."
     }
   }
 }
