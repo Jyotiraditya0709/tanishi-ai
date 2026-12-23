@@ -5,3 +5,4 @@ Release a claim by deleting its line in the commit that finishes or parks the en
 
 | Entry | Role | Branch | Claimed |
 | --- | --- | --- | --- |
+| F06 | builder | agent/publish/f06 | 2026-12-24 |
