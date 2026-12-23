@@ -258,3 +258,55 @@ def test_mcp_success_and_unknown_server(monkeypatch):
     assert run(call, {})[0].output == "fine"
     monkeypatch.setattr(mcp_client, "_get_manager", lambda: manager)
     assert_failed(run(mcp_client.mcp_connect, {"server_name": "nope"}), "Unknown server")
+
+
+# --- exit code 1 from a search or a comparison is an answer, not a failure -----------------------
+
+@pytest.fixture
+def files(tmp_path, monkeypatch):
+    (tmp_path / "a.txt").write_text("apple\n")
+    (tmp_path / "b.txt").write_text("banana\n")
+    (tmp_path / "locked.txt").write_text("x\n")
+    (tmp_path / "locked.txt").chmod(0)
+    bin_dir = tmp_path / "bin"  # a stand-in rg that behaves like the real one, so the test needs no ripgrep
+    bin_dir.mkdir()
+    (bin_dir / "rg").write_text('#!/bin/sh\n[ -r "$2" ] || { echo "rg: $2: No such file" >&2; exit 2; }\n'
+                                'grep -- "$1" "$2"\n')
+    (bin_dir / "rg").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{__import__('os').environ['PATH']}")
+    monkeypatch.chdir(tmp_path)
+    yield tmp_path
+    (tmp_path / "locked.txt").chmod(0o644)
+
+
+@pytest.mark.parametrize("command", [
+    "grep cherry a.txt", "grep -q cherry a.txt", "egrep 'cherry|plum' a.txt", "rg cherry a.txt",
+    "diff a.txt b.txt", "/usr/bin/grep cherry a.txt", "LC_ALL=C grep cherry a.txt", "cd . && grep cherry a.txt",
+])
+def test_no_matches_or_differences_are_a_success(files, command):
+    result, event = run(system_tools.run_command, {"command": command})
+    assert result.success and event["success"] is True
+    assert "Exit code: 1" in result.output and result.error == ""
+
+
+def test_a_difference_keeps_the_diff(files):
+    result, _ = run(system_tools.run_command, {"command": "diff a.txt b.txt"})
+    assert result.success and "apple" in result.output and "banana" in result.output
+
+
+@pytest.mark.parametrize("command, text", [
+    ("grep cherry missing.txt", "Exit code: 2"),
+    ("grep cherry locked.txt", "Exit code: 2"),
+    ("rg cherry missing.txt", "Exit code: 2"),
+    ("diff a.txt missing.txt", "Exit code: 2"),
+    ("grep -E '(' a.txt", "Exit code: 2"),
+    ("grep apple a.txt | false", "Exit code: 1"),  # the pipeline's status is false's, not grep's
+    ("grep cherry a.txt; false", "Exit code: 1"),
+    ("ls missing.txt", "Exit code:"),
+    ("sh -c 'exit 1'", "Exit code: 1"),
+    ("echo grep; exit 1", "Exit code: 1"),
+])
+def test_real_errors_stay_failures(files, command, text):
+    result, event = run(system_tools.run_command, {"command": command})
+    assert (result.success, event["success"]) == (False, False)
+    assert text in result.error
