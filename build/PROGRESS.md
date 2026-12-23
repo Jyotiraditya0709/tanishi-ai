@@ -49,11 +49,22 @@ Rewritten, not appended. Last update: 2026-12-24, lead.
 - D13: an entry verified before F09's mutation tooling exists stays passes=false, recorded as "verified, awaiting
   mutation strength", until rule 3 can be checked.
 
+- D14: when a merge removes a seam a breaker test patched (F08 removed web_search.get_config), the lead repoints that
+  setup line at the new seam with the same intent; assertions never change.
+- D15: a breaker test whose precondition only holds on one OS is made portable by the lead (F02 probe name
+  '[f]02_nomatch_...', since Linux pkill -f also matches its parent shell); assertions never change.
+
 ## Incidents
 - 2026-12-24: PR #38 was merged while its CI check was still pending (`gh pr checks --watch` returned early). The run then
   failed on one timing test, tests/substrate/test_state_redteam2.py::test_r2_redaction_does_not_hang_on_adversarial_text
   (1.46 s against a 1.0 s bound on the CI runner); the PR changed no product code. Fix: merges now wait on
   build/ci_wait.sh, which exits 0 only when every check has finished and passed.
+
+- 2026-12-24: two exam-fix agents shared one scratch file name in the session scratchpad. The F02 examiner's script ran
+  against the F05 examiner's worktree and removed its .git link and files. F05's work was already pushed (PR #60), so
+  nothing was lost. Fix: every agent works only in its own scratch subfolder (field guide).
+- 2026-12-24: the F08 examiner squashed onto a moved origin/main and pushed a commit that reverted F01 files to its own
+  branch, then force-pushed a clean commit with --force-with-lease minutes later. main was never affected.
 
 ## Needs the owner
 - F01: apply build/owner-patches/F01-warden-spend-nan.patch and F01-warden-killswitch-honest.patch to
