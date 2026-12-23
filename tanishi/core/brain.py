@@ -14,6 +14,7 @@ import logging
 import os
 import re
 import threading
+import time
 import uuid
 import warnings
 import httpx
@@ -23,6 +24,7 @@ from dataclasses import dataclass, field
 
 from tanishi.config import routing as routing_cfg
 from tanishi.core import get_config
+from tanishi.core.chat_context import saved_facts_context
 from tanishi.core_state.events import emit, task_scope
 from tanishi.core.personality import get_system_prompt
 from tanishi.core.privacy import cloud_block_reason, ensure_cloud_allowed
@@ -52,6 +54,16 @@ def _substrate_enabled() -> bool:
     return os.environ.get("TANISHI_SUBSTRATE", "").strip() == "1"
 
 
+class NoModelAvailableError(RuntimeError):
+    """No model can answer: no API key and no local model reachable, or offline/privacy mode with the local model
+    down. The message says which and what to do. Entry points report it as a clear error (the API answers 503),
+    never as a crash."""
+
+
+# How long a turn waits for the user's verdict before it can no longer become a skill.
+SKILL_CANDIDATE_TTL_S = 30 * 60
+
+
 @dataclass
 class Message:
     role: str
@@ -70,6 +82,7 @@ class BrainResponse:
     tools_used: list[str] = field(default_factory=list)
     canvas_frames: list[dict] = field(default_factory=list)
     error: str = ""  # set when the model call failed and `content` is only an apology
+    tools_failed: list[str] = field(default_factory=list)  # the tool calls in this turn that did not succeed
 
     @property
     def failed(self) -> bool:
@@ -175,13 +188,13 @@ class TanishiBrain:
     def _select_model(self, user_input: str) -> str:
         if self.config.offline_mode:
             if not self.ollama_available:
-                raise RuntimeError(
+                raise NoModelAvailableError(
                     "Offline mode is enabled but Ollama is not running. Start Ollama first."
                 )
             return "ollama"
         if self.config.privacy_mode:
             if not self.ollama_available:
-                raise RuntimeError(
+                raise NoModelAvailableError(
                     "Privacy mode is on but Ollama is not running. Start Ollama, or turn privacy mode off."
                 )
             return "ollama"
@@ -209,7 +222,10 @@ class TanishiBrain:
             return "claude"
         if self.ollama_available:
             return "ollama"
-        raise RuntimeError("No LLM available!")
+        raise NoModelAvailableError(
+            "No model is available: no Anthropic API key is set (ANTHROPIC_API_KEY) and the local model "
+            f"(Ollama at {self.config.ollama_base_url}) is not reachable. Set the key or start Ollama."
+        )
 
     @staticmethod
     def _approx_prompt_tokens(text: str) -> int:
@@ -261,6 +277,7 @@ class TanishiBrain:
         session_id = getattr(self, "_active_session_id", None)
         session_id = session_id if isinstance(session_id, str) else None
         _record("task_start", {"task_id": task_id, "input": user_input, "mood": mood}, session_id)
+        self._settle_skill_candidate(user_input)
         response: BrainResponse | None = None
         error = ""
         try:
@@ -319,6 +336,10 @@ class TanishiBrain:
             pass
 
         merged_extra = extra_context.strip()
+        # F07: the facts the user saved that bear on this message. Without them the model invents an answer.
+        facts_block = saved_facts_context(getattr(self, "memory_manager", None), user_input)
+        if facts_block:
+            merged_extra = (merged_extra + "\n\n" + facts_block).strip() if merged_extra else facts_block
         if skill_block:
             merged_extra = (
                 (merged_extra + "\n\n" + skill_block).strip() if merged_extra else skill_block
@@ -425,23 +446,67 @@ class TanishiBrain:
             return False
         return True
 
+    def _skill_session_key(self) -> str:
+        session_id = getattr(self, "_active_session_id", None)
+        return session_id if isinstance(session_id, str) else ""
+
     def _schedule_skill_extraction(self, response: BrainResponse) -> None:
-        hist_snapshot = [{"role": m.role, "content": m.content} for m in self.conversation_history]
+        """Hold this turn as a skill candidate. It becomes a skill only if the user's next message in this session
+        says it was right (`_settle_skill_candidate`); a correction, a new request, or nothing at all drops it.
+
+        Only a turn that did something can be a candidate: it used tools that qualify (`should_extract_skill`) and
+        every one of its tool calls succeeded. Only this turn is kept (its request and its reply), so nothing said
+        earlier in the session, a wrong answer included, can end up in the skill."""
+        from tanishi.skills.skill_extractor import should_extract_skill
+
+        candidates: dict = self.__dict__.setdefault("_skill_candidates", {})
+        key = self._skill_session_key()
+        candidates.pop(key, None)  # a newer turn replaces an older one: the verdict that follows is about this one
         tools_used = list(response.tools_used or [])
+        if response.failed or getattr(response, "tools_failed", None) or not (response.content or "").strip():
+            return
+        history = self.conversation_history
+        if len(history) < 2 or history[-1].role != "assistant" or history[-2].role != "user":
+            return
+        turn = [{"role": "user", "content": history[-2].content},
+                {"role": "assistant", "content": history[-1].content}]
+        if not should_extract_skill(turn, tools_used):
+            return
+        candidates[key] = {"turn": turn, "tools": tools_used, "at": time.monotonic()}
+
+    def _settle_skill_candidate(self, user_input: str) -> None:
+        """Called with each new user message, before it is answered: the verdict on the turn held as a candidate."""
+        candidates = self.__dict__.get("_skill_candidates")
+        if not candidates:
+            return
+        candidate = candidates.pop(self._skill_session_key(), None)
+        if candidate is None or time.monotonic() - candidate["at"] > SKILL_CANDIDATE_TTL_S:
+            return
+        from tanishi.skills.skill_feedback import CONFIRMED, verdict
+
+        said = verdict(user_input)
+        session_id = self._skill_session_key() or None
+        _record("skill_feedback", {"verdict": said, "tools": list(candidate["tools"])}, session_id)
+        if said == CONFIRMED:
+            self._learn_skill(candidate["turn"], candidate["tools"])
+
+    @staticmethod
+    def _learn_skill(turn: list[dict], tools_used: list[str]) -> None:
+        """Distil a confirmed turn into a skill, in the background (extraction asks the local model)."""
+        turn = [dict(m) for m in turn]
+        tools_used = list(tools_used)
 
         def run() -> None:
             try:
-                from tanishi.skills.skill_extractor import extract_skill, should_extract_skill
+                from tanishi.skills.skill_extractor import extract_skill
                 from tanishi.skills.skill_store import save_skill
 
-                if not should_extract_skill(hist_snapshot, tools_used):
-                    return
-                extracted = extract_skill(hist_snapshot, tools_used)
+                extracted = extract_skill(turn, tools_used)
                 if extracted:
                     save_skill(extracted)
                     print(f"[skills] extracted new skill: '{extracted.get('title', '')}'")
-            except Exception:
-                pass
+            except Exception as e:  # noqa: BLE001 - learning is optional; never break chat for it
+                logger.warning("skill extraction failed: %s", type(e).__name__)
 
         threading.Thread(target=run, daemon=True).start()
 
@@ -454,6 +519,7 @@ class TanishiBrain:
         total_in = 0
         total_out = 0
         tools_used = []
+        tools_failed: list[str] = []
         canvas_frames: list[dict] = []
         claude_model = self._claude_model_for_input(user_input)
 
@@ -503,6 +569,8 @@ class TanishiBrain:
 
                             result = await self.tool_registry.execute(tool_name, tool_input)
                             tools_used.append(tool_name)
+                            if not result.success:
+                                tools_failed.append(tool_name)
 
                             if self._tool_status_callback:
                                 self._tool_status_callback(
@@ -550,6 +618,7 @@ class TanishiBrain:
                         tokens_out=total_out,
                         tools_used=tools_used,
                         canvas_frames=canvas_frames,
+                        tools_failed=tools_failed,
                     )
 
             return BrainResponse(
@@ -559,6 +628,7 @@ class TanishiBrain:
                 tokens_out=total_out,
                 tools_used=tools_used,
                 canvas_frames=canvas_frames,
+                tools_failed=tools_failed,
             )
 
         except anthropic.APIError as e:
