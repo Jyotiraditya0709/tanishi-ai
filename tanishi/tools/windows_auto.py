@@ -188,11 +188,13 @@ async def set_clipboard(text: str) -> str:
     try:
         command = _clipboard_command(text)
         if command is None:
-            return ToolFailure("Clipboard error: no clipboard program found (install wl-copy, xclip or xsel)")
+            return ToolFailure("Clipboard error: no clipboard program found (install wl-copy, xclip or xsel)",
+                               kind="not_found")
         argv, stdin_text = command
         code, err = await _run_program(argv, stdin_text)
         if code != 0:
-            return ToolFailure(f"Clipboard error: {argv[0]} exited with code {code}" + (f": {err}" if err else ""))
+            return ToolFailure(f"Clipboard error: {argv[0]} exited with code {code}" + (f": {err}" if err else ""),
+                               kind="nonzero_exit")
         return f"Copied to clipboard ({len(text)} chars)"
     except Exception as e:
         return ToolFailure(f"Clipboard error: {str(e) or type(e).__name__}")
@@ -227,23 +229,56 @@ async def list_processes(filter_name: str = "") -> str:
 
 
 _ERE_SPECIAL = re.compile(r"([\\.\[\]{}()*+?^$|])")
+KILL_GRACE_S = 3.0  # how long processes get to exit after SIGTERM before they are sent SIGKILL
+KILL_CONFIRM_S = 2.0  # how long to wait for them to vanish after SIGKILL
+_POLL_S = 0.1
+
+
+async def _all_gone(pattern: str, within: float) -> bool:
+    """Whether no process's command line matches `pattern` (pgrep -f) by the end of `within` seconds.
+
+    A process that has exited but is not yet reaped has no command line, so it does not match.
+    """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + within
+    while True:
+        code, _ = await _run_program(["pgrep", "-f", "--", pattern])
+        if code == 1:  # nothing matched
+            return True
+        if loop.time() >= deadline:
+            return False
+        await asyncio.sleep(_POLL_S)
 
 
 async def kill_process(name: str) -> str:
-    """Kill a process by name: every process whose command line contains `name`, as `pkill -f` does."""
+    """Kill a process by name: every process whose command line contains `name`, as `pkill -f` does.
+
+    Off Windows the matching processes get SIGTERM, then SIGKILL if they are still running after
+    KILL_GRACE_S. It reports success only once no matching process is left.
+    """
     try:
         if not isinstance(name, str) or not name.strip():
-            return ToolFailure("Kill error: a process name is required")
+            return ToolFailure("Kill error: a process name is required", kind="invalid_args")
         if platform.system() == "Windows":
             code, err = await _run_program(["taskkill", "/IM", name, "/F"])
-        else:
-            # `name` is text to find, not a pattern: escape it, and `--` keeps a leading "-" from being an option.
-            code, err = await _run_program(["pkill", "-f", "--", _ERE_SPECIAL.sub(r"\\\1", name)])
-        if code == 0:
+            if code == 0:
+                return f"Killed {name}"
+            return ToolFailure(f"Kill error: could not kill {name!r} (exit code {code})" + (f": {err}" if err else ""),
+                               kind="nonzero_exit")
+        # `name` is text to find, not a pattern: escape it, and `--` keeps a leading "-" from being an option.
+        pattern = _ERE_SPECIAL.sub(r"\\\1", name)
+        code, err = await _run_program(["pkill", "-f", "--", pattern])
+        if code == 1:
+            return ToolFailure(f"Kill error: no process matched {name!r}", kind="not_found")
+        if code != 0:
+            return ToolFailure(f"Kill error: could not kill {name!r} (exit code {code})" + (f": {err}" if err else ""),
+                               kind="nonzero_exit")
+        if await _all_gone(pattern, KILL_GRACE_S):
             return f"Killed {name}"
-        if code == 1 and platform.system() != "Windows":
-            return ToolFailure(f"Kill error: no process matched {name!r}")
-        return ToolFailure(f"Kill error: could not kill {name!r} (exit code {code})" + (f": {err}" if err else ""))
+        await _run_program(["pkill", "-KILL", "-f", "--", pattern])  # exit 1 here means it exited meanwhile
+        if await _all_gone(pattern, KILL_CONFIRM_S):
+            return f"Killed {name} (it ignored SIGTERM, so it was sent SIGKILL)"
+        return ToolFailure(f"Kill error: {name!r} is still running after SIGTERM and SIGKILL", kind="other")
     except Exception as e:
         return ToolFailure(f"Kill error: {str(e) or type(e).__name__}")
 
