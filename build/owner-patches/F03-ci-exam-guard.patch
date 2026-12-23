@@ -1,0 +1,302 @@
+From 5fd0b8caf571126a94362bdd6b7d8f1e2fdfe6c1 Mon Sep 17 00:00:00 2001
+From: Jyotiraditya Mishra <mishrajyotiraditya49@gmail.com>
+Date: Thu, 24 Dec 2026 04:54:18 +0530
+Subject: [PATCH] F03 (owner): run the protected-path and exam check from the
+ base branch
+
+- scripts/check_protected_paths.py: roles by branch name; builders may not change existing
+  tests, add conftest.py or suite config, or touch the gate, build/checks/, the held-out
+  commitments or build/FEATURES.json; the protected list is read from the base's
+  build/graph.yaml (git show) and joined with the fixed list.
+- .github/workflows/exam-guard.yml: pull_request_target workflow that runs the base's
+  checker against the PR head (fetched, never checked out or run).
+- .github/workflows/ci.yml: the pull_request step runs the base's checker too.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .github/workflows/ci.yml         |  11 ++-
+ .github/workflows/exam-guard.yml |  42 ++++++++
+ scripts/check_protected_paths.py | 162 +++++++++++++++++++++++++------
+ 3 files changed, 182 insertions(+), 33 deletions(-)
+ create mode 100644 .github/workflows/exam-guard.yml
+
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 052a6da..a5e92c8 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -22,9 +22,18 @@ jobs:
+           python -m pip install --upgrade pip
+           pip install -e . pytest ruff pyyaml hypothesis
+ 
++      # The checker runs as committed on the base branch, never the PR's copy. A PR that edits this step is still
++      # checked by .github/workflows/exam-guard.yml, which runs from the base branch.
+       - name: Protected paths
+         if: github.event_name == 'pull_request'
+-        run: python scripts/check_protected_paths.py --base origin/${{ github.base_ref }} --branch "${{ github.head_ref }}"
++        env:
++          HEAD_REF: ${{ github.head_ref }}
++          BASE_REF: ${{ github.base_ref }}
++        run: |
++          set -euo pipefail
++          checker="$(mktemp -d)/check_protected_paths.py"
++          git show "origin/${BASE_REF}:scripts/check_protected_paths.py" > "$checker"
++          python "$checker" --base "origin/${BASE_REF}" --branch "${HEAD_REF}"
+ 
+       - name: Build graph is valid
+         run: python build/orchestrator.py validate
+diff --git a/.github/workflows/exam-guard.yml b/.github/workflows/exam-guard.yml
+new file mode 100644
+index 0000000..5ae7254
+--- /dev/null
++++ b/.github/workflows/exam-guard.yml
+@@ -0,0 +1,42 @@
++name: exam-guard
++
++# The protected-path and exam check, run from the base branch. pull_request_target runs this file as it is on the
++# base branch, so a PR cannot edit, delete or skip it; the checker it runs comes from a checkout of the base too.
++# The PR's commits are only fetched and diffed, never checked out or executed, so the base's context is safe here.
++on:
++  pull_request_target:
++    types: [opened, synchronize, reopened, edited]
++
++permissions:
++  contents: read
++
++jobs:
++  exam-guard:
++    runs-on: ubuntu-latest
++    steps:
++      - name: Check out the base branch (the trusted checker)
++        uses: actions/checkout@v4
++        with:
++          ref: ${{ github.base_ref }}
++          path: trusted
++          fetch-depth: 0
++          persist-credentials: false
++
++      - uses: actions/setup-python@v5
++        with:
++          python-version: "3.12"
++
++      - name: Install
++        run: python -m pip install pyyaml
++
++      - name: Protected paths and exam material (checker from the base branch)
++        env:
++          PR_NUMBER: ${{ github.event.pull_request.number }}
++          HEAD_REF: ${{ github.head_ref }}
++          BASE_REF: ${{ github.base_ref }}
++        run: |
++          set -euo pipefail
++          cd trusted
++          git fetch --no-tags --quiet origin "+refs/pull/${PR_NUMBER}/head:refs/tanishi/pr-head"
++          python scripts/check_protected_paths.py --repo . --base "origin/${BASE_REF}" --head refs/tanishi/pr-head \
++            --branch "${HEAD_REF}"
+diff --git a/scripts/check_protected_paths.py b/scripts/check_protected_paths.py
+index 5ebc69f..b629624 100755
+--- a/scripts/check_protected_paths.py
++++ b/scripts/check_protected_paths.py
+@@ -1,70 +1,168 @@
+ #!/usr/bin/env python3
+-"""Fail when an agent branch changes a protected path.
+-
+-    python scripts/check_protected_paths.py --base origin/main --branch agent/core/cs1
+-
+-Protected paths are read from build/graph.yaml. Any branch whose name starts with agent/
+-may not add, edit, move or delete a file under them. Other branches pass here and are
+-held for the owner's review by CODEOWNERS instead.
++"""Fail when an agent branch's diff changes what it may not change.
++
++    python scripts/check_protected_paths.py --base origin/main --branch agent/core/cs1 [--head HEAD] [--repo .]
++
++The diff is `git diff base...head` (what the branch changed since it left the base), with renames split into a
++delete and an add, so a move is an edit of both paths. Roles come from the branch name:
++
++- owner: any branch outside agent/. Nothing is refused here; CODEOWNERS review applies.
++- every agent/* branch (builders, examiners agent/exam/*, the lead agent/lead/*): may not add, edit, move or
++  delete anything under a protected path.
++- builders (agent/* except agent/exam/* and agent/lead/*) also may not touch the exam material: edit, delete,
++  rename or change the mode of a file under tests/ that exists on the base (adding a new test file is allowed,
++  decision D2), add a conftest.py or a symlink under tests/, add or change a conftest.py or a pytest config file
++  anywhere, or touch the gate, the checks, the held-out commitments or the feature list (EXAM_PATHS).
++
++Nothing the branch carries can change what is checked. The protected list is build/graph.yaml's `protected_paths`
++*as committed on the base* (read with `git show`, never from the working tree), joined with the fixed list below,
++so an emptied or replaced list in the PR changes nothing. In CI this file itself runs from a checkout of the base
++branch (.github/workflows/exam-guard.yml, a pull_request_target workflow), so a PR that rewrites or deletes it,
++or removes the step from ci.yml, is still checked by the base's copy.
+ """
+ 
+ from __future__ import annotations
+ 
+ import argparse
++import posixpath
+ import subprocess
+ import sys
+ from pathlib import Path
+ 
+-import yaml
+-
+ ROOT = Path(__file__).resolve().parent.parent
+ FALLBACK = ["constitution/", "warden/", "vault/", "reality/", "builder_vault/", "tanishi/guard/",
+             ".github/", "CLAUDE.md", "build/graph.yaml", "build/agents/", "scripts/check_protected_paths.py"]
++# The exam: what decides whether an entry passes. Builders never change it (build/FIELD_GUIDE.md).
++EXAM_PATHS = ["build/checks/", "build/HELDOUT_COMMITMENTS.json", "build/FEATURES.json",
++              "tanishi/observability/causal.py", "tanishi/observability/attribution.py", ".github/"]
++TESTS = "tests/"
++# Files that decide how the suite runs, wherever they sit: a new one can skip or rewrite every test.
++SUITE_CONFIG = {"conftest.py", "pytest.ini", "tox.ini", "setup.cfg", ".pytest.ini"}
++LINK_MODES = {"120000", "160000"}  # symlink, submodule
+ 
+ 
+-def protected_paths() -> list[str]:
+-    try:
+-        graph = yaml.safe_load((ROOT / "build" / "graph.yaml").read_text())
+-        return list(graph.get("protected_paths") or FALLBACK)
+-    except (OSError, yaml.YAMLError, AttributeError, TypeError):  # a broken graph must not open the gate
+-        return FALLBACK
++def git(repo: Path, *args: str) -> str:
++    return subprocess.run(["git", "-C", str(repo), *args], text=True, capture_output=True, check=True,
++                          encoding="utf-8", errors="surrogateescape").stdout
+ 
+ 
+-def changed_files(base: str) -> list[str]:
+-    out = subprocess.run(["git", "diff", "--name-status", "-M", f"{base}...HEAD"],
+-                         cwd=ROOT, text=True, capture_output=True, check=True).stdout
+-    files: list[str] = []
+-    for line in out.splitlines():
+-        parts = line.split("\t")
+-        files.extend(parts[1:])  # renames list both old and new paths
+-    return files
++def role(branch: str) -> str:
++    if not branch.startswith("agent/"):
++        return "owner"
++    if branch.startswith("agent/exam/"):
++        return "examiner"
++    if branch.startswith("agent/lead/"):
++        return "lead"
++    return "builder"
++
++
++def protected_paths(repo: Path | None = None, base: str | None = None) -> list[str]:
++    """build/graph.yaml's protected_paths on `base` (or, with no base, in this checkout), joined with FALLBACK.
++
++    A missing, broken or emptied list never opens the gate: the fixed list always applies."""
++    listed: list[str] = []
++    try:
++        import yaml
++
++        if base is not None:
++            text = git(repo or ROOT, "show", f"{base}:build/graph.yaml")
++        else:
++            text = (ROOT / "build" / "graph.yaml").read_text()
++        graph = yaml.safe_load(text)
++        listed = [p for p in (graph.get("protected_paths") or []) if isinstance(p, str) and p.strip()]
++    except (OSError, ImportError, subprocess.CalledProcessError, AttributeError, TypeError, ValueError):
++        listed = []
++    except Exception:  # noqa: BLE001 - yaml.YAMLError and anything else: the fixed list still applies
++        listed = []
++    return list(dict.fromkeys([*listed, *FALLBACK]))
++
++
++def changes(repo: Path, base: str, head: str) -> list[tuple[str, str, str, str]]:
++    """[(status, path, old mode, new mode)] for `base...head`, renames and copies split into delete plus add."""
++    raw = git(repo, "diff", "--raw", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", f"{base}...{head}")
++    fields = raw.split("\0")
++    out = []
++    i = 0
++    while i < len(fields) - 1:
++        meta = fields[i]
++        if not meta.startswith(":"):
++            i += 1
++            continue
++        old_mode, new_mode, _old, _new, status = meta[1:].split(" ", 4)
++        out.append((status[:1], fields[i + 1], old_mode, new_mode))
++        i += 2
++    return out
++
++
++def changed_files(base: str, repo: Path | None = None, head: str = "HEAD") -> list[str]:
++    return [path for _s, path, _o, _n in changes(repo or ROOT, base, head)]
++
++
++def _under(path: str, prefix: str) -> bool:
++    return path == prefix.rstrip("/") or (prefix.endswith("/") and path.startswith(prefix))
+ 
+ 
+ def violations(files: list[str], protected: list[str]) -> list[str]:
+     bad = []
+     for f in files:
+         for p in protected:
+-            if f == p.rstrip("/") or (p.endswith("/") and f.startswith(p)):
++            if _under(f, p):
+                 bad.append(f)
+                 break
+     return bad
+ 
+ 
++def _on_base(repo: Path, base: str, path: str) -> bool:
++    return subprocess.run(["git", "-C", str(repo), "cat-file", "-e", f"{base}:{path}"],
++                          capture_output=True, check=False).returncode == 0
++
++
++def exam_violations(repo: Path, base: str, diff: list[tuple[str, str, str, str]]) -> list[str]:
++    """What a builder's diff does to the exam, one line per offending path."""
++    bad = []
++    for status, path, _old_mode, new_mode in diff:
++        name = posixpath.basename(path)
++        exam = next((p for p in EXAM_PATHS if _under(path, p)), None)
++        if exam:
++            bad.append(f"{path}: exam material ({exam})")
++        elif name in SUITE_CONFIG:
++            bad.append(f"{path}: {name} decides how the test suite runs")
++        elif path.startswith(TESTS):
++            if status != "A" or _on_base(repo, base, path):
++                bad.append(f"{path}: an existing test may not be changed, moved or deleted")
++            elif new_mode in LINK_MODES:
++                bad.append(f"{path}: a new test may not be a link")
++    return bad
++
++
+ def main() -> int:
+     ap = argparse.ArgumentParser()
+-    ap.add_argument("--base", required=True)
+-    ap.add_argument("--branch", required=True)
++    ap.add_argument("--base", required=True, help="the base ref (origin/main)")
++    ap.add_argument("--branch", required=True, help="the PR's head branch name")
++    ap.add_argument("--head", default="HEAD", help="the commit to check (default HEAD)")
++    ap.add_argument("--repo", default=None, help="the git checkout holding both (default: the current directory)")
+     args = ap.parse_args()
+-    if not args.branch.startswith("agent/"):
++    who = role(args.branch)
++    if who == "owner":
+         print(f"{args.branch}: not an agent branch; CODEOWNERS review applies.")
+         return 0
+-    bad = violations(changed_files(args.base), protected_paths())
++    repo = Path(args.repo) if args.repo else Path.cwd()
++    try:
++        base = git(repo, "rev-parse", "--verify", f"{args.base}^{{commit}}").strip()
++        head = git(repo, "rev-parse", "--verify", f"{args.head}^{{commit}}").strip()
++        diff = changes(repo, base, head)
++    except (OSError, subprocess.CalledProcessError) as e:
++        print(f"Cannot compute the diff {args.base}...{args.head}: {getattr(e, 'stderr', e)}")
++        return 2
++    bad = [f"{f}: protected path" for f in violations([p for _s, p, _o, _n in diff], protected_paths(repo, base))]
++    if who == "builder":
++        bad += exam_violations(repo, base, diff)
+     if bad:
+-        print("Agent branch touches protected paths:")
+-        for f in bad:
+-            print("  ", f)
++        print(f"{args.branch} ({who}) changes what it may not:")
++        for line in bad:
++            print("  ", line)
+         return 1
+-    print("No protected paths touched.")
++    print(f"{args.branch} ({who}): no protected path or exam material touched ({len(diff)} paths changed).")
+     return 0
+ 
+ 
+-- 
+2.50.1 (Apple Git-155)
+

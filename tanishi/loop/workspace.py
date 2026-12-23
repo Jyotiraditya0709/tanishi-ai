@@ -35,6 +35,8 @@ EXAMS = (
     # The rest of the judge: experiments.seed_scores pairs the ledger rows, and tanishi/sandbox is the default
     # workspace_factory that confines an untrusted candidate. An accepted edit to either changes every later verdict.
     "tanishi/observability/experiments.py", "tanishi/sandbox/",
+    # The need gate (F03): the held-out commitment check and the query cap the loop must pass before it builds.
+    "tanishi/needs/",
 )
 # What decides how a test suite runs, outside tests/: pytest loads conftest.py from the rootdir and every directory
 # it collects, reads its config (and `addopts`, `-p plugin`) from these files, and `python -m pytest` run from the

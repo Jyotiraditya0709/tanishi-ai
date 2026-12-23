@@ -13,10 +13,14 @@ Every heavy part is injected (the exam, tests/loop/test_runner.py at a8ec60c, su
     sealed(arm, workspace, seed) -> (score, cost) | score
     workspace_factory(repo) -> context manager yielding a copy of the repo without .git
         (None: an untrusted tanishi.sandbox.Sandbox's working copy; SandboxUnavailable is a rejection)
+    need: tanishi.needs.gate.HeldoutBinding | None     the need (F03) whose held-out set this build is bound to
 
 One run, in this order; any stage that fails ends the run as a rejection with a reason:
 
- 1. `loop_failure` event. The repo must be clean against HEAD (tracked files), HEAD is the parent.
+ 1. `loop_failure` event. With a `need` bound: the need's build gate (`tanishi.needs.gate.start_build`) must pass
+    (the held-out hash committed on the need's base ref, the folder outside every worktree and unchanged) and the
+    need must have a held-out query left, or the run is rejected before any model is called.
+    The repo must be clean against HEAD (tracked files), HEAD is the parent.
  2. analyse: the analyst's diagnosis, hypothesis and finite predicted gain (`loop_diagnosis`, `loop_hypothesis`).
     A value prediction `{"gain": predicted_gain}` about `loop:<task>` goes into the CS5 ledger before anything is built.
  3. build: the proposer edits a fresh workspace. What it changed is the diff of the workspace before and after,
@@ -29,7 +33,9 @@ One run, in this order; any stage that fails ends the run as a rejection with a 
     confirmation seed, interleaved by `observability.experiments.interleave`, each score a row in the experiments
     ledger. Then the sealed check for both arms on the same seeds. A raising or non-finite score rejects.
  6. decide: the workspaces must still hash as built (tamper check); each arm's workspace is also hashed right after
-    every scorer and sealed call on it, so every score is a score of that arm's own bytes. The gate is
+    every scorer and sealed call on it, so every score is a score of that arm's own bytes. With a `need` bound, the
+    sealed check of one run is one held-out query: it is charged to the need (gate re-run, cap enforced) before the
+    first sealed call, and a refusal rejects the run. The gate is
     `attribution.is_real_gain` on the per-seed means of the scores the collaborators returned (held in memory) over
     the tasks the candidate was not tuned on (the failing task is scored and reported but left out), once on `seeds`
     and once on the disjoint `confirm_seeds`; both must be real. The ledger rows must still equal those scores, row
@@ -64,6 +70,8 @@ from tanishi.core_state import events, predictions
 from tanishi.core_state.db import migrate, open_db
 from tanishi.loop import land as git_land
 from tanishi.loop import workspace as wsp
+from tanishi.needs import gate as need_gate
+from tanishi.needs import records as need_records
 from tanishi.observability import experiments, trace
 from tanishi.observability.attribution import Verdict, is_real_gain
 
@@ -120,6 +128,8 @@ class _Run:
     evidence_path: str | None = None
     labels: tuple[str, str] | None = None
     parent_sha: str | None = None
+    heldout_sha256: str | None = None
+    heldout_query: int | None = None
     # Every ledger row this run wrote ({row id: score}) and the verdict scores ({arm: {seed: {task: score}}}), kept
     # in memory: the decision is made from these, and the ledger is only checked against them.
     rows: dict[str, float] = field(default_factory=dict)
@@ -172,13 +182,17 @@ class LoopRunner:
     def __init__(self, *, repo: str | Path, analyst: Callable, proposer: Callable, unit_tests: Callable,
                  regression: Callable, scorer: Callable, sealed: Callable, practice_tasks: Sequence[str],
                  frontier_tasks: Sequence[str], seeds: Sequence[int], confirm_seeds: Sequence[int],
-                 workspace_factory: Callable | None = None) -> None:
+                 workspace_factory: Callable | None = None,
+                 need: need_gate.HeldoutBinding | None = None) -> None:
         for name, fn in (("analyst", analyst), ("proposer", proposer), ("unit_tests", unit_tests),
                          ("regression", regression), ("scorer", scorer), ("sealed", sealed)):
             if not callable(fn):
                 raise TypeError(f"{name} must be callable")
         if workspace_factory is not None and not callable(workspace_factory):
             raise TypeError("workspace_factory must be callable or None")
+        if need is not None and not isinstance(need, need_gate.HeldoutBinding):
+            raise TypeError("need must be a tanishi.needs.gate.HeldoutBinding or None")
+        self.need = need
         self.practice_tasks = _task_list("practice_tasks", practice_tasks)
         self.frontier_tasks = _task_list("frontier_tasks", frontier_tasks)
         self.seeds = _seed_list("seeds", seeds)
@@ -260,6 +274,8 @@ class LoopRunner:
     def _attempt(self, r: _Run) -> str:
         """Every stage up to and including landing. Returns the acceptance reason or raises _Rejected."""
         self._emit(r, "loop_failure", **r.failure)
+        if self.need is not None:
+            self._need_gate(r)
 
         r.stage = "parent"
         r.parent = git_land.head(self.repo)
@@ -381,6 +397,36 @@ class LoopRunner:
                                                     float(confidence))
         return {"diagnosis": diagnosis, "hypothesis": hyp, "predicted_gain": float(gain)}
 
+    def _need_gate(self, r: _Run) -> None:
+        """The bound need's build gate, before anything is built: an unknown need, a commitment missing from (or
+        changed on) the base ref, a held-out folder a worktree can reach or that changed, or a need with no held-out
+        query left rejects the run."""
+        r.stage = "need"
+        b = self.need
+        need = need_records.get(b.need_id)
+        if need is not None:
+            used = need_records.queries_used(b.need_id)
+            if used >= need.query_cap:
+                raise _Rejected(r.stage, f"rejected: need {b.need_id}: held-out query cap reached "
+                                         f"({used}/{need.query_cap}); no build without a held-out query left")
+        try:
+            opened = need_gate.start_build(b.need_id, repo=self.repo, heldout=b.heldout, base=b.base)
+        except need_gate.Refused as e:
+            raise _Rejected(r.stage, f"rejected: the build gate refused need {b.need_id}: {_clip(e.reason)}") from e
+        r.heldout_sha256 = opened.sha256
+
+    def _charge_sealed(self, r: _Run) -> None:
+        """One run's sealed check is one held-out query, charged to the bound need before the first sealed call."""
+        b = self.need
+        try:
+            ticket = need_gate.begin_query(b.need_id, repo=self.repo, heldout=b.heldout, base=b.base,
+                                           purpose=f"loop:{r.run_id}")
+        except need_gate.Refused as e:
+            raise _Rejected(r.stage, f"rejected: no held-out query for need {b.need_id}: {_clip(e.reason)}") from e
+        r.heldout_query = ticket.number
+        if ticket.heldout.sha256 != r.heldout_sha256:
+            raise _Rejected(r.stage, "rejected: the held-out set changed between the build gate and the sealed check")
+
     def _read(self, r: _Run, root: Path) -> dict[str, wsp.Entry]:
         try:
             wsp.purge_caches(root)
@@ -477,6 +523,8 @@ class LoopRunner:
     def _seal(self, r: _Run, conn, parent_ws: Path, cand_ws: Path) -> dict[str, dict[int, float]]:
         """The sealed check for both arms on every seed, after all Practice and Frontier scoring."""
         r.stage = "sealed"
+        if self.need is not None:
+            self._charge_sealed(r)
         base, cand = r.labels
         out: dict[str, dict[int, float]] = {"parent": {}, "candidate": {}}
         with trace.span("loop.sealed"):
@@ -572,6 +620,9 @@ class LoopRunner:
             "changes": [{"path": c.path, "op": c.op} for c in changes],
             "cost": r.cost, "human_minutes": 0,
         }
+        if self.need is not None:
+            evidence["need"] = {"need_id": self.need.need_id, "base": self.need.base,
+                                "heldout_sha256": r.heldout_sha256, "heldout_query": r.heldout_query}
         data = (json.dumps(events.redact(evidence), indent=2, sort_keys=True, allow_nan=False) + "\n").encode()
         title = (r.summary.splitlines() or [""])[0][:72] or "candidate"
         message = (f"loop: {title}\n\nrun {r.run_id}\nfailure {r.failure['task_id']}\n"
@@ -609,6 +660,8 @@ class LoopRunner:
             "predicted_gain": (r.analysis or {}).get("predicted_gain"), "effect": r.effect,
             "confirm_effect": r.confirm_effect, "branch": r.branch, "commit": r.commit,
             "evidence_path": r.evidence_path, "summary": r.summary,
+            "need_id": self.need.need_id if self.need is not None else None,
+            "heldout_sha256": r.heldout_sha256, "heldout_query": r.heldout_query,
             # A rejected change is kept here, not in git: a rejection leaves the repo exactly as it was.
             "changes": wsp.describe(r.changes or []) if not accepted else
             [{"path": c.path, "op": c.op} for c in (r.changes or [])],
