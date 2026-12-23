@@ -245,6 +245,8 @@ python -m tanishi.cli
 
 Python 3.11+ is required by the current setup. Configure an [Anthropic API key](https://console.anthropic.com/) for Claude-backed reasoning, and/or [Ollama](https://ollama.com/) for local-model use. For strict offline mode, set `TANISHI_OFFLINE=1` and verify the selected feature is supported offline.
 
+The browser dashboards are disabled for now: the API server (`python -m tanishi.api.server`) requires a bearer token (`TANISHI_API_TOKEN`) on every route, and a browser cannot send one when it opens a page. Use the CLI.
+
 Run the test suite:
 
 ```bash

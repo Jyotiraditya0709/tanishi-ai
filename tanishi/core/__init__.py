@@ -48,8 +48,9 @@ class TanishiConfig(BaseSettings):
     encryption_key: str = Field(default="", alias="TANISHI_ENCRYPTION_KEY")
 
     # --- Server ---
-    host: str = Field(default="0.0.0.0", alias="TANISHI_HOST")
+    host: str = Field(default="127.0.0.1", alias="TANISHI_HOST")
     port: int = Field(default=8888, alias="TANISHI_PORT")
+    api_token: str = Field(default="", alias="TANISHI_API_TOKEN", repr=False)
 
     # --- Behavior ---
     default_llm: str = Field(

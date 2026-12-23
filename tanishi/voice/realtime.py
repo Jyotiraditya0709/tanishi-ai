@@ -22,6 +22,7 @@ from typing import Optional
 from dataclasses import dataclass
 
 from tanishi.config.models import OPENAI_REALTIME, OPENAI_STT
+from tanishi.core.privacy import ensure_cloud_allowed
 
 from rich.console import Console
 from rich.panel import Panel
@@ -74,6 +75,7 @@ class RealtimeVoicePipeline:
 
     async def connect(self):
         """Connect to OpenAI Realtime API via WebSocket."""
+        ensure_cloud_allowed()
         import websockets
 
         url = f"wss://api.openai.com/v1/realtime?model={self.config.model}"

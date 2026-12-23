@@ -15,7 +15,7 @@ from urllib.parse import quote_plus, urljoin
 from typing import Optional
 
 from tanishi.core import get_config
-from tanishi.tools.registry import ToolDefinition
+from tanishi.tools.registry import ToolDefinition, ToolFailure
 
 
 # ============================================================
@@ -88,7 +88,7 @@ async def web_search(query: str, max_results: int = 5) -> str:
         cached = _cache_lookup_fuzzy(query)
         if cached:
             return f"[cached] {cached}"
-        return "[offline] Web search is unavailable in offline mode. I can only use what I already know or what's in memory."
+        return ToolFailure("[offline] Web search is unavailable in offline mode. I can only use what I already know or what's in memory.")
 
     try:
         url = "https://lite.duckduckgo.com/lite/"
@@ -123,7 +123,7 @@ async def web_search(query: str, max_results: int = 5) -> str:
         return out
 
     except Exception as e:
-        return f"Search failed: {str(e)}. Even Google goes down sometimes."
+        return ToolFailure(f"Search failed: {str(e)}. Even Google goes down sometimes.")
 
 
 def _parse_ddg_lite(html: str, max_results: int) -> list[dict]:
@@ -223,7 +223,7 @@ async def fetch_webpage(url: str, max_length: int = 5000) -> str:
         return f"Content from {url}:\n\n{text}"
 
     except Exception as e:
-        return f"Failed to fetch {url}: {str(e)}"
+        return ToolFailure(f"Failed to fetch {url}: {str(e)}")
 
 
 def _html_to_text(html: str) -> str:

@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 import anthropic
 
 from tanishi.config.models import CLAUDE_DEFAULT
+from tanishi.core.privacy import ensure_cloud_allowed
 
 
 # ============================================================
@@ -210,6 +211,7 @@ class AutonomousLearner:
         if not self.client:
             return '{"error": "No API key"}'
         try:
+            ensure_cloud_allowed()
             resp = self.client.messages.create(
                 model=self.model,
                 max_tokens=max_tokens,

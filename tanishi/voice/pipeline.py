@@ -21,6 +21,7 @@ from rich.panel import Panel
 from tanishi.voice.listener import TanishiListener
 from tanishi.voice.speaker import TanishiSpeaker, VoiceConfig
 from tanishi.core.brain import TanishiBrain
+from tanishi.core.privacy import cloud_block_reason
 
 console = Console()
 
@@ -252,6 +253,9 @@ class VoicePipeline:
 
     async def run_loop(self):
         """Run voice mode continuously."""
+        if reason := cloud_block_reason():
+            console.print(f"[yellow]Voice mode needs cloud speech recognition, and {reason}.[/yellow]")
+            return
         self._running = True
 
         # v4: Pre-cache filler audio on first run

@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Optional, Any
 from dataclasses import dataclass, field
 
-from tanishi.tools.registry import ToolDefinition
+from tanishi.tools.registry import ToolDefinition, ToolFailure
 
 
 # ============================================================
@@ -481,12 +481,13 @@ class MCPClientManager:
                         texts.append("[Image returned]")
                     else:
                         texts.append(str(block))
-                return "\n".join(texts) if texts else "Tool returned no content."
+                text = "\n".join(texts) if texts else "Tool returned no content."
+                return ToolFailure(text) if response["result"].get("isError") else text
 
             elif response and "error" in response:
-                return f"MCP Error: {response['error']}"
+                return ToolFailure(f"MCP Error: {response['error']}")
 
-            return "No response from MCP server."
+            return ToolFailure("No response from MCP server.")
 
         elif server.transport == "sse":
             try:
@@ -506,13 +507,16 @@ class MCPClientManager:
                         },
                     )
                     data = resp.json()
+                    if "error" in data:
+                        return ToolFailure(f"MCP Error: {data['error']}")
                     content = data.get("result", {}).get("content", [])
                     texts = [b["text"] for b in content if b.get("type") == "text"]
-                    return "\n".join(texts) if texts else "Tool returned no content."
+                    text = "\n".join(texts) if texts else "Tool returned no content."
+                    return ToolFailure(text) if data.get("result", {}).get("isError") else text
             except Exception as e:
-                return f"MCP SSE Error: {str(e)}"
+                return ToolFailure(f"MCP SSE Error: {str(e)}")
 
-        return "Unknown transport."
+        return ToolFailure("Unknown transport.")
 
     async def disconnect(self, name: str):
         """Disconnect from an MCP server."""
@@ -573,7 +577,7 @@ class MCPClientManager:
     async def connect_popular(self, name: str) -> str:
         """Connect to a pre-configured popular MCP server."""
         if name not in POPULAR_SERVERS:
-            return f"Unknown server '{name}'. Use /mcp servers to see available options."
+            return ToolFailure(f"Unknown server '{name}'. Use /mcp servers to see available options.")
 
         info = POPULAR_SERVERS[name]
 
@@ -582,7 +586,7 @@ class MCPClientManager:
         for key, default in info.get("env", {}).items():
             value = os.getenv(key, default)
             if not value:
-                return (
+                return ToolFailure(
                     f"Server '{name}' needs {key} to be set.\n"
                     f"Add it to your .env file: {key}=your_value_here"
                 )
@@ -619,7 +623,7 @@ async def mcp_connect(server_name: str, url: str = "") -> str:
     elif server_name in POPULAR_SERVERS:
         return await manager.connect_popular(server_name)
     else:
-        return f"Unknown server '{server_name}'. Provide a URL or use one of: {', '.join(POPULAR_SERVERS.keys())}"
+        return ToolFailure(f"Unknown server '{server_name}'. Provide a URL or use one of: {', '.join(POPULAR_SERVERS.keys())}")
 
 
 async def mcp_list() -> str:

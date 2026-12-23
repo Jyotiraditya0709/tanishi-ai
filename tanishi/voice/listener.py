@@ -18,6 +18,7 @@ from typing import Optional, Callable
 from dataclasses import dataclass
 
 from tanishi.config.models import OPENAI_STT
+from tanishi.core.privacy import cloud_block_reason
 
 
 @dataclass
@@ -60,6 +61,12 @@ class TanishiListener:
     async def listen_once(self) -> Optional[TranscriptionResult]:
         """Listen for speech and transcribe."""
         if self.backend == "none":
+            return None
+
+        # Both backends send the recording to a cloud service, so do not even record.
+        if reason := cloud_block_reason():
+            self._status(f"Not listening: speech recognition is a cloud service, and {reason}.")
+            await asyncio.sleep(1)  # the voice loop calls this again at once
             return None
 
         # Record audio

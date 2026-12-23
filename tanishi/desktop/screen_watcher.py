@@ -18,6 +18,7 @@ import os
 import io
 
 from tanishi.config.models import CLAUDE_DEFAULT
+from tanishi.core.privacy import ensure_cloud_allowed
 import time
 import base64
 import asyncio
@@ -336,6 +337,7 @@ def create_vision_analyzer(claude_client, model: str = CLAUDE_DEFAULT):
     """
     async def analyze(img_b64: str, prompt: str) -> str:
         try:
+            ensure_cloud_allowed()
             response = claude_client.messages.create(
                 model=model,
                 max_tokens=300,

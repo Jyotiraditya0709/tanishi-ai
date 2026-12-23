@@ -12,7 +12,8 @@ from datetime import datetime
 from pathlib import Path
 
 from tanishi.config.models import CLAUDE_DEFAULT
-from tanishi.tools.registry import ToolDefinition
+from tanishi.core.privacy import ensure_cloud_allowed
+from tanishi.tools.registry import ToolDefinition, ToolFailure
 
 
 async def take_screenshot(question: str = "What's on my screen?") -> str:
@@ -48,17 +49,19 @@ async def take_screenshot(question: str = "What's on my screen?") -> str:
         # Analyze with Claude Vision directly
         analysis = await _analyze_with_vision(img_b64, question)
 
-        return f"Screenshot saved to {save_path}\n\nAnalysis: {analysis}"
+        text = f"Screenshot saved to {save_path}\n\nAnalysis: {analysis}"
+        return ToolFailure(text) if isinstance(analysis, ToolFailure) else text
 
     except ImportError:
-        return "Pillow not installed. Run: pip install Pillow"
+        return ToolFailure("Pillow not installed. Run: pip install Pillow")
     except Exception as e:
-        return f"Screenshot failed: {str(e)}"
+        return ToolFailure(f"Screenshot failed: {str(e)}")
 
 
 async def _analyze_with_vision(img_b64: str, question: str) -> str:
     """Send compressed screenshot to Claude Vision."""
     try:
+        ensure_cloud_allowed()
         import anthropic
         client = anthropic.Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY", ""))
 
@@ -83,7 +86,7 @@ async def _analyze_with_vision(img_b64: str, question: str) -> str:
         return response.content[0].text
 
     except Exception as e:
-        return f"Vision analysis failed: {str(e)}"
+        return ToolFailure(f"Vision analysis failed: {str(e)}")
 
 
 def get_screenshot_tools() -> list[ToolDefinition]:

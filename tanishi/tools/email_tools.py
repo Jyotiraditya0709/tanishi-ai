@@ -18,7 +18,7 @@ from email.mime.multipart import MIMEMultipart
 from email.header import decode_header
 from datetime import datetime, timedelta
 
-from tanishi.tools.registry import ToolDefinition
+from tanishi.tools.registry import ToolDefinition, ToolFailure
 
 
 def _get_creds():
@@ -31,7 +31,7 @@ async def read_emails(count: int = 5, folder: str = "INBOX", unread_only: bool =
     """Read recent emails from Gmail."""
     addr, pwd = _get_creds()
     if not addr or not pwd:
-        return "Gmail not configured. Add GMAIL_ADDRESS and GMAIL_APP_PASSWORD to your .env file. Get an app password at https://myaccount.google.com/apppasswords"
+        return ToolFailure("Gmail not configured. Add GMAIL_ADDRESS and GMAIL_APP_PASSWORD to your .env file. Get an app password at https://myaccount.google.com/apppasswords")
 
     try:
         mail = imaplib.IMAP4_SSL("imap.gmail.com")
@@ -42,7 +42,7 @@ async def read_emails(count: int = 5, folder: str = "INBOX", unread_only: bool =
         status, messages = mail.search(None, criteria)
 
         if status != "OK":
-            return "Failed to search emails."
+            return ToolFailure("Failed to search emails.")
 
         msg_ids = messages[0].split()
         if not msg_ids:
@@ -104,16 +104,16 @@ async def read_emails(count: int = 5, folder: str = "INBOX", unread_only: bool =
         return header + "\n---\n".join(results)
 
     except imaplib.IMAP4.error as e:
-        return f"Gmail login failed: {str(e)}. Check your app password."
+        return ToolFailure(f"Gmail login failed: {str(e)}. Check your app password.")
     except Exception as e:
-        return f"Email error: {str(e)}"
+        return ToolFailure(f"Email error: {str(e)}")
 
 
 async def send_email(to: str, subject: str, body: str) -> str:
     """Send an email via Gmail SMTP."""
     addr, pwd = _get_creds()
     if not addr or not pwd:
-        return "Gmail not configured. Add GMAIL_ADDRESS and GMAIL_APP_PASSWORD to .env"
+        return ToolFailure("Gmail not configured. Add GMAIL_ADDRESS and GMAIL_APP_PASSWORD to .env")
 
     try:
         msg = MIMEMultipart()
@@ -129,14 +129,14 @@ async def send_email(to: str, subject: str, body: str) -> str:
         return f"Email sent to {to} with subject '{subject}'"
 
     except Exception as e:
-        return f"Failed to send email: {str(e)}"
+        return ToolFailure(f"Failed to send email: {str(e)}")
 
 
 async def search_emails(query: str, count: int = 5) -> str:
     """Search emails by keyword in subject or body."""
     addr, pwd = _get_creds()
     if not addr or not pwd:
-        return "Gmail not configured."
+        return ToolFailure("Gmail not configured.")
 
     try:
         mail = imaplib.IMAP4_SSL("imap.gmail.com")
@@ -172,7 +172,7 @@ async def search_emails(query: str, count: int = 5) -> str:
         return f"Found {len(results)} emails matching '{query}':\n" + "\n".join(results)
 
     except Exception as e:
-        return f"Search error: {str(e)}"
+        return ToolFailure(f"Search error: {str(e)}")
 
 
 def get_email_tools() -> list[ToolDefinition]:
