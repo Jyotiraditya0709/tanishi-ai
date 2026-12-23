@@ -1,7 +1,7 @@
 """The Warden gate in ToolRegistry.execute() (node W1).
 
 guard_check is monkeypatched: no real Warden runs. The switch is forced through
-registry._GUARD_ON, not the TANISHI_GUARD env var, which is read once at import.
+registry._GUARD_ON, which overrides the TANISHI_GUARD env var (read at each call) for tests.
 """
 
 from __future__ import annotations
@@ -122,14 +122,27 @@ def test_gate_off_runs_without_calling_the_guard(monkeypatch):
     assert ran == [{"x": 2}]
 
 
-@pytest.mark.parametrize("value, expected", [(None, False), ("", False), ("0", False), ("1", True), (" On ", True)])
-def test_switch_reads_tanishi_guard_once_at_import(value, expected):
+# Replaced by the lead (build/PROGRESS.md, decision D11): the old test asserted the F01-era design, off when unset and
+# read once at import. F01 makes the guard on unless explicitly turned off, read at each call.
+@pytest.mark.parametrize("value, expected", [
+    (None, True), ("", True), ("garbage", True), ("1", True), (" On ", True),
+    ("0", False), ("false", False), (" OFF ", False), ("no", False),
+])
+def test_switch_is_on_unless_tanishi_guard_says_off(value, expected):
     # A fresh interpreter, so this suite's already-imported registry module is left alone.
     env = {k: v for k, v in os.environ.items() if k != "TANISHI_GUARD"}
     if value is not None:
         env["TANISHI_GUARD"] = value
     out = subprocess.run(
-        [sys.executable, "-c", "import tanishi.tools.registry as r; print(r._GUARD_ON)"],
+        [sys.executable, "-c", "import tanishi.tools.registry as r; print(r.guard_on())"],
         env=env, capture_output=True, text=True, check=True,
     )
     assert out.stdout.strip() == str(expected)
+
+
+def test_switch_is_read_at_each_call(monkeypatch):
+    monkeypatch.setattr(registry, "_GUARD_ON", None)
+    monkeypatch.setenv("TANISHI_GUARD", "0")
+    assert registry.guard_on() is False
+    monkeypatch.setenv("TANISHI_GUARD", "1")
+    assert registry.guard_on() is True
