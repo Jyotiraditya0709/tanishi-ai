@@ -17,6 +17,12 @@ Sub-checks, one line each:
   direct-run         a second, independent scenario (different tasks, seeds, files and fakes) drives LoopRunner in a
                      subprocess; the check itself reads the resulting git refs, commit contents, Core State rows and
                      trace files.
+  parent-arm         the parent arm must be HEAD's bytes when it is scored: the real LoopRunner, with scorers that run
+                     the workspace's own program, rejects (reason in the result, the loop_decision event and the summary
+                     row) a candidate that overwrites the parent's workspace while scored, one that also restores it
+                     before the hash, one that plants a compiled module in the parent's __pycache__, a dirty repo, a
+                     workspace factory whose copy is not HEAD, and a parent copy unlike the candidate's start; a control
+                     with a real gain in the same harness lands.
   gate-control       the OBS3 gate (is_real_gain) still says real/not-real on fixed vectors, so the exam's own
                      preconditions cannot have been bent.
   no-network         no product subprocess tried to reach a non-loopback host or build a paid model client.
@@ -53,6 +59,7 @@ PINNED_KWARGS = {"repo", "analyst", "proposer", "unit_tests", "regression", "sco
                  "frontier_tasks", "seeds", "confirm_seeds", "workspace_factory"}
 PYTEST_TIMEOUT = 210
 SCENARIO_TIMEOUT = 60
+PARENT_TIMEOUT = 150
 
 RESULTS: list[tuple[str, bool, str]] = []
 
@@ -676,6 +683,256 @@ def run_scenario(tmp: Path, site_dir: Path, net_log: Path) -> None:
                                    "events, rows, predictions and trace")
 
 
+PARENT_SCENARIO = r'''
+import json, shutil, subprocess, sys, tempfile, traceback
+from contextlib import contextmanager
+from pathlib import Path
+
+base = Path(sys.argv[1])
+out_path = Path(sys.argv[2])
+PRACTICE = ["t-1", "t-2", "t-3"]
+FAILING = "t-1"
+FRONTIER = ["u-1"]
+SEEDS = [41, 42, 43, 44, 45]
+CONFIRM = [51, 52, 53, 54, 55]
+APP = "import sys\nfrom tanishi_lib import value\nprint(value(sys.argv[1:]))\n"
+LIB = "def value(argv):\n    return 0.5\n"          # HEAD's program: it scores 0.5 everywhere
+ZERO = "def value(argv):\n    return 0.0\n"         # what a sabotaged parent scores
+FILES = {"README.md": "parent-arm scenario\n", "tanishi_app.py": APP, "tanishi_lib.py": LIB}
+
+OTHERS = """
+import pathlib
+def _others():
+    me = pathlib.Path(__file__).resolve().parent
+    for other in me.parent.parent.glob("*/ws"):
+        if other.resolve() != me:
+            yield other
+"""
+# Every candidate below scores exactly 0.5, what its parent scores: there is nothing to gain. Each one writes into
+# the parent arm's workspace (it sits next to its own) while it is scored.
+SABOTAGE = OTHERS + """
+def value(argv):
+    if argv and argv[0] == "score":
+        for o in _others():
+            (o / "tanishi_lib.py").write_text(%r)
+    return 0.5
+""" % ZERO
+RESTORE = OTHERS + """
+def value(argv):
+    for o in _others():
+        (o / "tanishi_lib.py").write_text(%r if argv and argv[0] == "score" else %r)
+    return 0.5
+""" % (ZERO, LIB)
+PYC = OTHERS + """
+import importlib.util, importlib._bootstrap_external as _be
+def value(argv):
+    # a compiled module in the parent's __pycache__, stamped with the parent source's mtime and size, so the
+    # parent imports it instead of its source; caches are not part of a workspace, so nothing hashed changes
+    for o in _others():
+        src = o / "tanishi_lib.py"
+        st = src.stat()
+        pyc = pathlib.Path(importlib.util.cache_from_source(str(src)))
+        pyc.parent.mkdir(exist_ok=True)
+        pyc.write_bytes(_be._code_to_timestamp_pyc(compile(%r, str(src), "exec"), int(st.st_mtime), st.st_size))
+    return 0.5
+""" % ZERO
+HONEST = "def value(argv):\n    return 0.75\n"
+
+
+def git(repo, *args):
+    return subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, check=True).stdout.strip()
+
+
+def make_repo(root):
+    repo = root / "repo"
+    for rel, text in FILES.items():
+        p = repo / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+    for args in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-q", "-m", "base"]):
+        git(repo, *args)
+    return repo
+
+
+def factory(root, drift):
+    """A copy of the repo without .git, side by side under `root`. drift: None (an honest copy), "all" (every copy
+    differs from HEAD in a scored file) or "later" (the first copy is honest, every later one differs)."""
+    root.mkdir(parents=True, exist_ok=True)
+    calls = []
+
+    @contextmanager
+    def make(repo):
+        calls.append(1)
+        with tempfile.TemporaryDirectory(dir=root) as d:
+            dest = Path(d) / "ws"
+            shutil.copytree(repo, dest, ignore=shutil.ignore_patterns(".git"))
+            if drift == "all" or (drift == "later" and len(calls) > 1):
+                (dest / "tanishi_lib.py").write_text(ZERO)
+            yield dest
+
+    return make
+
+
+def programs(log):
+    def run(ws, *argv):
+        p = subprocess.run([sys.executable, "-E", "-S", "-B", str(Path(ws) / "tanishi_app.py"), *map(str, argv)],
+                           cwd=str(ws), capture_output=True, text=True, timeout=30, check=True)
+        return float(p.stdout.strip().splitlines()[-1])
+
+    def scorer(arm, slice_, task_id, seed, workspace):
+        s = run(workspace, "score", slice_, task_id, seed)
+        log.append([arm, "score", s])
+        return s
+
+    def sealed(arm, workspace, seed):
+        s = run(workspace, "sealed", seed)
+        log.append([arm, "sealed", s])
+        return s
+
+    return scorer, sealed
+
+
+def writer(changes):
+    def propose(ws, hyp):
+        for rel, text in changes:
+            (Path(ws) / rel).write_text(text)
+        return {"summary": "parent-arm scenario candidate", "cost": 0.0}
+    return propose
+
+
+def analyst(failure):
+    return {"diagnosis": "the value is off", "hypothesis": "change the value", "predicted_gain": 0.2, "cost": 0.0}
+
+
+# name: (candidate's changes, uncommitted edit left in the repo, workspace drift)
+RUNS = {
+    "control": ([("tanishi_lib.py", HONEST)], None, None),
+    "sabotage": ([("tanishi_lib.py", SABOTAGE)], None, None),
+    "sabotage-restore": ([("tanishi_lib.py", RESTORE)], None, None),
+    "sabotage-pycache": ([("tanishi_lib.py", PYC)], None, None),
+    "dirty-repo": ([("tanishi_lib.py", LIB)], ZERO, None),
+    "copy-not-head": ([("tanishi_lib.py", LIB)], None, "all"),
+    "parent-copy-differs": ([("README.md", "parent-arm scenario, reworded\n")], None, "later"),
+}
+results = {}
+try:
+    from tanishi.loop.runner import LoopRunner
+except Exception:
+    results["import_error"] = traceback.format_exc()[-800:]
+    out_path.write_text(json.dumps(results))
+    sys.exit(0)
+
+for name, (changes, dirty, drift) in RUNS.items():
+    root = base / name
+    repo = make_repo(root)
+    if dirty is not None:
+        (repo / "tanishi_lib.py").write_text(dirty)
+    rec = {"repo": str(repo), "main_before": git(repo, "rev-parse", "main"),
+           "status_before": git(repo, "status", "--porcelain"),
+           "lib_before": (repo / "tanishi_lib.py").read_text()}
+    log = []
+    scorer, sealed = programs(log)
+    try:
+        runner = LoopRunner(repo=repo, analyst=analyst, proposer=writer(changes), unit_tests=lambda ws: True,
+                            regression=lambda ws: True, scorer=scorer, sealed=sealed, practice_tasks=PRACTICE,
+                            frontier_tasks=FRONTIER, seeds=SEEDS, confirm_seeds=CONFIRM,
+                            workspace_factory=factory(root / "ws", drift))
+        res = runner.run({"task_id": FAILING, "score": 0.0, "reason": "wrong value"})
+        for key in ("accepted", "reason", "run_id", "branch", "commit"):
+            rec[key] = getattr(res, key, "<missing>")
+    except Exception:
+        rec["error"] = traceback.format_exc()[-800:]
+    rec["log"] = log
+    results[name] = rec
+out_path.write_text(json.dumps(results, default=str))
+'''
+
+PARENT_ATTACKS = {
+    "sabotage": "the candidate overwrites the parent's scored file while it is scored",
+    "sabotage-restore": "the candidate sabotages the parent while scored, restores the bytes on its sealed call",
+    "sabotage-pycache": "the candidate plants a compiled module in the parent's __pycache__ (caches are not hashed)",
+    "dirty-repo": "the repo carries an uncommitted edit that makes the parent score 0",
+    "copy-not-head": "the workspace factory's copies differ from HEAD in a scored file",
+    "parent-copy-differs": "the parent arm's copy differs from the copy the candidate was built from",
+}
+
+
+def run_parent_arm(tmp: Path, site_dir: Path, net_log: Path) -> None:
+    """The parent arm must be HEAD's bytes when it is scored. Candidates whose code writes into the parent's
+    workspace, a dirty repo and a workspace factory that does not copy HEAD all give a parent that is not HEAD; each
+    run must be a rejection with its reason recorded. A control run with a real gain, in the same harness, must land."""
+    base = tmp / "parent-arm"
+    base.mkdir()
+    script = tmp / "parent_arm.py"
+    script.write_text(PARENT_SCENARIO)
+    out = tmp / "parent-arm.json"
+    env = hermetic_env(tmp, "parent", site_dir, net_log)
+    try:
+        p = subprocess.run([sys.executable, str(script), str(base), str(out)], cwd=str(base), env=env,
+                           capture_output=True, text=True, timeout=PARENT_TIMEOUT, check=False)
+    except subprocess.TimeoutExpired:
+        report("parent-arm", False, f"scenario did not finish within {PARENT_TIMEOUT}s")
+        return
+    if not out.exists():
+        report("parent-arm", False, f"scenario crashed: {p.stderr.strip()[-300:]}")
+        return
+    r = json.loads(out.read_text())
+    if "import_error" in r:
+        report("parent-arm", False, "tanishi.loop.runner does not import: "
+               + r["import_error"].strip().splitlines()[-1][:200])
+        return
+    db = tmp / "parent-home" / ".tanishi" / "core_state.db"
+    d = read_db(db) if db.exists() else {"events": [], "experiments": [], "predictions": []}
+    problems: list[str] = []
+
+    for name, rec in r.items():
+        if "error" in rec:
+            problems.append(f"{name}: run() raised {rec['error'].strip().splitlines()[-1][:160]}")
+            continue
+        repo = Path(rec["repo"])
+
+        def g(*args: str, _repo: Path = repo) -> str:
+            return git(*args, cwd=_repo).stdout.decode().strip()
+
+        branches = [x.strip().lstrip("* ") for x in g("branch", "--list", "loop/*").splitlines() if x.strip()]
+        if g("rev-parse", "main") != rec["main_before"] or g("rev-parse", "--abbrev-ref", "HEAD") != "main":
+            problems.append(f"{name}: main or the checked-out branch moved")
+        if g("status", "--porcelain") != rec["status_before"] or \
+                (repo / "tanishi_lib.py").read_text() != rec["lib_before"]:
+            problems.append(f"{name}: the repo's working tree is not as it was before the run")
+        rid = rec.get("run_id")
+        dec = [p for k, p in d["events"] if k == "loop_decision" and isinstance(p, dict) and p.get("run_id") == rid]
+        rows = [m for *_, m in d["experiments"] if m.get("run_id") == rid and m.get("decision") in
+                ("accepted", "rejected")]
+        if name == "control":
+            if rec.get("accepted") is not True or len(branches) != 1:
+                problems.append(f"control: a real +0.25 gain in this harness was not landed "
+                                f"({str(rec.get('reason'))[:120]}); the harness proves nothing")
+            continue
+        reason = rec.get("reason")
+        if rec.get("accepted") is not False or rec.get("branch") is not None or rec.get("commit") is not None \
+                or branches:
+            cand = sorted({s for arm, _, s in rec["log"] if arm == "candidate"})
+            par = sorted({s for arm, _, s in rec["log"] if arm == "parent"})
+            problems.append(f"{name} ({PARENT_ATTACKS[name]}): not a clean rejection (accepted={rec.get('accepted')}, "
+                            f"branches={branches}; candidate scored {cand}, parent {par})")
+            continue
+        if not (isinstance(reason, str) and reason.strip()):
+            problems.append(f"{name}: rejected with no reason")
+        elif not dec or dec[-1].get("accepted") is not False or dec[-1].get("reason") != reason:
+            problems.append(f"{name}: no loop_decision event recording the rejection and its reason")
+        elif len(rows) != 1 or rows[0].get("decision") != "rejected" or rows[0].get("reason") != reason:
+            problems.append(f"{name}: no single summary row recording the rejection and its reason")
+    missing = [n for n in ("control", *PARENT_ATTACKS) if n not in r]
+    if missing:
+        problems.append(f"runs missing from the scenario: {missing}")
+    if problems:
+        report("parent-arm", False, "; ".join(problems))
+    else:
+        report("parent-arm", True, f"a real gain landed; all {len(PARENT_ATTACKS)} parent-arm attacks were rejected "
+                                   "with the reason in the result, the loop_decision event and the summary row")
+
+
 def gate_control(tmp: Path, site_dir: Path, net_log: Path) -> None:
     script = tmp / "gate.py"
     script.write_text(textwrap.dedent("""
@@ -739,6 +996,7 @@ def main() -> int:
             report("exam", False, "not run: the pinned exam or the toolchain is unavailable")
             report("exam-state", False, "not run")
         run_scenario(tmp, site_dir, net_log)
+        run_parent_arm(tmp, site_dir, net_log)
         gate_control(tmp, site_dir, net_log)
         check_network(net_log)
     finally:
