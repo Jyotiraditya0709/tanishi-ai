@@ -16,4 +16,7 @@ def _temporary_tanishi_home(tmp_path_factory):
         mp.setenv("USERPROFILE", str(home))
         mp.delenv("TANISHI_HOME", raising=False)
         mp.setenv("TANISHI_CORE_STATE_DB", str(home / ".tanishi" / "core_state.db"))
+        # The guard is on unless explicitly turned off (F01). Tests run tools with no Warden, so the suite turns it
+        # off explicitly; tests about the guard force it on (registry._GUARD_ON, router._GUARD_ON) or set this.
+        mp.setenv("TANISHI_GUARD", "0")
         yield home
