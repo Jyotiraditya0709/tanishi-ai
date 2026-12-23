@@ -37,11 +37,11 @@ from prompt_toolkit.history import FileHistory
 from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
 from prompt_toolkit.styles import Style as PTStyle
 
-from tanishi.config.models import CLAUDE_DEFAULT
 from tanishi.core import get_config
 from tanishi.core.chat_context import chat_extra_context
-from tanishi.core.brain import TanishiBrain
-from tanishi.memory.manager import MemoryManager, MemoryEntry
+from tanishi.core.brain import NoModelAvailableError, TanishiBrain
+from tanishi.core.privacy import CloudBlockedError
+from tanishi.memory.manager import MemoryManager, MemoryEntry, new_memory_id
 from tanishi.memory.trust import TrustManager, TrustLevel, Contact, Secret
 from tanishi.tools import register_all_tools
 from tanishi.tools.self_improve import SelfImproveEngine
@@ -375,7 +375,7 @@ class TanishiCLI:
                 console.print("[yellow]Usage: /remember <fact>[/yellow]")
                 return True
 
-            entry_id = f"mem_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+            entry_id = new_memory_id("mem")
             entry = MemoryEntry(
                 id=entry_id, content=args, category="fact",
                 importance=0.7, source="user_stated",
@@ -395,7 +395,7 @@ class TanishiCLI:
                     console.print("[dim]No memories yet. Tell me things![/dim]")
                 return True
 
-            results = self.memory.recall(args)
+            results = self.memory.recall(args) or self.memory.relevant(args, limit=5)
             if results:
                 console.print(f"[bold]Found {len(results)} memories matching '{args}':[/bold]")
                 for m in results:
@@ -451,36 +451,40 @@ class TanishiCLI:
             if not args:
                 console.print("[yellow]Usage: /crew <task description>[/yellow]")
                 console.print("[dim]Example: /crew Launch a SaaS product for AI-powered resume building[/dim]")
-                console.print("[dim]Or use a template: /crew product_launch:AI resume builder[/dim]")
-                console.print("[dim]See templates: /crews[/dim]")
+                console.print("[dim]How crews work: /crews[/dim]")
                 return True
             await self._run_crew(args)
             return True
 
         elif cmd == "/crews":
-            from tanishi.core.multi_agent import PREBUILT_CREWS
-            table = Table(title="Pre-built Crews", box=box.ROUNDED, border_style="cyan")
-            table.add_column("ID", style="bold cyan")
-            table.add_column("Name")
-            table.add_column("Agents")
-            table.add_column("Description")
-            for k, v in PREBUILT_CREWS.items():
-                table.add_row(k, v["name"], ", ".join(v["agents"]), v["description"])
-            console.print(table)
-            console.print("\n[dim]Use: /crew <crew_id>:<your topic>[/dim]")
-            console.print("[dim]Example: /crew product_launch:AI fitness app[/dim]")
+            roles = self._crew_roles()
+            if roles is None:
+                return True
+            console.print(Panel(
+                "There are no fixed crew templates. For each /crew task the coordinator plans its own crew:\n"
+                "it splits the task into 2 to 5 subtasks, gives each to one of the specialist agents below,\n"
+                "runs the independent ones in parallel and hands earlier results to the ones that depend on them.\n\n"
+                + "\n".join(f"  {r['emoji']} {r['name']} ({key})" for key, r in roles.items())
+                + "\n\nCrews run on Claude: they need ANTHROPIC_API_KEY, and they are off in privacy and offline mode.",
+                title="Crews",
+                border_style="cyan",
+            ))
+            console.print("[dim]Use: /crew <your task>   (one agent only: ask me to spawn_agent <role>)[/dim]")
             return True
 
         elif cmd == "/agents":
-            from tanishi.core.multi_agent import SPECIALIST_AGENTS
+            roles = self._crew_roles()
+            if roles is None:
+                return True
             table = Table(title="Specialist Agents", box=box.ROUNDED, border_style="cyan")
             table.add_column("", style="bold", width=3)
-            table.add_column("Name", style="bold")
-            table.add_column("Role")
-            table.add_column("Goal")
-            for k, v in SPECIALIST_AGENTS.items():
-                table.add_row(v.icon, v.name, v.role, v.goal[:60])
+            table.add_column("Role", style="bold")
+            table.add_column("Name")
+            table.add_column("What it does")
+            for key, r in roles.items():
+                table.add_row(r["emoji"], key, r["name"], r["system"].strip().splitlines()[0][:70])
             console.print(table)
+            console.print("[dim]Crews of these agents: /crew <task>. Details: /crews[/dim]")
             return True
 
         elif cmd == "/mcp":
@@ -769,10 +773,15 @@ class TanishiCLI:
         console.print()
         console.print("[bold cyan]Tanishi is thinking...[/bold cyan]")
 
-        response = await self.brain.think(
-            user_input=user_input,
-            extra_context=chat_extra_context(self.memory, self.tool_registry),
-        )
+        try:
+            response = await self.brain.think(
+                user_input=user_input,
+                extra_context=chat_extra_context(self.memory, self.tool_registry),
+            )
+        except (NoModelAvailableError, CloudBlockedError) as e:
+            console.print(f"\n[yellow]Tanishi can't answer right now: {e}[/yellow]\n")
+            self.memory.log_message(self.session_id, "assistant", f"(no answer: {e})", "none")
+            return
 
         # Build subtitle
         tools_info = ""
@@ -805,63 +814,32 @@ class TanishiCLI:
         except Exception:
             pass  # Never break chat for auto-memory
 
-    async def _run_crew(self, task_input: str):
-        """Run a multi-agent crew on a complex task."""
+    @staticmethod
+    def _crew_roles() -> dict | None:
+        """The specialist agents crews are made of (tanishi/tools/multi_agent.py), or None, said, when unavailable."""
         try:
-            from tanishi.core.multi_agent import MultiAgentEngine, PREBUILT_CREWS
-            from rich.markdown import Markdown
+            from tanishi.tools.multi_agent import AGENT_ROLES
+        except ImportError as e:
+            console.print(f"[yellow]Crews and specialist agents are not available in this install: {e}[/yellow]")
+            return None
+        return AGENT_ROLES
 
-            if not self.brain.claude_client:
-                console.print("[red]Claude API required for multi-agent mode.[/red]")
-                return
-
-            engine = MultiAgentEngine(
-                self.brain.claude_client,
-                self.tool_registry,
-                self.config.claude_model if hasattr(self.config, 'claude_model') else CLAUDE_DEFAULT,
-            )
-            engine.on_status = lambda msg: console.print(f"  [bold magenta]{msg}[/bold magenta]")
-
-            # Check for crew_type:topic format
-            crew_type = ""
-            task = task_input
-            if ":" in task_input:
-                parts = task_input.split(":", 1)
-                if parts[0].strip() in PREBUILT_CREWS:
-                    crew_type = parts[0].strip()
-                    task = parts[1].strip()
-
-            console.print(f"\n[bold magenta]🚀 Launching multi-agent crew...[/bold magenta]")
-            if crew_type:
-                crew_name = PREBUILT_CREWS[crew_type]["name"]
-                console.print(f"[dim]Template: {crew_name}[/dim]")
-            console.print(f"[dim]Task: {task}[/dim]\n")
-
-            result = await engine.run_crew(task, crew_type)
-
-            # Display results
-            console.print()
-            console.print(Panel(
-                Markdown(result.final_output),
-                title=f"[bold magenta]🚀 Crew Result — {len(result.agents_used)} agents[/bold magenta]",
-                subtitle=f"[dim]{result.total_tokens} tokens • {result.total_time_ms/1000:.1f}s • agents: {', '.join(result.agents_used)}[/dim]",
-                border_style="magenta",
-                padding=(1, 2),
-            ))
-            console.print()
-
-            # Show individual agent outputs
-            for st in result.subtasks:
-                if st.status == "done":
-                    from tanishi.core.multi_agent import SPECIALIST_AGENTS
-                    agent = SPECIALIST_AGENTS.get(st.agent_type)
-                    icon = agent.icon if agent else "🤖"
-                    console.print(f"  [dim]{icon} {st.expected_output}: {st.execution_time_ms:.0f}ms[/dim]")
-
-        except Exception as e:
-            console.print(f"[red]Crew error: {e}[/red]")
-            import traceback
-            traceback.print_exc()
+    async def _run_crew(self, task_input: str):
+        """Run a multi-agent crew on a task: the multi_agent_task tool, through the registry (and so the Warden)."""
+        console.print("\n[bold magenta]🚀 Asking a crew of specialist agents...[/bold magenta]")
+        console.print(f"[dim]Task: {task_input}[/dim]\n")
+        result = await self.tool_registry.execute("multi_agent_task", {"task": task_input})
+        if not result.success:
+            console.print(f"[yellow]The crew did not run: {result.error}[/yellow]")
+            return
+        console.print(Panel(
+            Markdown(result.output),
+            title="[bold magenta]🚀 Crew result[/bold magenta]",
+            subtitle=f"[dim]{result.execution_time_ms / 1000:.1f}s[/dim]",
+            border_style="magenta",
+            padding=(1, 2),
+        ))
+        console.print()
 
     async def _start_voice_mode(self):
         """Start the voice interaction pipeline."""
@@ -895,8 +873,8 @@ class TanishiCLI:
                     console.print(f"[red]Voice error: {e}[/red]")
 
         except ImportError as e:
-            missing = str(e).split("'")[-2] if "'" in str(e) else str(e)
-            console.print(f"\n[yellow]Voice dependencies missing![/yellow]")
+            missing = getattr(e, "name", None) or str(e)
+            console.print("\n[yellow]Voice dependencies missing![/yellow]")
             console.print(f"[yellow]Missing module: {missing}[/yellow]\n")
             console.print("Install voice dependencies:\n")
             console.print("[bold]pip install numpy SpeechRecognition edge-tts pyttsx3 sounddevice pygame-ce[/bold]\n")
