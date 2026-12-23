@@ -20,8 +20,11 @@ Two inputs, both written by the product while it runs. Span records ($TANISHI_HO
 span errored. The Core State event log says which tool calls reported a failure (`tool_result` with `success`
 false): `ToolRegistry.execute()` writes one for every call, and a task whose model answered after a tool miss
 still has its miss there. `steps_from_events` turns each task's earliest failed call into a step whose text is
-the tool and a closed failure kind (see `failure_kind`), never the message: paths and ids would make every miss
-unique, and so no two of them could ever cluster.
+the tool and a closed failure kind, never the message: paths and ids would make every miss unique, and so no two
+of them could ever cluster. The kind is the one the registry recorded with the call (`failure_kind`), and only
+when there is none is it read from the message (see `failure_kind`), with the model-supplied parts taken out
+first: a path, URL or quoted name must not pick the kind. A call that was refused (the user said no, or no one
+could be asked) or cancelled is not a failure of the tool and makes no step.
 """
 from __future__ import annotations
 
@@ -149,13 +152,34 @@ _KINDS: tuple[tuple[str, re.Pattern[str]], ...] = (
         r"|unknown (?:tool|role|action)|invalid|not a (?:file|directory)|required", re.IGNORECASE)),
 )
 OTHER_KIND = "other"
+KINDS = frozenset(kind for kind, _ in _KINDS) | {OTHER_KIND}
+# Recorded kinds that mean the tool never got to try (tanishi.tools.registry.REFUSED and CANCELLED).
+NOT_A_MISS = frozenset({"refused", "cancelled"})
+
+# The parts of a message that come from the call's input, not from what went wrong: URLs, quoted text and
+# path-like words. They are blanked before the kind is read, so "/x/timeout-svc/a.toml" is not a timeout.
+_SUBJECT = re.compile(
+    r"""[a-z][a-z0-9+.-]*://\S*"""             # a URL, up to the next space
+    r"""|(?<!\w)'[^'\n]*'(?!\w)"""             # 'quoted', but not the apostrophe in can't
+    r"""|(?<!\w)"[^"\n]*"(?!\w)"""             # "quoted"
+    r"""|[^\s'"]*[/\\][^\s'"]*""",             # a word with a slash or backslash in it: a path
+    re.IGNORECASE)
 
 
 def failure_kind(error: object) -> str:
     """The closed kind of a tool failure message: timeout, denied, bad_status, not_found, nonzero_exit,
-    invalid_args or other. The same message always gets the same kind."""
-    text = error if isinstance(error, str) else ""
+    invalid_args or other. The same message always gets the same kind, and URLs, quoted names and paths in it
+    do not count: only the words around them say what went wrong."""
+    text = _SUBJECT.sub(" ", error) if isinstance(error, str) else ""
     return next((kind for kind, pattern in _KINDS if pattern.search(text)), OTHER_KIND)
+
+
+def recorded_kind(payload: Mapping[str, Any]) -> str:
+    """A failed tool_result's kind: the one recorded with the call when it is known, else read from its error."""
+    kind = payload.get("failure_kind")
+    if isinstance(kind, str) and (kind in KINDS or kind in NOT_A_MISS):
+        return kind
+    return failure_kind(payload.get("error"))
 
 
 def steps_from_events(events: Iterable[Any], families: Mapping[str, str] | None = None) -> list[dict[str, Any]]:
@@ -163,7 +187,8 @@ def steps_from_events(events: Iterable[Any], families: Mapping[str, str] | None 
 
     `events` are Core State events (anything with `kind` and `payload`), oldest first. A step is
     `{"trace_id": task id, "text": "tool.<name> <kind>", "family"}`. Results with no task id are not a task's
-    failure and are skipped, as are results that did not say they failed.
+    failure and are skipped, as are results that did not say they failed, and calls that were refused or
+    cancelled before the tool could try (`NOT_A_MISS`).
     """
     first: dict[str, tuple[str, str]] = {}
     for event in events:
@@ -173,8 +198,11 @@ def steps_from_events(events: Iterable[Any], families: Mapping[str, str] | None 
         task_id, tool = payload.get("task_id"), payload.get("tool")
         if payload.get("success") is not False or not isinstance(task_id, str) or not task_id:
             continue
+        kind = recorded_kind(payload)
+        if kind in NOT_A_MISS:
+            continue
         if task_id not in first:
-            first[task_id] = (tool if isinstance(tool, str) and tool else "unknown", failure_kind(payload.get("error")))
+            first[task_id] = (tool if isinstance(tool, str) and tool else "unknown", kind)
     return [{"trace_id": t, "text": f"tool.{tool} {kind}", "family": (families or {}).get(t)}
             for t, (tool, kind) in sorted(first.items())]
 
