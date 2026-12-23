@@ -28,17 +28,22 @@ One run, in this order; any stage that fails ends the run as a rejection with a 
  5. score: both arms (the parent in its own fresh workspace) on every Practice and Frontier task for every seed and
     confirmation seed, interleaved by `observability.experiments.interleave`, each score a row in the experiments
     ledger. Then the sealed check for both arms on the same seeds. A raising or non-finite score rejects.
- 6. decide: the workspaces must still hash as built (tamper check). The gate is `attribution.is_real_gain` on the
-    per-seed means of the ledger rows over the tasks the candidate was not tuned on (the failing task is scored and
-    reported but left out), once on `seeds` and once on the disjoint `confirm_seeds`; both must be real. A real drop
-    on the sealed check rejects. Nothing the candidate wrote is read by the decision.
+ 6. decide: the workspaces must still hash as built (tamper check); each arm's workspace is also hashed right after
+    every scorer and sealed call on it, so every score is a score of that arm's own bytes. The gate is
+    `attribution.is_real_gain` on the per-seed means of the scores the collaborators returned (held in memory) over
+    the tasks the candidate was not tuned on (the failing task is scored and reported but left out), once on `seeds`
+    and once on the disjoint `confirm_seeds`; both must be real. The ledger rows must still equal those scores, row
+    for row: candidate code runs while it is scored and the ledger is a file it can reach, so the ledger is checked,
+    never trusted. A real drop on the sealed check rejects. Nothing the candidate wrote is read by the decision.
  7. land (accepted only): a commit of exactly the hashed bytes plus `build/loop/<run_id>.json` (the evidence), on a
     new branch `loop/<run_id>`, made with git plumbing; the working tree, index, HEAD and every other branch stay.
 
 Every run, whatever happens, resolves its prediction (`{"gain": measured}`, 0.0 when nothing was measured), emits
 `loop_decision`, writes one summary experiments row (meta.decision, reason, human_minutes 0, the change itself on a
 rejection; cost = every cost the collaborators reported) and runs inside `events.task_scope(run_id)` and a trace span,
-so `trace.load(run_id)` finds it. No step asks a human: human_minutes is always 0.
+so `trace.load(run_id)` finds it. That includes a run a collaborator ends with SystemExit (a rejection) or that is
+interrupted (KeyboardInterrupt and the like: recorded as a rejection, then re-raised). No step asks a human:
+human_minutes is always 0.
 """
 from __future__ import annotations
 
@@ -46,10 +51,11 @@ import json
 import logging
 import math
 import numbers
+import statistics
 import uuid
 from collections.abc import Callable, Sequence
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -113,6 +119,12 @@ class _Run:
     commit: str | None = None
     evidence_path: str | None = None
     labels: tuple[str, str] | None = None
+    parent_sha: str | None = None
+    # Every ledger row this run wrote ({row id: score}) and the verdict scores ({arm: {seed: {task: score}}}), kept
+    # in memory: the decision is made from these, and the ledger is only checked against them.
+    rows: dict[str, float] = field(default_factory=dict)
+    verdict_scores: dict[str, dict[int, dict[str, float]]] = field(
+        default_factory=lambda: {"parent": {}, "candidate": {}})
 
 
 def _clip(text: Any) -> str:
@@ -204,20 +216,31 @@ class LoopRunner:
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
         r = _Run(run_id=f"loop-{stamp}-{uuid.uuid4().hex[:12]}", failure=clean)
 
+        interrupted: BaseException | None = None
         with events.task_scope(r.run_id), trace.span("loop.run", run_id=r.run_id, task=task_id) as root:
             try:
                 accepted_reason = self._attempt(r)
                 accepted, reason, stage = True, accepted_reason, "landed"
             except _Rejected as rej:
                 accepted, reason, stage = False, rej.reason, rej.stage
+            except SystemExit as e:
+                # Code a collaborator runs in-process (the candidate's main(), an argparse error) called sys.exit():
+                # that is the candidate failing, and the attempt is still counted.
+                logger.warning("loop run %s: SystemExit at %s", r.run_id, r.stage)
+                accepted, reason, stage = False, f"rejected: SystemExit at {r.stage}: {_why(e)}", r.stage
             except Exception as e:  # noqa: BLE001 - our own failure must never become an acceptance
                 logger.warning("loop run %s failed inside the runner: %s", r.run_id, type(e).__name__)
                 accepted, reason, stage = False, f"rejected: the runner failed at {r.stage}: {_why(e)}", r.stage
+            except BaseException as e:  # noqa: BLE001 - KeyboardInterrupt and the like: recorded, then re-raised
+                interrupted = e
+                accepted, reason, stage = False, f"rejected: interrupted at {r.stage}: {_why(e)}", r.stage
             if not accepted:
                 r.branch = r.commit = r.evidence_path = None
             r.stage = stage
             self._finish(r, accepted, reason)
             root.set(accepted=accepted, stage=stage, cost=r.cost, candidate_sha=r.candidate_sha)
+            if interrupted is not None:
+                raise interrupted
 
         return LoopResult(accepted=accepted, reason=reason, run_id=r.run_id, branch=r.branch, commit=r.commit,
                           evidence_path=r.evidence_path, human_minutes=0.0, cost=r.cost,
@@ -300,7 +323,7 @@ class LoopRunner:
             if parent_entries != start:
                 raise _Rejected(r.stage, "rejected: the parent's workspace differs from the copy the candidate was "
                                          "built from; the arms would not share a parent")
-            parent_sha = wsp.digest(parent_entries)
+            parent_sha = r.parent_sha = wsp.digest(parent_entries)
 
             conn = open_db()
             try:
@@ -434,14 +457,21 @@ class LoopRunner:
                 except Exception as e:
                     raise _Rejected(r.stage, f"rejected: scoring the {arm} on {run.task} seed {run.seed} "
                                              f"crashed: {_why(e)}") from e
+                self._guard(r, arm, ws, f"scoring it on {run.task} seed {run.seed}")
                 score = self._value(r, got, f"the scorer ({arm}, {run.task}, seed {run.seed})")
                 meta = {"run_id": r.run_id, "slice": slice_, "stage": "score"}
                 if slice_ == "practice" and task_id == tuned:
                     tuned_scores[arm][run.seed] = score
-                    experiments.record_run(conn, experiments.Run(f"{run.arm}#tuned", run.task, run.seed), score,
-                                           baseline=f"{base}#tuned", candidate=f"{cand}#tuned", meta=meta)
+                    row = experiments.record_run(conn, experiments.Run(f"{run.arm}#tuned", run.task, run.seed),
+                                                 score, baseline=f"{base}#tuned", candidate=f"{cand}#tuned",
+                                                 meta=meta)
                 else:
-                    experiments.record_run(conn, run, score, baseline=base, candidate=cand, meta=meta)
+                    seed_tasks = r.verdict_scores[arm].setdefault(run.seed, {})
+                    if run.task in seed_tasks:
+                        raise _Rejected(r.stage, f"rejected: {arm} scored twice on {run.task} seed {run.seed}")
+                    seed_tasks[run.task] = score
+                    row = experiments.record_run(conn, run, score, baseline=base, candidate=cand, meta=meta)
+                r.rows[row] = score
         return tuned_scores
 
     def _seal(self, r: _Run, conn, parent_ws: Path, cand_ws: Path) -> dict[str, dict[int, float]]:
@@ -456,23 +486,27 @@ class LoopRunner:
                         got = self.sealed(arm, ws, seed)
                     except Exception as e:
                         raise _Rejected(r.stage, f"rejected: the sealed check failed for the {arm}: {_why(e)}") from e
+                    self._guard(r, arm, ws, f"its sealed check on seed {seed}")
                     score = self._value(r, got, f"the sealed check ({arm}, seed {seed})")
                     out[arm][seed] = score
-                    experiments.record_run(conn, experiments.Run(f"{label}#sealed", "sealed", seed), score,
-                                           baseline=f"{base}#sealed", candidate=f"{cand}#sealed",
-                                           meta={"run_id": r.run_id, "slice": "sealed", "stage": "sealed"})
+                    row = experiments.record_run(conn, experiments.Run(f"{label}#sealed", "sealed", seed), score,
+                                                 baseline=f"{base}#sealed", candidate=f"{cand}#sealed",
+                                                 meta={"run_id": r.run_id, "slice": "sealed", "stage": "sealed"})
+                    r.rows[row] = score
         return out
 
     def _decide(self, r: _Run, conn, sealed_scores: dict[str, dict[int, float]],
                 tuned_scores: dict[str, dict[int, float]]) -> tuple[Verdict, Verdict, Verdict, float | None]:
-        """The gate, on the ledger's rows. Raises _Rejected unless the gain is real on both seed sets and the sealed
-        check shows no real drop."""
-        base, cand = r.labels
-        paired = experiments.seed_scores(conn, base, cand)
-        if paired.dropped:
-            raise _Rejected(r.stage, f"rejected: seeds {paired.dropped} lack paired scores for both arms")
-        kept = sorted([*self.seeds, *self.confirm_seeds])
-        by_seed = {seed: (b, c) for seed, b, c in zip(kept, paired[0], paired[1], strict=True)}
+        """The gate, on the scores the collaborators returned, once the ledger is shown to hold exactly those. Raises
+        _Rejected unless the gain is real on both seed sets and the sealed check shows no real drop."""
+        self._check_ledger(r, conn)
+        by_seed: dict[int, tuple[float, float]] = {}
+        p_rows, c_rows = r.verdict_scores["parent"], r.verdict_scores["candidate"]
+        for seed in [*self.seeds, *self.confirm_seeds]:
+            b, c = p_rows.get(seed), c_rows.get(seed)
+            if not b or not c or b.keys() != c.keys():
+                raise _Rejected(r.stage, f"rejected: seed {seed} lacks paired scores for both arms")
+            by_seed[seed] = (statistics.fmean(b.values()), statistics.fmean(c.values()))
 
         def verdict(seeds: list[int]) -> Verdict:
             return is_real_gain([by_seed[s][0] for s in seeds], [by_seed[s][1] for s in seeds])
@@ -493,6 +527,33 @@ class LoopRunner:
         if sealed_v.real:
             raise _Rejected("sealed", f"rejected: the sealed check dropped (parent ahead: {sealed_v.reason})")
         return main_v, confirm_v, sealed_v, tuned
+
+    def _guard(self, r: _Run, arm: str, ws: Path, during: str) -> None:
+        """The workspace an arm was just scored in must still hash as built, after every scorer and sealed call, so
+        every score is a score of that arm's bytes. The candidate's code runs during its own calls and can reach the
+        parent's workspace; a one-time hash at the end misses a change that is undone before it."""
+        expected = r.parent_sha if arm == "parent" else r.candidate_sha
+        if wsp.digest(self._read(r, ws)) != expected:
+            raise _Rejected("tamper", f"rejected: the {arm}'s workspace did not hash as built after {during}; "
+                                      "it was not scored on its own bytes, so the scores are void")
+
+    def _check_ledger(self, r: _Run, conn) -> None:
+        """The ledger rows of this run must be exactly the rows it wrote, with the scores it was given."""
+        base, cand = r.labels
+        labels = [base, f"{base}#tuned", f"{base}#sealed", cand, f"{cand}#tuned", f"{cand}#sealed"]
+        marks = ", ".join("?" * len(labels))
+        rows = conn.execute(
+            "SELECT id, score FROM experiments WHERE "
+            "(CASE WHEN json_valid(meta) THEN json_extract(meta, '$.run_id') END) = ? "
+            f"OR baseline IN ({marks}) OR candidate IN ({marks})",
+            (r.run_id, *labels, *labels),
+        ).fetchall()
+        found = {row_id: score for row_id, score in rows}
+        if found != r.rows:
+            changed = len(set(found) ^ set(r.rows)) + sum(
+                1 for k in set(found) & set(r.rows) if found[k] != r.rows[k])
+            raise _Rejected("tamper", f"rejected: the experiments ledger no longer holds the scores this run was given "
+                                      f"({changed} rows added, removed or rewritten while it was scored)")
 
     def _land(self, r: _Run, changes: list[wsp.Change], reason: str, main_v: Verdict, confirm_v: Verdict,
               sealed_v: Verdict, tuned: float | None) -> None:
