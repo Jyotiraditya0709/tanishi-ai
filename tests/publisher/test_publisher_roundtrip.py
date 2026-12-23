@@ -496,3 +496,29 @@ def test_an_unrelated_commit_on_the_base_does_not_break_verify(world):
     run(other, "push", "-q", "origin", "main")
     res = verify(rel, repo=world.fresh("moved"))
     assert res.ok, res.problems
+
+
+def test_cli_rerun_with_an_executor_module(world, tmp_path):
+    _first, second = published_pair(world)
+    clone = world.fresh("cli-rerun")
+    rel = second.resolve().relative_to(world.work.resolve()).as_posix()
+    mod = tmp_path / "mods"
+    mod.mkdir()
+    (mod / "fx1_exec.py").write_text(
+        f"BASE = {base_sha(world)!r}\n"
+        "def run(arm, seed):\n"
+        "    return 0.5 + (seed % 7) * 0.001 + (0.0 if arm == BASE else 0.2)\n"
+        "def bad(arm, seed):\n"
+        "    return 0.5\n"
+    )
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(REPO_ROOT), str(mod)]))
+
+    def go(spec: str) -> subprocess.CompletedProcess[str]:
+        argv = [sys.executable, "-m", "tanishi.publisher", "verify", rel, "--rerun", spec, "--no-model-check"]
+        return subprocess.run(argv, cwd=clone, env=env, capture_output=True, text=True, check=False)
+
+    good = go("fx1_exec:run")
+    assert good.returncode == 0, good.stdout + good.stderr
+    assert "OK rerun" in good.stdout
+    bad = go("fx1_exec:bad")
+    assert bad.returncode == 1 and "FAIL rerun" in bad.stdout and "Traceback" not in bad.stderr
