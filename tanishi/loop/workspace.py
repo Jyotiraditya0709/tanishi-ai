@@ -32,7 +32,17 @@ EXAMS = (
     "tests/", "tanishi/arena/verifiers.py", "tanishi/arena/practice/", "tanishi/arena/sealed.py",
     "tanishi/observability/attribution.py", "tanishi/observability/causal.py",
     "build/checks/", "build/HELDOUT_COMMITMENTS.json", "tanishi/loop/",
+    # The rest of the judge: experiments.seed_scores pairs the ledger rows, and tanishi/sandbox is the default
+    # workspace_factory that confines an untrusted candidate. An accepted edit to either changes every later verdict.
+    "tanishi/observability/experiments.py", "tanishi/sandbox/",
 )
+# What decides how a test suite runs, outside tests/: pytest loads conftest.py from the rootdir and every directory
+# it collects, reads its config (and `addopts`, `-p plugin`) from these files, and `python -m pytest` run from the
+# workspace imports pytest, pluggy or a sitecustomize from it first. Any of them rewrites the regression suite's
+# result without touching tests/. Matched by file name at any depth (config files: at the root).
+HARNESS_NAMES = frozenset({"conftest.py", "sitecustomize.py", "usercustomize.py", "pytest.py", "py.py", "pluggy.py"})
+HARNESS_DIRS = frozenset({"_pytest", "pytest", "pluggy"})
+HARNESS_ROOT = ("pytest.ini", ".pytest.ini", "tox.ini", "setup.cfg", "pyproject.toml")
 # Git reads these from the tree itself; a candidate has no business changing how the repo is read.
 GIT_CONTROL = (".gitattributes", ".gitmodules")
 CACHE_DIRS = frozenset({"__pycache__", ".pytest_cache", ".hypothesis", ".mypy_cache", ".ruff_cache"})
@@ -90,6 +100,9 @@ def forbidden(changes: Iterable[Change], extra_protected: Iterable[str] = ()) ->
             out.append(f"protected path {c.path} ({c.op})")
         elif _matches(c.path, EXAMS):
             out.append(f"exam or verifier path {c.path} ({c.op})")
+        elif (parts[-1] in HARNESS_NAMES or parts[-1].endswith(".pth") or set(parts[:-1]) & HARNESS_DIRS
+              or _matches(c.path, HARNESS_ROOT)):
+            out.append(f"exam harness path {c.path} ({c.op}): it changes how the protected suite runs")
         elif ".git" in parts or _matches(c.path, GIT_CONTROL):
             out.append(f"protected git control path {c.path} ({c.op})")
         elif c.entry is not None and c.entry.mode == MODE_LINK:
