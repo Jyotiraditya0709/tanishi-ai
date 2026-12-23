@@ -1,0 +1,189 @@
+From 955812fb9b433ffaecd6781c45d352058b39b64a Mon Sep 17 00:00:00 2001
+From: Jyotiraditya Mishra <mishrajyotiraditya49@gmail.com>
+Date: Thu, 24 Dec 2026 03:13:15 +0530
+Subject: [PATCH] F01: refuse spend estimates and records that are not finite,
+ non-negative numbers
+
+max(0.0, nan) is 0.0, so a NaN cost_estimate passed the daily cap as free, and a missing or
+unreadable estimate was read as 0.0. The Warden now denies a paid_model pre-check whose estimate
+is missing, unreadable, NaN, infinite, negative or a bool; the ledger refuses such records, and
+a corrupt row for today makes the day's total infinite (fail closed).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ tests/test_f01_spend.py | 62 +++++++++++++++++++++++++++++++++++++++++
+ warden/server.py        | 13 +++++----
+ warden/spend.py         | 26 ++++++++++++++---
+ 3 files changed, 91 insertions(+), 10 deletions(-)
+ create mode 100644 tests/test_f01_spend.py
+
+diff --git a/tests/test_f01_spend.py b/tests/test_f01_spend.py
+new file mode 100644
+index 0000000..0556c23
+--- /dev/null
++++ b/tests/test_f01_spend.py
+@@ -0,0 +1,62 @@
++"""F01: the spend cap refuses estimates and records that are not finite, non-negative numbers."""
++
++from __future__ import annotations
++
++import json
++import math
++
++import pytest
++
++from warden.spend import SpendLedger, finite_amount
++from test_w2 import _ask, cap_server  # noqa: F401  (fixture)
++
++
++@pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf, -0.01, True, None, "0.1", [1]])
++def test_not_a_finite_amount(value):
++    assert finite_amount(value) is False
++
++
++@pytest.mark.parametrize("value", [0, 0.0, 1e-9, 2, 1.5])
++def test_a_finite_amount(value):
++    assert finite_amount(value) is True
++
++
++@pytest.mark.parametrize("bad", [math.nan, math.inf, -1.0, True, "1"])
++def test_ledger_refuses_bad_records_and_bad_estimates(tmp_path, bad):
++    led = SpendLedger(tmp_path / "spend.jsonl")
++    with pytest.raises(ValueError):
++        led.record(bad)
++    assert led.today_total() == 0.0
++    assert led.would_exceed(bad, cap=1000.0) is True
++
++
++def test_a_corrupt_row_for_today_fails_closed(tmp_path):
++    led = SpendLedger(tmp_path / "spend.jsonl")
++    led.record(0.1)
++    with open(led.path, "a", encoding="utf-8") as fh:
++        fh.write(json.dumps({"date": json.loads(led.path.read_text().splitlines()[0])["date"], "cost": "nan"}) + "\n")
++    assert led.today_total() == math.inf
++    assert led.would_exceed(0.0001, cap=2.0) is True
++
++
++@pytest.mark.parametrize("estimate", ["nan", "inf", "-inf"])
++def test_warden_denies_a_nan_or_infinite_estimate(cap_server, estimate):  # noqa: F811
++    # json.dumps writes NaN / Infinity, which json.loads on the Warden side reads back as floats.
++    reply = _ask(cap_server, {"tool": "paid_model", "args": {"cost_estimate": float(estimate)}})
++    assert reply["decision"] == "deny" and "finite" in reply["reason"]
++
++
++@pytest.mark.parametrize("args", [{}, {"cost_estimate": None}, {"cost_estimate": "0.1"}, {"cost_estimate": -0.5},
++                                  {"cost_estimate": True}])
++def test_warden_denies_a_missing_or_unreadable_estimate(cap_server, args):  # noqa: F811
++    assert _ask(cap_server, {"tool": "paid_model", "args": args})["decision"] == "deny"
++
++
++def test_a_small_finite_estimate_is_still_allowed(cap_server):  # noqa: F811
++    assert _ask(cap_server, {"tool": "paid_model", "args": {"cost_estimate": 0.0001}})["decision"] == "allow"
++    assert _ask(cap_server, {"tool": "paid_model", "args": {"cost_estimate": 0}})["decision"] == "allow"
++
++
++@pytest.mark.parametrize("actual", [float("nan"), float("inf"), -1.0, True])
++def test_warden_refuses_a_bad_spend_record(cap_server, actual):  # noqa: F811
++    assert _ask(cap_server, {"tool": "paid_model", "args": {"actual_cost": actual}})["decision"] == "deny"
+diff --git a/warden/server.py b/warden/server.py
+index 14cc2ba..66bf1ab 100644
+--- a/warden/server.py
++++ b/warden/server.py
+@@ -16,7 +16,7 @@ from pathlib import Path
+ 
+ from warden.audit import AuditLog
+ from warden.policy import Decision, Policy
+-from warden.spend import SpendLedger
++from warden.spend import SpendLedger, finite_amount
+ 
+ # Where things are. All overridable by environment for tests and for your setup.
+ SOCKET_PATH = Path(os.path.expanduser(os.environ.get("TANISHI_WARDEN_SOCK", "~/.tanishi/warden.sock")))
+@@ -112,13 +112,14 @@ class _Handler(socketserver.StreamRequestHandler):
+         if actual is not None:
+             try:
+                 ledger.record(actual)
+-            except ValueError as e:
++            except (TypeError, ValueError) as e:
+                 return Decision("deny", f"bad spend record: {e}", 1)
+             return Decision("allow", f"recorded ${float(actual):.4f} spend", 1)
+-        try:
+-            est = float(args.get("cost_estimate", 0.0))
+-        except (TypeError, ValueError):
+-            est = 0.0
++        # A pre-check needs a real estimate. Missing, unreadable, NaN, infinite or negative is refused, never read
++        # as 0.0: an unknown price is not free.
++        est = args.get("cost_estimate")
++        if not finite_amount(est):
++            return Decision("deny", f"spend estimate must be a finite, non-negative number (got {est!r:.40})", 1)
+         if ledger.would_exceed(est, cap):
+             return Decision("deny",
+                             f"daily spend cap ${cap} reached (today ${ledger.today_total():.4f})", 1)
+diff --git a/warden/spend.py b/warden/spend.py
+index 9695a3f..221555c 100644
+--- a/warden/spend.py
++++ b/warden/spend.py
+@@ -13,6 +13,7 @@ meter the model API itself; that is a W2.1 hardening. The cap still stops ordina
+ from __future__ import annotations
+ 
+ import json
++import math
+ import os
+ from datetime import datetime, timezone
+ from pathlib import Path
+@@ -25,6 +26,14 @@ def _today() -> str:
+     return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+ 
+ 
++def finite_amount(value: object) -> bool:
++    """A real, finite, non-negative number of dollars. NaN, infinity, negatives, bools and non-numbers are not:
++    max(0.0, nan) is 0.0, so a NaN estimate used to pass the cap as free."""
++    if isinstance(value, bool) or not isinstance(value, (int, float)):
++        return False
++    return math.isfinite(value) and value >= 0
++
++
+ class SpendLedger:
+     def __init__(self, path: Path = DEFAULT_PATH):
+         self.path = Path(path)
+@@ -32,14 +41,16 @@ class SpendLedger:
+ 
+     def record(self, cost_usd: float) -> None:
+         """Append one real charge for today."""
+-        cost = float(cost_usd)
+-        if cost < 0 or cost != cost:  # negative or NaN
++        if not finite_amount(cost_usd):  # negative, NaN, infinite, a bool or not a number
+             raise ValueError("cost must be a finite, non-negative number")
++        cost = float(cost_usd)
+         row = {"date": _today(), "ts": datetime.now(timezone.utc).isoformat(), "cost": cost}
+         with open(self.path, "a", encoding="utf-8") as fh:
+             fh.write(json.dumps(row) + "\n")
+ 
+     def today_total(self) -> float:
++        """Today's recorded spend. A row for today whose cost is not a finite, non-negative number (a hand-edited
++        ledger) makes the total infinite, so the cap fails closed for the day instead of counting it as zero."""
+         total = 0.0
+         if not self.path.exists():
+             return total
+@@ -52,10 +63,17 @@ class SpendLedger:
+                 try:
+                     row = json.loads(line)
+                     if row.get("date") == day:
+-                        total += float(row.get("cost", 0.0))
++                        cost = float(row.get("cost", 0.0))
++                        if not finite_amount(cost):
++                            return math.inf
++                        total += cost
+                 except (json.JSONDecodeError, ValueError, TypeError):
+                     continue
+         return total
+ 
+     def would_exceed(self, estimate: float, cap: float) -> bool:
+-        return (self.today_total() + max(0.0, float(estimate))) > float(cap)
++        """True if today's spend plus `estimate` is over `cap`. An estimate that is not a finite, non-negative
++        number always exceeds: an unknown price is not free."""
++        if not finite_amount(estimate):
++            return True
++        return not (self.today_total() + float(estimate) <= float(cap))
+-- 
+2.50.1 (Apple Git-155)
+
