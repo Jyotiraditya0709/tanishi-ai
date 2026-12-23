@@ -9,6 +9,14 @@
         "build/memory/open-problems/IL1-exam-assumptions.md": "07842f971b2b15942e33c4fb7f889e363c97c0cb9b555783f1475f73bcee1952"
       },
       "note": "The IL1 exam is public on origin; it is pinned, not hidden. sha256 of `git show <commit>:<path>`."
+    },
+    "F07": {
+      "source": "heldout",
+      "folder": "/Users/jmishra/Personal/tanishi-heldout/F07",
+      "files": {
+        "memory_pairs.json": "fcdf6b2e387b4c772419acfcdcb16da6425e31c07027c23eef433fa1d98671db"
+      },
+      "note": "Six fact/question pairs for F07 (a): the facts are saved with /remember or POST /memory/remember and the questions asked later in chat. Builders never read the folder; the check refuses to run if the sha256 differs."
     }
   }
 }
