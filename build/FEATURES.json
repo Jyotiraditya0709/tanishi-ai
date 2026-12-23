@@ -1,0 +1,109 @@
+{
+  "run": {
+    "started": "2026-12-24",
+    "base_commit": "9a4bd83",
+    "api_spend_cap_usd": 0,
+    "rules": "An entry flips to passes=true only when its check exits 0 on a fresh clone, run by an agent that did not build it. Nobody edits a check to make it pass; a wrong check is replaced by the lead in a separate commit with the reason in build/PROGRESS.md."
+  },
+  "features": [
+    {
+      "id": "F01",
+      "title": "Safety on by default",
+      "spec": "The Warden guard is on unless explicitly turned off, and .env can configure it for the CLI. The default chat path asks the policy process before paid calls, so the spend cap applies. Costs use the router's own prices; a NaN estimate is refused. The emergency stop halts default model calls and its reply says only what it actually stopped.",
+      "check": "python build/checks/run.py F01",
+      "passes": false,
+      "status": "open",
+      "owner_needed": null
+    },
+    {
+      "id": "F02",
+      "title": "Honest failures feed needs",
+      "spec": "The remaining tools that ignore their own failures are fixed (kill_process, set_clipboard, fetch_webpage, search_files; see build/memory/known-bugs/audit-open-items-20261224.md). A real tool miss in the product produces at least one cluster in the place the clustering code reads.",
+      "check": "python build/checks/run.py F02",
+      "passes": false,
+      "status": "open",
+      "owner_needed": null
+    },
+    {
+      "id": "F03",
+      "title": "Exam first, builder blind",
+      "spec": "A need-intake command records a dated need with acceptance criteria. Held-out tasks live where a builder session cannot read them, their hash is committed before the build starts, and CI refuses any builder diff that touches tests, the gate, the checker or CI config. The protected-path check is read from the base branch, so a PR cannot switch it off.",
+      "check": "python build/checks/run.py F03",
+      "passes": false,
+      "status": "open",
+      "owner_needed": null
+    },
+    {
+      "id": "F04",
+      "title": "A real judge",
+      "spec": "A model-backed executor exists for the Arena. Product code calls verify_gain to accept or reject a real candidate, on held-out tasks, with at least five seeds everywhere, and every attempt is counted.",
+      "check": "python build/checks/run.py F04",
+      "passes": false,
+      "status": "open",
+      "owner_needed": null
+    },
+    {
+      "id": "F05",
+      "title": "The loop runner",
+      "spec": "Code that passes the existing IL1 exam: tests/loop/test_runner.py at commit a8ec60c (branch agent/loop/il1), unchanged.",
+      "check": "python build/checks/run.py F05",
+      "passes": false,
+      "status": "open",
+      "owner_needed": null
+    },
+    {
+      "id": "F06",
+      "title": "Publisher",
+      "spec": "Each verdict produces a receipt (candidate hash, exam hash, per-seed scores, verdict, attempt count) written to the repo and the PR body, with a one-command verify that reproduces it on a clean clone.",
+      "check": "python build/checks/run.py F06",
+      "passes": false,
+      "status": "open",
+      "owner_needed": null
+    },
+    {
+      "id": "F07",
+      "title": "The assistant people would actually use",
+      "spec": "Chat uses facts saved with /remember; a wrong answer is never saved as a skill; /crews, voice import and the /chat error path fail cleanly; the assistant path has smoke tests that start the real product. POST /screenshot is routed through the policy process before its bug is fixed.",
+      "check": "python build/checks/run.py F07",
+      "passes": false,
+      "status": "open",
+      "owner_needed": null
+    },
+    {
+      "id": "F08",
+      "title": "Privacy completes",
+      "spec": "Web search and page fetching respect privacy and offline modes: no query or URL leaves the machine while either is on.",
+      "check": "python build/checks/run.py F08",
+      "passes": false,
+      "status": "open",
+      "owner_needed": null
+    },
+    {
+      "id": "F09",
+      "title": "Proof the tests are strong",
+      "spec": "Mutation testing on the gate, sandbox and policy modules leaves no unexplained survivors, and security-relevant code has property tests.",
+      "check": "python build/checks/run.py F09",
+      "passes": false,
+      "status": "open",
+      "owner_needed": null
+    },
+    {
+      "id": "F10",
+      "title": "Rehearsal",
+      "spec": "One full turn of the loop on a synthetic need, clearly labelled a rehearsal, with receipts published under rehearsal/ and at least one rejected attempt shown.",
+      "check": "python build/checks/run.py F10",
+      "passes": false,
+      "status": "open",
+      "owner_needed": null
+    },
+    {
+      "id": "F11",
+      "title": "Truth in public",
+      "spec": "README and docs claim only what the checks demonstrate.",
+      "check": "python build/checks/run.py F11",
+      "passes": false,
+      "status": "open",
+      "owner_needed": null
+    }
+  ]
+}
