@@ -11,6 +11,14 @@ Upgraded with:
 import os
 import sys
 import uuid
+
+# F01: under `python -m tanishi.cli`, load `.env` (working directory first, then the repo's) before any other Tanishi
+# module is imported, so settings read at import, like the Warden socket path in tanishi/guard/client.py, see it.
+# Importing this module from elsewhere (tests) loads nothing; main() loads the files either way.
+from tanishi import safety_switch
+
+_GUARD_SET_BEFORE_ENV_FILES = safety_switch.ENV_VAR in os.environ
+_ENV_FILES_LOADED = safety_switch.load_env_files() if __name__ == "__main__" else []
 import asyncio
 import argparse
 import json
@@ -1056,8 +1064,12 @@ def main():
         from tanishi.observability.effort import cli as time_cli
         sys.exit(time_cli(sys.argv[2:]))
 
-    from dotenv import load_dotenv
-    load_dotenv()
+    guard_from_env = _GUARD_SET_BEFORE_ENV_FILES if _ENV_FILES_LOADED else safety_switch.ENV_VAR in os.environ
+    env_files = _ENV_FILES_LOADED or safety_switch.load_env_files()
+    warning = safety_switch.startup_warning()
+    if warning:
+        source = "the environment" if guard_from_env else " / ".join(str(f) for f in env_files) or "the environment"
+        console.print(f"[bold red]{warning}[/bold red]\n[red]Set by: {source}[/red]")
 
     parser = argparse.ArgumentParser(description="Tanishi CLI")
     parser.add_argument(

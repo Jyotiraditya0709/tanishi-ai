@@ -13,6 +13,7 @@ tool access, personality, and memory.
 """
 
 import os
+import sys
 import json
 import asyncio
 import logging
@@ -299,7 +300,12 @@ async def run_telegram_bot():
 
 def main():
     from dotenv import load_dotenv
+
+    from tanishi.safety_switch import startup_warning
     load_dotenv()
+    warning = startup_warning()  # F01: a guard turned off (here or in .env) is said loudly at startup
+    if warning:
+        print(warning, file=sys.stderr)
     asyncio.run(run_telegram_bot())
 
 

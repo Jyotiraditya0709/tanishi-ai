@@ -11,6 +11,7 @@ Serves the web dashboard and provides API endpoints for:
 """
 
 import os
+import sys
 import re
 import hmac
 import json
@@ -493,6 +494,10 @@ def main():
             "and put TANISHI_API_TOKEN=<token> in .env or the environment."
         )
     _apply_offline_overrides(config)
+    from tanishi.safety_switch import startup_warning
+    warning = startup_warning()  # F01: a guard turned off is said loudly at startup
+    if warning:
+        print(warning, file=sys.stderr)
     print(f"\n🧠 Starting Tanishi Dashboard on http://localhost:{config.port}")
     uvicorn.run(app, host=config.host, port=config.port)
 
