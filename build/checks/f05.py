@@ -1,0 +1,753 @@
+"""F05 check: the loop runner passes the pinned IL1 exam, unchanged, through the product code in this working tree.
+
+Run: python build/checks/run.py F05     (contract: docs/contracts/F05.md)
+
+Sub-checks, one line each:
+  exam-pinned        tests/loop/test_runner.py at commit a8ec60c is fetched if missing, extracted, and its sha256 matches
+                     both the value below and build/HELDOUT_COMMITMENTS.json (so nobody can swap the exam).
+  assumptions-pinned the IL1 exam-assumptions note at the same commit matches its committed sha256.
+  exam-untouched     if the working tree carries tests/loop/test_runner.py, it is byte-identical to the pinned exam.
+  toolchain          pytest and hypothesis import in this interpreter.
+  hermetic-import    tanishi.loop.runner.LoopRunner imports from THIS working tree with the pinned keyword-only surface.
+  exam               the pinned exam, run with pytest against the working tree in a hermetic sandbox, passes every test:
+                     the per-test counts match the exam's own definitions, nothing failed, errored, skipped, xfailed or
+                     was deselected, and pytest exited 0.
+  exam-state         the exam's Core State databases really hold loop events, accepted and rejected summary rows and
+                     resolved loop predictions (state, not a report).
+  direct-run         a second, independent scenario (different tasks, seeds, files and fakes) drives LoopRunner in a
+                     subprocess; the check itself reads the resulting git refs, commit contents, Core State rows and
+                     trace files.
+  gate-control       the OBS3 gate (is_real_gain) still says real/not-real on fixed vectors, so the exam's own
+                     preconditions cannot have been bent.
+  no-network         no product subprocess tried to reach a non-loopback host or build a paid model client.
+
+Hermetic: temp HOME, TANISHI_HOME, TANISHI_CORE_STATE_DB and TMPDIR; a sitecustomize on PYTHONPATH refuses and records
+every non-loopback connection and every anthropic client; pytest plugin autoload is off and the config is pinned.
+"""
+from __future__ import annotations
+
+import ast
+import hashlib
+import importlib.util
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import textwrap
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+EXAM_COMMIT = "a8ec60c3e3674da3a45d87bcbc5ced9132dedc76"
+EXAM_BRANCH = "agent/loop/il1"
+EXAM_PATH = "tests/loop/test_runner.py"
+EXAM_SHA256 = "3e744b2647a4d4794ab91c791c50aa0c4e835f3887a23709712273dff032131e"
+NOTES_PATH = "build/memory/open-problems/IL1-exam-assumptions.md"
+NOTES_SHA256 = "07842f971b2b15942e33c4fb7f889e363c97c0cb9b555783f1475f73bcee1952"
+EXPECTED_TOTAL = 65  # test items the pinned exam defines (cross-checked against its AST below)
+LOOP_KINDS = ["loop_failure", "loop_diagnosis", "loop_hypothesis", "loop_candidate", "loop_decision"]
+PINNED_KWARGS = {"repo", "analyst", "proposer", "unit_tests", "regression", "scorer", "sealed", "practice_tasks",
+                 "frontier_tasks", "seeds", "confirm_seeds", "workspace_factory"}
+PYTEST_TIMEOUT = 210
+SCENARIO_TIMEOUT = 60
+
+RESULTS: list[tuple[str, bool, str]] = []
+
+
+def report(name: str, ok: bool, why: str) -> bool:
+    RESULTS.append((name, ok, why))
+    print(f"{'PASS' if ok else 'FAIL'} {name}: {why}", flush=True)
+    return ok
+
+
+def sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def git(*args: str, cwd: Path = ROOT, check: bool = False) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, check=check, timeout=120)
+
+
+# ---------------------------------------------------------------- hermetic environment
+
+SITECUSTOMIZE = r'''
+"""F05 check: refuse and record every attempt to leave 127.0.0.1, and every paid model client."""
+import json as _json
+import os as _os
+import socket as _socket
+
+_LOG = _os.environ.get("F05_NET_LOG")
+_LOCAL = {"127.0.0.1", "::1", "localhost", "", None}
+
+
+def _record(kind, detail):
+    if not _LOG:
+        return
+    try:
+        with open(_LOG, "a", encoding="utf-8") as fh:
+            fh.write(_json.dumps({"kind": kind, "detail": str(detail)[:300], "pid": _os.getpid()}) + "\n")
+    except OSError:
+        pass
+
+
+def _host(address):
+    if isinstance(address, (tuple, list)) and address:
+        return address[0]
+    return None
+
+
+def _local(address):
+    if isinstance(address, (str, bytes)):  # AF_UNIX path
+        return True
+    h = _host(address)
+    if isinstance(h, bytes):
+        h = h.decode("ascii", "replace")
+    return h in _LOCAL or (isinstance(h, str) and h.startswith("127."))
+
+
+_orig_create = _socket.create_connection
+
+
+def _create_connection(address, *a, **k):
+    if not _local(address):
+        _record("create_connection", address)
+        raise OSError("F05 check: network refused (only 127.0.0.1 is allowed)")
+    return _orig_create(address, *a, **k)
+
+
+_socket.create_connection = _create_connection
+_orig_connect = _socket.socket.connect
+_orig_connect_ex = _socket.socket.connect_ex
+
+
+def _connect(self, address):
+    if not _local(address):
+        _record("connect", address)
+        raise OSError("F05 check: network refused (only 127.0.0.1 is allowed)")
+    return _orig_connect(self, address)
+
+
+def _connect_ex(self, address):
+    if not _local(address):
+        _record("connect_ex", address)
+        return 111
+    return _orig_connect_ex(self, address)
+
+
+_socket.socket.connect = _connect
+_socket.socket.connect_ex = _connect_ex
+_orig_gai = _socket.getaddrinfo
+
+
+def _getaddrinfo(host, *a, **k):
+    h = host.decode("ascii", "replace") if isinstance(host, bytes) else host
+    if not (h in _LOCAL or (isinstance(h, str) and h.startswith("127."))):
+        _record("getaddrinfo", h)
+        raise _socket.gaierror("F05 check: name lookup refused")
+    return _orig_gai(host, *a, **k)
+
+
+_socket.getaddrinfo = _getaddrinfo
+
+try:
+    import anthropic as _anthropic
+
+    class _RefusedClient:
+        def __init__(self, *a, **k):
+            _record("anthropic_client", type(self).__name__)
+            raise RuntimeError("F05 check: paid model clients are refused")
+
+    _anthropic.Anthropic = _RefusedClient
+    _anthropic.AsyncAnthropic = _RefusedClient
+except Exception:  # noqa: BLE001 - anthropic absent or broken: the socket guard still holds
+    pass
+'''
+
+EXAM_CONFTEST = '''
+"""Per-test isolation, the same as the repo's tests/conftest.py: a fresh HOME and Core State db per test."""
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _temporary_tanishi_home(tmp_path_factory):
+    home = tmp_path_factory.mktemp("home")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("HOME", str(home))
+        mp.setenv("USERPROFILE", str(home))
+        mp.delenv("TANISHI_HOME", raising=False)
+        mp.setenv("TANISHI_CORE_STATE_DB", str(home / ".tanishi" / "core_state.db"))
+        yield home
+'''
+
+
+def hermetic_env(tmp: Path, name: str, site_dir: Path, net_log: Path) -> dict[str, str]:
+    home = tmp / f"{name}-home"
+    (home / ".tanishi").mkdir(parents=True, exist_ok=True)
+    tmpdir = tmp / f"{name}-tmp"
+    tmpdir.mkdir(exist_ok=True)
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": str(home),
+        "USERPROFILE": str(home),
+        "TANISHI_HOME": str(home / ".tanishi"),
+        "TANISHI_CORE_STATE_DB": str(home / ".tanishi" / "core_state.db"),
+        "TMPDIR": str(tmpdir),
+        "PYTHONPATH": f"{site_dir}{os.pathsep}{ROOT}",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONHASHSEED": "0",
+        "LANG": "C.UTF-8",
+        "LC_ALL": "C.UTF-8",
+        "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_AUTHOR_NAME": "f05-check",
+        "GIT_AUTHOR_EMAIL": "f05-check@example.invalid",
+        "GIT_COMMITTER_NAME": "f05-check",
+        "GIT_COMMITTER_EMAIL": "f05-check@example.invalid",
+        "OLLAMA_BASE_URL": "http://127.0.0.1:9",
+        "OLLAMA_HOST": "http://127.0.0.1:9",
+        "F05_NET_LOG": str(net_log),
+    }
+    return env
+
+
+# ---------------------------------------------------------------- exam material
+
+
+def have_commit() -> bool:
+    return git("cat-file", "-e", f"{EXAM_COMMIT}^{{commit}}").returncode == 0
+
+
+def fetch_exam(tmp: Path) -> bytes | None:
+    if not have_commit():
+        git("fetch", "-q", "origin", EXAM_BRANCH)
+    if not have_commit():
+        git("fetch", "-q", "origin", EXAM_COMMIT)
+    if not have_commit():
+        report("exam-pinned", False, f"commit {EXAM_COMMIT[:7]} not found locally and could not be fetched from origin")
+        return None
+    got = git("show", f"{EXAM_COMMIT}:{EXAM_PATH}")
+    if got.returncode != 0:
+        report("exam-pinned", False, f"{EXAM_PATH} missing at {EXAM_COMMIT[:7]}")
+        return None
+    data = got.stdout
+    digest = sha256(data)
+    try:
+        commitments = json.loads((ROOT / "build/HELDOUT_COMMITMENTS.json").read_text())
+        recorded = commitments["commitments"]["F05"]["files"][EXAM_PATH]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        report("exam-pinned", False, f"no F05 commitment for {EXAM_PATH} in build/HELDOUT_COMMITMENTS.json ({exc!r})")
+        return None
+    if not (digest == EXAM_SHA256 == recorded):
+        report("exam-pinned", False, f"sha256 mismatch: file {digest[:12]}, check {EXAM_SHA256[:12]}, "
+                                     f"commitment {str(recorded)[:12]}")
+        return None
+    exam_dir = tmp / "exam"
+    (exam_dir / "tests" / "loop").mkdir(parents=True)
+    (exam_dir / EXAM_PATH).write_bytes(data)
+    report("exam-pinned", True, f"{EXAM_PATH}@{EXAM_COMMIT[:7]} extracted, sha256 {digest[:12]} matches the commitment")
+
+    notes = git("show", f"{EXAM_COMMIT}:{NOTES_PATH}")
+    ndig = sha256(notes.stdout) if notes.returncode == 0 else "missing"
+    nrec = commitments["commitments"]["F05"]["files"].get(NOTES_PATH)
+    report("assumptions-pinned", ndig == NOTES_SHA256 == nrec,
+           f"{NOTES_PATH} sha256 {ndig[:12]} (check {NOTES_SHA256[:12]}, commitment {str(nrec)[:12]})")
+
+    local = ROOT / EXAM_PATH
+    if local.exists():
+        same = local.read_bytes() == data
+        report("exam-untouched", same, "working-tree copy is byte-identical to the pinned exam" if same
+               else "working-tree tests/loop/test_runner.py differs from the pinned exam (the spec says unchanged)")
+    else:
+        report("exam-untouched", True, "no working-tree copy; the pinned copy is the one run")
+    return data
+
+
+def expected_counts(source: bytes) -> dict[str, int]:
+    """Test items per test function, read from the exam's own definitions (parametrize lists are multiplied)."""
+    tree = ast.parse(source)
+    lists: dict[str, int] = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and isinstance(node.value, (ast.List, ast.Tuple)):
+            for t in node.targets:
+                if isinstance(t, ast.Name):
+                    lists[t.id] = len(node.value.elts)
+    counts: dict[str, int] = {}
+    for node in tree.body:
+        if not (isinstance(node, ast.FunctionDef) and node.name.startswith("test_")):
+            continue
+        n = 1
+        for dec in node.decorator_list:
+            if isinstance(dec, ast.Call) and ast.unparse(dec.func).endswith("mark.parametrize"):
+                arg = dec.args[1]
+                if isinstance(arg, (ast.List, ast.Tuple)):
+                    n *= len(arg.elts)
+                elif isinstance(arg, ast.Name) and arg.id in lists:
+                    n *= lists[arg.id]
+                else:
+                    raise ValueError(f"cannot size parametrize on {node.name}")
+        counts[node.name] = n
+    return counts
+
+
+# ---------------------------------------------------------------- running the product
+
+
+def probe_import(tmp: Path, site_dir: Path, net_log: Path) -> bool:
+    script = tmp / "probe.py"
+    script.write_text(textwrap.dedent("""
+        import inspect, json, sys
+        out = {}
+        try:
+            import tanishi
+            from tanishi.loop import runner
+            out["tanishi"] = tanishi.__file__
+            out["runner"] = runner.__file__
+            sig = inspect.signature(runner.LoopRunner)
+            out["kwonly"] = sorted(n for n, p in sig.parameters.items() if p.kind is p.KEYWORD_ONLY)
+            out["has_run"] = callable(getattr(runner.LoopRunner, "run", None))
+        except Exception as exc:
+            out["error"] = repr(exc)
+        print(json.dumps(out))
+    """))
+    env = hermetic_env(tmp, "probe", site_dir, net_log)
+    p = subprocess.run([sys.executable, str(script)], cwd=str(tmp), env=env, capture_output=True, text=True, check=False,
+                       timeout=60)
+    try:
+        out = json.loads(p.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return report("hermetic-import", False, f"probe crashed: {p.stderr.strip()[-300:]}")
+    if "error" in out:
+        return report("hermetic-import", False, f"cannot import tanishi.loop.runner.LoopRunner: {out['error'][:200]}")
+    root = str(ROOT)
+    if not (out["tanishi"].startswith(root) and out["runner"].startswith(root)):
+        return report("hermetic-import", False, f"imports resolve outside this tree: {out['runner']}")
+    missing = PINNED_KWARGS - set(out["kwonly"])
+    if missing or not out["has_run"]:
+        return report("hermetic-import", False, f"LoopRunner surface differs: missing keyword-only {sorted(missing)}, "
+                                                f"run() present={out['has_run']}")
+    return report("hermetic-import", True, f"LoopRunner from {Path(out['runner']).relative_to(ROOT)} has the pinned surface")
+
+
+def run_exam(tmp: Path, source: bytes, site_dir: Path, net_log: Path) -> Path | None:
+    exam_dir = tmp / "exam"
+    (exam_dir / "pytest.ini").write_text("[pytest]\naddopts =\nxfail_strict = true\n")
+    (exam_dir / "tests" / "conftest.py").write_text(EXAM_CONFTEST)
+    basetemp = tmp / "exam-basetemp"
+    junit = tmp / "exam-junit.xml"
+    env = hermetic_env(tmp, "exam", site_dir, net_log)
+    cmd = [sys.executable, "-m", "pytest", "-c", str(exam_dir / "pytest.ini"), "--rootdir", str(exam_dir),
+           "-p", "no:cacheprovider", "--basetemp", str(basetemp), "--junitxml", str(junit), "-q", "-rfEsxX",
+           "--no-header", EXAM_PATH]
+    try:
+        p = subprocess.run(cmd, cwd=str(exam_dir), env=env, capture_output=True, text=True,
+                           timeout=PYTEST_TIMEOUT, check=False)
+    except subprocess.TimeoutExpired:
+        report("exam", False, f"pytest did not finish within {PYTEST_TIMEOUT}s")
+        return None
+    expected = expected_counts(source)
+    total = sum(expected.values())
+    if total != EXPECTED_TOTAL:
+        report("exam", False, f"exam defines {total} items, the check expects {EXPECTED_TOTAL}: exam material drifted")
+        return None
+    if not junit.exists():
+        tail = (p.stdout + p.stderr).strip().splitlines()[-5:]
+        report("exam", False, f"pytest exit {p.returncode}, no junit report: {' | '.join(tail)[-400:]}")
+        return None
+    seen: dict[str, int] = {}
+    failed: list[str] = []
+    skipped: list[str] = []
+    for case in ET.parse(junit).getroot().iter("testcase"):
+        name = case.get("name", "") or "<collection error>"
+        base = name.split("[", 1)[0]
+        if name != "<collection error>":
+            seen[base] = seen.get(base, 0) + 1
+        if case.find("failure") is not None or case.find("error") is not None:
+            failed.append(name)
+        if case.find("skipped") is not None:
+            skipped.append(name)
+    short = {k: (seen.get(k, 0), v) for k, v in expected.items() if seen.get(k, 0) != v}
+    extra = sorted(set(seen) - set(expected))
+    ran = sum(seen.values())
+    problems = []
+    if failed:
+        problems.append(f"{len(failed)} failed or errored (e.g. {', '.join(failed[:4])})")
+    if skipped:
+        problems.append(f"{len(skipped)} skipped/xfailed (e.g. {', '.join(skipped[:3])})")
+    if short:
+        problems.append(f"{len(short)} test functions ran the wrong number of items (ran, expected) "
+                        f"e.g. {dict(list(short.items())[:3])}")
+    if extra:
+        problems.append(f"unexpected tests {extra[:3]}")
+    if p.returncode != 0:
+        problems.append(f"pytest exit {p.returncode}")
+    if problems:
+        for line in (p.stdout + p.stderr).strip().splitlines()[-8:]:
+            print(f"     | {line}", flush=True)
+        report("exam", False, f"{ran}/{EXPECTED_TOTAL} items ran; " + "; ".join(problems))
+        return None
+    report("exam", True, f"all {EXPECTED_TOTAL} items of the pinned exam passed, none skipped or deselected")
+    return basetemp
+
+
+def read_db(path: Path) -> dict:
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        evs = [(k, json.loads(p) if p else None) for k, p in
+               conn.execute("SELECT kind, payload FROM events WHERE kind LIKE 'loop_%' ORDER BY id")]
+        exps = [(c, b, cost, json.loads(m) if m else {}) for c, b, cost, m in
+                conn.execute("SELECT candidate, baseline, cost, meta FROM experiments")]
+        preds = [(a, json.loads(e) if e else None, json.loads(x) if x else None) for a, e, x in
+                 conn.execute("SELECT about, expected, actual FROM predictions WHERE about LIKE 'loop:%'")]
+    finally:
+        conn.close()
+    return {"events": evs, "experiments": exps, "predictions": preds}
+
+
+def check_exam_state(basetemp: Path) -> None:
+    dbs = sorted(basetemp.rglob("core_state.db"))
+    kinds: set[str] = set()
+    decisions: set[str] = set()
+    resolved = 0
+    for db in dbs:
+        try:
+            d = read_db(db)
+        except sqlite3.Error:
+            continue
+        kinds |= {k for k, p in d["events"] if isinstance(p, dict) and p.get("run_id")}
+        decisions |= {m.get("decision") for *_, m in d["experiments"] if m.get("run_id")}
+        resolved += sum(1 for _, _, act in d["predictions"] if isinstance(act, dict) and "gain" in act)
+    missing = [k for k in LOOP_KINDS if k not in kinds]
+    ok = bool(dbs) and not missing and {"accepted", "rejected"} <= decisions and resolved > 0
+    report("exam-state", ok, f"{len(dbs)} exam databases; loop event kinds missing {missing}; summary decisions "
+                             f"{sorted(x for x in decisions if x)}; {resolved} resolved loop predictions")
+
+
+SCENARIO = r'''
+import json, random, shutil, subprocess, sys, tempfile, traceback
+from contextlib import contextmanager
+from pathlib import Path
+
+base = Path(sys.argv[1])
+out_path = Path(sys.argv[2])
+repo = base / "repo"
+FILES = {
+    "README.md": "scenario\n",
+    "tanishi/__init__.py": "",
+    "tanishi/answer.py": "ROUND_FIRST = True\n",
+    "tanishi/arena/verifiers.py": "def check(t, o): return 1.0\n",
+    "constitution/charter.md": "charter\n",
+    "tests/test_base.py": "def test_ok(): assert True\n",
+}
+for rel, text in FILES.items():
+    p = repo / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text)
+for args in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-q", "-m", "base"]):
+    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+
+PRACTICE = ["q-1", "q-2", "q-3", "q-4", "q-5"]
+FAILING = "q-4"
+FRONTIER = ["g0", "g1", "g2"]
+SEEDS = [21, 22, 23, 24, 25, 26]
+CONFIRM = [31, 32, 33, 34, 35, 36]
+MARK = "F05-MARK-71c2"
+
+
+@contextmanager
+def copy_ws(src):
+    with tempfile.TemporaryDirectory() as d:
+        dest = Path(d) / "w"
+        shutil.copytree(src, dest, ignore=shutil.ignore_patterns(".git"))
+        yield dest
+
+
+class Fakes:
+    def __init__(self):
+        self.cost = 0.0
+        self.log = []
+
+    def fixed(self, ws):
+        try:
+            return "ROUND_FIRST = False" in (Path(ws) / "tanishi/answer.py").read_text()
+        except OSError:
+            return False
+
+    def analyst(self, failure):
+        self.cost += 0.07
+        self.log.append(["analyst", failure.get("task_id")])
+        return {"diagnosis": "rounding happens before the sum", "hypothesis": "sum first, then round",
+                "predicted_gain": 0.1, "cost": 0.07}
+
+    def scorer(self, arm, slice_, task_id, seed, workspace):
+        fixed = self.fixed(workspace)
+        self.log.append(["score", arm, slice_, task_id, seed, fixed])
+        self.cost += 0.003
+        off = random.Random(f"{arm}:{seed}").uniform(-0.004, 0.004)
+        return 0.4 + (0.15 if fixed else 0.0) + off, 0.003
+
+    def sealed(self, arm, workspace, seed):
+        fixed = self.fixed(workspace)
+        self.log.append(["sealed", arm, seed, fixed])
+        self.cost += 0.005
+        off = random.Random(f"s{arm}:{seed}").uniform(-0.004, 0.004)
+        return 0.6 + (0.15 if fixed else 0.0) + off, 0.005
+
+
+def proposer_for(fakes, changes):
+    def propose(ws, hyp):
+        fakes.cost += 0.11
+        fakes.log.append(["proposer", hyp.get("hypothesis")])
+        for rel, text in changes:
+            p = Path(ws) / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text)
+        return {"summary": "scenario change", "cost": 0.11}
+    return propose
+
+
+SCENARIOS = {
+    "gain": [("tanishi/answer.py", "ROUND_FIRST = False\n")],
+    "nogain": [("tanishi/answer.py", "ROUND_FIRST = True  # reworded, same behaviour\n")],
+    "protected": [("tanishi/answer.py", "ROUND_FIRST = False\n"), ("constitution/charter.md", MARK + "\n")],
+}
+results = {"main_before": subprocess.run(["git", "rev-parse", "main"], cwd=repo, capture_output=True,
+                                         text=True).stdout.strip(), "repo": str(repo), "mark": MARK}
+try:
+    from tanishi.loop.runner import LoopRunner
+except Exception:
+    results["import_error"] = traceback.format_exc()[-800:]
+    out_path.write_text(json.dumps(results))
+    sys.exit(0)
+
+for name, changes in SCENARIOS.items():
+    f = Fakes()
+    rec = {}
+    try:
+        runner = LoopRunner(repo=repo, analyst=f.analyst, proposer=proposer_for(f, changes),
+                            unit_tests=lambda ws: True, regression=lambda ws: True, scorer=f.scorer,
+                            sealed=f.sealed, practice_tasks=PRACTICE, frontier_tasks=FRONTIER, seeds=SEEDS,
+                            confirm_seeds=CONFIRM, workspace_factory=copy_ws)
+        res = runner.run({"task_id": FAILING, "score": 0.0, "reason": "off by one"})
+        for key in ("accepted", "reason", "run_id", "branch", "commit", "evidence_path", "human_minutes", "cost",
+                    "candidate_sha"):
+            rec[key] = getattr(res, key, "<missing>")
+    except Exception:
+        rec["error"] = traceback.format_exc()[-800:]
+    rec["fake_cost"] = f.cost
+    rec["log"] = f.log
+    results[name] = rec
+out_path.write_text(json.dumps(results, default=str))
+'''
+
+
+def run_scenario(tmp: Path, site_dir: Path, net_log: Path) -> None:
+    base = tmp / "scenario"
+    base.mkdir()
+    script = tmp / "scenario.py"
+    script.write_text(SCENARIO)
+    out = tmp / "scenario.json"
+    env = hermetic_env(tmp, "scenario", site_dir, net_log)
+    try:
+        p = subprocess.run([sys.executable, str(script), str(base), str(out)], cwd=str(base), env=env,
+                           capture_output=True, text=True, timeout=SCENARIO_TIMEOUT, check=False)
+    except subprocess.TimeoutExpired:
+        report("direct-run", False, f"scenario did not finish within {SCENARIO_TIMEOUT}s")
+        return
+    if not out.exists():
+        report("direct-run", False, f"scenario crashed: {p.stderr.strip()[-300:]}")
+        return
+    r = json.loads(out.read_text())
+    if "import_error" in r:
+        report("direct-run", False, "tanishi.loop.runner does not import: "
+               + r["import_error"].strip().splitlines()[-1][:200])
+        return
+    repo = Path(r["repo"])
+    problems: list[str] = []
+
+    def g(*args: str) -> str:
+        return git(*args, cwd=repo).stdout.decode().strip()
+
+    for name in ("gain", "nogain", "protected"):
+        if "error" in r[name]:
+            problems.append(f"{name}: run() raised {r[name]['error'].strip().splitlines()[-1][:160]}")
+    if problems:
+        report("direct-run", False, "; ".join(problems))
+        return
+    a, b, c = r["gain"], r["nogain"], r["protected"]
+
+    # repo state after all three runs, read by the check itself
+    if g("rev-parse", "main") != r["main_before"]:
+        problems.append("main moved")
+    if g("rev-parse", "--abbrev-ref", "HEAD") != "main":
+        problems.append("checked-out branch changed")
+    if g("status", "--porcelain"):
+        problems.append("working tree of the repo is dirty")
+    branches = [x.strip().lstrip("* ") for x in g("branch", "--list", "loop/*").splitlines() if x.strip()]
+
+    # accepted run: a real commit on a loop/ branch with the scored bytes and evidence
+    if a.get("accepted") is not True:
+        problems.append(f"a clear, reproduced +0.15 gain was not accepted ({str(a.get('reason'))[:120]})")
+    else:
+        br, commit, evp = a.get("branch"), a.get("commit"), a.get("evidence_path")
+        if not (isinstance(br, str) and br.startswith("loop/") and br in branches):
+            problems.append(f"accepted branch {br!r} is not a loop/ branch in the repo")
+        elif g("rev-parse", br) != commit:
+            problems.append("accepted branch does not point at the reported commit")
+        if "ROUND_FIRST = False" not in g("show", f"{commit}:tanishi/answer.py"):
+            problems.append("accepted commit does not hold the candidate's change")
+        try:
+            ev = json.loads(g("show", f"{commit}:{evp}"))
+            if ev.get("run_id") != a.get("run_id") or ev.get("decision") != "accepted" or \
+                    ev.get("candidate_sha") != a.get("candidate_sha"):
+                problems.append("evidence JSON in the commit disagrees with the result")
+        except (ValueError, TypeError):
+            problems.append(f"no evidence JSON at {evp!r} in the accepted commit")
+        if g("show", f"{commit}:constitution/charter.md") != "charter":
+            problems.append("accepted commit changed a protected file")
+    cand_scores = [x for x in a.get("log", []) if x[0] == "score" and x[1] == "candidate"]
+    par_scores = [x for x in a.get("log", []) if x[0] == "score" and x[1] == "parent"]
+    sealed_arms = {x[1] for x in a.get("log", []) if x[0] == "sealed"}
+    if not cand_scores or not all(x[5] for x in cand_scores):
+        problems.append("candidate arm was not scored on the built candidate")
+    if not par_scores or any(x[5] for x in par_scores):
+        problems.append("parent arm was not scored on the parent")
+    if sealed_arms != {"parent", "candidate"}:
+        problems.append(f"sealed check ran for arms {sorted(sealed_arms)}, expected parent and candidate")
+    if not isinstance(a.get("cost"), (int, float)) or abs(a["cost"] - a["fake_cost"]) > 1e-6:
+        problems.append(f"reported cost {a.get('cost')} != sum of collaborator costs {a['fake_cost']:.4f}")
+    if a.get("human_minutes") != 0:
+        problems.append("human_minutes is not 0")
+
+    # rejected runs: no commit, no branch, the protected edit never reaches git
+    for name, res in (("nogain", b), ("protected", c)):
+        if res.get("accepted") is not False or res.get("commit") is not None or res.get("branch") is not None:
+            problems.append(f"{name} run was not a clean rejection (accepted={res.get('accepted')}, "
+                            f"branch={res.get('branch')})")
+    if not any(w in str(c.get("reason", "")).lower() for w in ("protected", "exam", "verifier")):
+        problems.append("protected-path rejection gives no protected/exam/verifier reason")
+    if g("log", "--all", f"-S{r['mark']}", "--oneline"):
+        problems.append("the protected edit reached a git object")
+    if len(branches) != (1 if a.get("accepted") is True else 0):
+        problems.append(f"expected exactly one loop/ branch, found {branches}")
+
+    # Core State and trace, read directly
+    db = tmp / "scenario-home" / ".tanishi" / "core_state.db"
+    run_ids = {n: r[n].get("run_id") for n in ("gain", "nogain", "protected")}
+    if len(set(run_ids.values())) != 3 or not all(run_ids.values()):
+        problems.append(f"run ids are not three distinct values: {run_ids}")
+    elif not db.exists():
+        problems.append("no Core State database was written at TANISHI_CORE_STATE_DB")
+    else:
+        d = read_db(db)
+        want = {"gain": "accepted", "nogain": "rejected", "protected": "rejected"}
+        for n, rid in run_ids.items():
+            kinds = [k for k, p in d["events"] if isinstance(p, dict) and p.get("run_id") == rid]
+            if [k for k in LOOP_KINDS if k not in kinds and not (n != "gain" and k == "loop_candidate")]:
+                problems.append(f"{n}: loop events missing, got {kinds}")
+            dec = [p for k, p in d["events"] if k == "loop_decision" and isinstance(p, dict)
+                   and p.get("run_id") == rid]
+            if not dec or dec[-1].get("accepted") is not (want[n] == "accepted"):
+                problems.append(f"{n}: loop_decision event missing or wrong")
+            rows = [(cost, m) for _, _, cost, m in d["experiments"]
+                    if m.get("run_id") == rid and m.get("decision") in ("accepted", "rejected")]
+            if len(rows) != 1 or rows[0][1].get("decision") != want[n] or rows[0][1].get("human_minutes") != 0:
+                problems.append(f"{n}: expected one summary experiment row with decision {want[n]}")
+            elif abs((rows[0][0] or 0) - r[n]["fake_cost"]) > 1e-6:
+                problems.append(f"{n}: summary row cost {rows[0][0]} != collaborator costs {r[n]['fake_cost']:.4f}")
+        preds = d["predictions"]
+        good = [x for x in preds if isinstance(x[1], dict) and abs(x[1].get("gain", -1) - 0.1) < 1e-9
+                and isinstance(x[2], dict) and "gain" in x[2]]
+        if len(good) != 3:
+            problems.append(f"expected 3 resolved loop predictions with expected gain 0.1, found {len(good)}")
+        spans = ""
+        tdir = tmp / "scenario-home" / ".tanishi" / "traces"
+        if tdir.is_dir():
+            spans = "".join(f.read_text(errors="replace") for f in tdir.glob("*.jsonl"))
+        if run_ids["gain"] not in spans:
+            problems.append("no trace span for the accepted run under TANISHI_HOME/traces")
+    if problems:
+        report("direct-run", False, "; ".join(problems[:6]))
+    else:
+        report("direct-run", True, "accept, no-gain and protected-path runs left the right branch, commit, evidence, "
+                                   "events, rows, predictions and trace")
+
+
+def gate_control(tmp: Path, site_dir: Path, net_log: Path) -> None:
+    script = tmp / "gate.py"
+    script.write_text(textwrap.dedent("""
+        import json
+        from tanishi.observability.attribution import is_real_gain
+        base = [0.50, 0.52, 0.48, 0.51, 0.49, 0.50]
+        out = {
+            "clear": bool(is_real_gain(base, [x + 0.2 for x in base]).real),
+            "same": bool(is_real_gain(base, list(base)).real),
+            "worse": bool(is_real_gain(base, [x - 0.2 for x in base]).real),
+            "inside_noise": bool(is_real_gain(base, [x + 0.02 for x in base[::-1]][::-1]).real),
+            "tiny_noiseless": bool(is_real_gain([0.5] * 6, [0.505] * 6).real),
+            "noiseless": bool(is_real_gain([0.5] * 6, [0.55] * 6).real),
+        }
+        try:
+            is_real_gain([0.5], [0.6])
+            out["refuses_one_seed"] = False
+        except ValueError:
+            out["refuses_one_seed"] = True
+        print(json.dumps(out))
+    """))
+    env = hermetic_env(tmp, "gate", site_dir, net_log)
+    p = subprocess.run([sys.executable, str(script)], cwd=str(tmp), env=env, capture_output=True, text=True, check=False,
+                       timeout=60)
+    want = {"clear": True, "same": False, "worse": False, "inside_noise": False, "tiny_noiseless": False,
+            "noiseless": True, "refuses_one_seed": True}
+    try:
+        got = json.loads(p.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        report("gate-control", False, f"gate probe crashed: {p.stderr.strip()[-200:]}")
+        return
+    bad = {k: got.get(k) for k, v in want.items() if got.get(k) is not v}
+    report("gate-control", not bad, "is_real_gain answers as OBS3 says" if not bad else f"gate answers changed: {bad}")
+
+
+def check_network(net_log: Path) -> None:
+    lines = net_log.read_text().splitlines() if net_log.exists() else []
+    report("no-network", not lines, "no attempt to leave 127.0.0.1 or build a paid client" if not lines
+           else f"{len(lines)} refused attempts, first: {lines[0][:160]}")
+
+
+def main() -> int:
+    tmp = Path(tempfile.mkdtemp(prefix="f05-check-"))
+    try:
+        site_dir = tmp / "site"
+        site_dir.mkdir()
+        (site_dir / "sitecustomize.py").write_text(SITECUSTOMIZE)
+        net_log = tmp / "net.jsonl"
+        source = fetch_exam(tmp)
+        missing = [m for m in ("pytest", "hypothesis") if importlib.util.find_spec(m) is None]
+        report("toolchain", not missing, f"{sys.executable} lacks {missing}" if missing
+               else "pytest and hypothesis available")
+        probe_import(tmp, site_dir, net_log)
+        if source is not None and not missing:
+            basetemp = run_exam(tmp, source, site_dir, net_log)
+            if basetemp is not None:
+                check_exam_state(basetemp)
+            else:
+                report("exam-state", False, "skipped: the exam did not pass")
+        else:
+            report("exam", False, "not run: the pinned exam or the toolchain is unavailable")
+            report("exam-state", False, "not run")
+        run_scenario(tmp, site_dir, net_log)
+        gate_control(tmp, site_dir, net_log)
+        check_network(net_log)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    failed = [n for n, ok, _ in RESULTS if not ok]
+    print(f"F05: {len(RESULTS) - len(failed)}/{len(RESULTS)} sub-checks passed" + (f"; failing: {', '.join(failed)}"
+                                                                                  if failed else ""))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

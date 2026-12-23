@@ -1,1 +1,14 @@
-{"commitments": {}}
+{
+  "commitments": {
+    "F05": {
+      "source": "git",
+      "commit": "a8ec60c3e3674da3a45d87bcbc5ced9132dedc76",
+      "branch": "agent/loop/il1",
+      "files": {
+        "tests/loop/test_runner.py": "3e744b2647a4d4794ab91c791c50aa0c4e835f3887a23709712273dff032131e",
+        "build/memory/open-problems/IL1-exam-assumptions.md": "07842f971b2b15942e33c4fb7f889e363c97c0cb9b555783f1475f73bcee1952"
+      },
+      "note": "The IL1 exam is public on origin; it is pinned, not hidden. sha256 of `git show <commit>:<path>`."
+    }
+  }
+}
