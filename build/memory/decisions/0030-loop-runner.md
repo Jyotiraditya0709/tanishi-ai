@@ -36,3 +36,27 @@ assumptions note (open-problems/IL1-exam-assumptions.md at the same commit). Cod
    `update-ref` with an all-zero old value (create only). Evidence goes to `build/loop/<run_id>.json` in the commit.
    Rejected candidates never reach git; their change (paths, ops, clipped text) is kept in the summary row's meta.
 10. **Only `True` passes** `unit_tests` / `regression`; a truthy 1 is a failure (fail closed).
+
+## Amendments after the F05 breaks (tests/breaks/test_f05_breaks.py), 2026-12-24
+
+11. **Item 7 is amended: the gate judges the scores it was handed, and checks the ledger.** Candidate code runs while
+    it is scored, in the runner's environment, and the ledger is a sqlite file at `TANISHI_CORE_STATE_DB` it can
+    write. The runner keeps every score the collaborators returned (and every ledger row id it wrote) in memory,
+    computes the per-seed means from those, and before deciding requires the ledger rows for the run (by run id or
+    by any of its six labels) to be exactly the rows it wrote with exactly those scores. Any row added, removed or
+    rewritten is a tamper rejection.
+12. **Each arm is hashed after every call on it.** After each scorer and sealed call the workspace of the arm just
+    scored must hash as built, so every score is a score of that arm's own bytes; the end-of-run tamper check stays.
+    Residual: a background process the candidate leaves running could change the parent and restore it inside one
+    parent call. Closing that needs the arms confined from each other (the Sandbox, or one workspace per arm that
+    the other cannot write), not more hashing.
+13. **The test harness outside `tests/` is exam material.** `conftest.py`, `sitecustomize.py`, `usercustomize.py`,
+    `pytest.py`, `py.py`, `pluggy.py` and `*.pth` at any depth, any path through a `_pytest/`, `pytest/` or `pluggy/`
+    directory, and the root `pytest.ini`, `.pytest.ini`, `tox.ini`, `setup.cfg` and `pyproject.toml`. Each of them
+    can change what the regression suite reports without touching `tests/`. `pyproject.toml` goes with them because
+    its `addopts` can load a plugin from the candidate's own code; a dependency change is the owner's call anyway.
+14. **The rest of the judge is protected:** `tanishi/observability/experiments.py` (it pairs ledger rows) and
+    `tanishi/sandbox/` (the default `workspace_factory`).
+15. **Every attempt is counted.** SystemExit raised under `run()` (a collaborator running the candidate's `main()`
+    in-process) is a rejection with full records. KeyboardInterrupt and any other BaseException is recorded the same
+    way (decision event, summary row, resolved prediction) and then re-raised.
