@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 import anthropic
 
 from tanishi.config.models import CLAUDE_DEFAULT
-from tanishi.core.privacy import ensure_cloud_allowed
+from tanishi.core.privacy import ensure_cloud_allowed, web_block_reason
 
 
 # ============================================================
@@ -283,6 +283,10 @@ class AutonomousLearner:
     async def scan_github(self) -> list[dict]:
         """Scan GitHub for trending AI tools that could enhance Tanishi."""
         self._status("[WEB] Phase 2: Scanning GitHub for new capabilities...")
+        # Read now, not when the cycle started: /privacy can be switched on while it runs.
+        if blocked := web_block_reason("GitHub scan"):
+            self._status(f"  {blocked}")
+            return []
         self._current_report.scans_run += 1
 
         import httpx
@@ -292,6 +296,8 @@ class AutonomousLearner:
 
         async with httpx.AsyncClient(timeout=15.0) as client:
             for topic in topics:
+                if web_block_reason("GitHub scan"):
+                    break
                 try:
                     resp = await client.get(
                         "https://api.github.com/search/repositories",
@@ -560,11 +566,14 @@ class AutonomousLearner:
 # Tool Definitions
 # ============================================================
 
-from tanishi.tools.registry import ToolDefinition
+from tanishi.tools.registry import ToolDefinition, ToolFailure
 
 
 async def run_learning_cycle() -> str:
     """Run one complete learning/improvement cycle."""
+    # Every phase but the local log read needs Claude or GitHub, both off limits in privacy or offline mode.
+    if blocked := web_block_reason("The learning cycle"):
+        return ToolFailure(blocked)
     from tanishi.core import get_config
     config = get_config()
     home = config.tanishi_home if config.tanishi_home else Path.home() / ".tanishi"
