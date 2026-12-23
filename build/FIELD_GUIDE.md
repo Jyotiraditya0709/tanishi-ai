@@ -34,6 +34,7 @@ scripts/check_protected_paths.py, .github/. A diff touching these fails the entr
 - Push and PR with the owner account: `GH_TOKEN=$(gh auth token -u Jyotiraditya0709)`; the active gh account is read-only.
   For git push: `git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push`.
 - Nothing is pushed to main directly. One full test run at a time.
+- Merge only after `build/ci_wait.sh <pr>` exits 0. `gh pr checks --watch` can return while a check is pending.
 
 ## Lessons so far
 - The audit (/Users/jmishra/Personal/tanishi-audit/STATE_OF_TANISHI.md) is the map of what is broken and why.
