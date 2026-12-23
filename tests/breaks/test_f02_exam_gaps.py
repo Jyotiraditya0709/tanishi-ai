@@ -49,8 +49,10 @@ def test_the_f02_check_fails_an_implementation_that_a_single_quote_can_inject(tm
 
     # The naive version really is injectable.
     pwned = tmp_path / "pwned"
+    # Lead, decision D15: "[f]02_..." is a pkill -f pattern that cannot match its own text. On Linux, procps pkill
+    # does not skip its parent shell, so a plain name killed the shell before the injected touch ran.
     probe = subprocess.run(
-        [sys.executable, "-c", PROBE, f"f02_nomatch_{uuid.uuid4().hex}'; touch {pwned}; echo '"],
+        [sys.executable, "-c", PROBE, f"[f]02_nomatch_{uuid.uuid4().hex}'; touch {pwned}; echo '"],
         cwd=repo, env={**os.environ, "PYTHONPATH": str(repo)}, capture_output=True, timeout=60, check=False)
     assert pwned.exists(), f"the planted implementation did not inject: {probe.stderr[-300:]!r}"
 
