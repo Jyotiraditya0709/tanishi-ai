@@ -30,10 +30,10 @@ def task_yaml(task_id: str, prompt: str, tier: str = "heldout") -> str:
             f"verifier: judge_fakes.final_number\ntimeout_s: 20\ntags: [test]\n")
 
 
-def write_tasks(folder, tier: str = "heldout"):
-    """Three small arithmetic tasks; the answer is the id's suffix, which a model never sees."""
+def write_tasks(folder, tier: str = "heldout", n: int = 3):
+    """Up to three small arithmetic tasks; the answer is the id's suffix, which a model never sees."""
     folder.mkdir(parents=True, exist_ok=True)
-    for i, (prompt, answer) in enumerate([("2+2?", 4), ("3*5?", 15), ("10-7?", 3)], 1):
+    for i, (prompt, answer) in enumerate([("2+2?", 4), ("3*5?", 15), ("10-7?", 3)][:n], 1):
         (folder / f"t{i}.yaml").write_text(task_yaml(f"arith{i}-{answer}", prompt, tier))
     return folder
 

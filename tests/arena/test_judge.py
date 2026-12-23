@@ -34,7 +34,7 @@ def _cfg(tmp_path, name, system, **extra):
 
 @pytest.fixture
 def setup(tmp_path):
-    tasks = write_tasks(tmp_path / "heldout")
+    tasks = write_tasks(tmp_path / "heldout", n=1)  # one task keeps each judgement to 10 Arena attempts
     return {"tasks": tasks, "right": _cfg(tmp_path, "right", "right"), "wrong": _cfg(tmp_path, "wrong", "wrong"),
             "half": _cfg(tmp_path, "half", "half"), "tmp": tmp_path}
 
@@ -102,6 +102,7 @@ def test_the_gate_is_called_once_with_the_seeds_and_the_arms(setup, outer_db, mo
 
 
 def test_arena_rows_are_two_arms_by_seeds_by_tasks_with_the_gate_seeds(setup, outer_db):
+    setup = {**setup, "tasks": write_tasks(setup["tmp"] / "three")}
     d = _judge(setup, "wrong", "right")
     tasks = [load_task(p) for p in sorted(setup["tasks"].glob("*.yaml"))]
     rows = _rows(outer_db)
@@ -341,6 +342,7 @@ def test_cli_refusal_exits_3_and_prints_the_recorded_decision(setup, tmp_path):
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="the executor's loopback grant needs sandbox-exec")
 def test_cli_end_to_end_through_a_local_model_server(setup, tmp_path):
+    setup = {**setup, "tasks": write_tasks(setup["tmp"] / "three")}
     with FakeOllama() as fake:
         env = _cli_env(tmp_path, OLLAMA_BASE_URL=fake.url)
         out = _cli(["--need", "arith", "--baseline", str(setup["wrong"]), "--candidate", str(setup["right"]),
