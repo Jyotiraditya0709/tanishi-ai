@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Optional, Any
 from dataclasses import dataclass, field
 
+from tanishi.core.privacy import web_block_reason
 from tanishi.tools.registry import ToolDefinition, ToolFailure
 
 
@@ -244,7 +245,9 @@ class MCPClientManager:
             raise RuntimeError(f"Failed to connect to {name}: {str(e)}")
 
     async def connect_sse(self, name: str, url: str) -> MCPServer:
-        """Connect to a remote MCP server via SSE transport."""
+        """Connect to a remote MCP server via SSE transport. Refused in privacy or offline mode: the URL is sent out."""
+        if blocked := web_block_reason("Connecting to a remote MCP server"):
+            raise RuntimeError(blocked)
         server = MCPServer(
             name=name,
             transport="sse",
@@ -325,6 +328,9 @@ class MCPClientManager:
 
     async def _discover_tools_sse(self, server: MCPServer):
         """Discover tools from SSE server via HTTP."""
+        if web_block_reason("MCP tool discovery"):
+            server.tools = []
+            return
         try:
             import httpx
 
@@ -490,6 +496,9 @@ class MCPClientManager:
             return ToolFailure("No response from MCP server.")
 
         elif server.transport == "sse":
+            # A remote server gets the model's arguments in the POST body: the same as a web search, so the same rule.
+            if blocked := web_block_reason(f"Remote MCP tool {server.name}/{tool_name}"):
+                return ToolFailure(blocked)
             try:
                 import httpx
                 msg_url = server.url.replace("/sse", "/messages") if "/sse" in server.url else server.url
@@ -617,7 +626,9 @@ async def mcp_connect(server_name: str, url: str = "") -> str:
     manager = _get_manager()
 
     if url:
-        # SSE connection
+        # SSE connection: the URL (and later every tool call's arguments) leaves the machine.
+        if blocked := web_block_reason("Connecting to a remote MCP server"):
+            return ToolFailure(blocked)
         server = await manager.connect_sse(server_name, url)
         return f"Connected to {server_name} via SSE. {len(server.tools)} tools available."
     elif server_name in POPULAR_SERVERS:

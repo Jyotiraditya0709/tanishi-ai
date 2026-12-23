@@ -173,7 +173,12 @@ def test_web_search_that_gets_http_errors_is_a_failure_not_no_results(monkeypatc
         return real(*args, transport=httpx.MockTransport(handler), **kwargs)
 
     monkeypatch.setattr(web_search.httpx, "AsyncClient", client)
-    monkeypatch.setattr(web_search, "get_config", lambda: SimpleNamespace(offline_mode=False))
+    # Lead, decision D14: F08 moved the mode checks into tanishi/core/privacy.py, which reads the config through
+    # tanishi.core.get_config(); this test's old seam, web_search.get_config, no longer exists. Same intent: modes off.
+    from tanishi import core as tanishi_core
+
+    monkeypatch.setattr(tanishi_core, "_config", SimpleNamespace(offline_mode=False, privacy_mode=False))
+    monkeypatch.delenv("TANISHI_OFFLINE", raising=False)
     result, event = call(web_search.web_search, {"query": f"f02 break {uuid.uuid4().hex}"})
     assert seen, "the search never reached the transport"
     assert result.success is False, f"HTTP 503 reported as success: {result.output!r}"

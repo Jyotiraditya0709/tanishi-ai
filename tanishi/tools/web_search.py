@@ -8,13 +8,12 @@ Tanishi can search the web, read pages, and stay informed.
 import re
 import json
 import httpx
-from difflib import SequenceMatcher
 from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote_plus, urljoin
 from typing import Optional
 
-from tanishi.core import get_config
+from tanishi.core.privacy import web_block_reason
 from tanishi.tools.registry import ToolDefinition, ToolFailure
 
 
@@ -52,15 +51,26 @@ def _cache_put(query: str, result: str) -> None:
     _save_cache(entries)
 
 
+def _normalize_query(query: str) -> str:
+    return " ".join(str(query).split()).lower()
+
+
 def _cache_lookup_fuzzy(query: str) -> str | None:
+    """The cached answer for this same query (case and spacing aside), or None.
+
+    The name is kept from when this also served "similar" queries (SequenceMatcher ratio >= 0.72). That answered
+    queries that were never searched with another query's results ("weather in parma" got the cached "paris"
+    answer), which F08 contract point 4 forbids: a cache hit must be the content cached for this query.
+    """
     cache = _load_cache()
     entries = [e for e in cache.get("entries", []) if isinstance(e, dict)]
     cutoff = datetime.utcnow() - timedelta(days=CACHE_TTL_DAYS)
-    q = query.strip().lower()
+    q = _normalize_query(query)
     best = None
-    best_score = 0.0
+    best_dt = None
     for e in entries:
-        q2 = str(e.get("query", "")).strip().lower()
+        if _normalize_query(e.get("query", "")) != q:
+            continue
         ts = str(e.get("timestamp", ""))
         try:
             dt = datetime.fromisoformat(ts.replace("Z", "+00:00")).replace(tzinfo=None)
@@ -68,27 +78,23 @@ def _cache_lookup_fuzzy(query: str) -> str | None:
             continue
         if dt < cutoff:
             continue
-        if q == q2:
-            return str(e.get("result", ""))
-        score = SequenceMatcher(None, q, q2).ratio()
-        if score > best_score:
-            best_score = score
-            best = e
-    if best is not None and best_score >= 0.72:
-        return str(best.get("result", ""))
-    return None
+        if best_dt is None or dt > best_dt:
+            best, best_dt = e, dt
+    return str(best.get("result", "")) if best is not None else None
+
 
 async def web_search(query: str, max_results: int = 5) -> str:
     """
     Search the web using DuckDuckGo.
     Returns formatted search results.
     """
-    cfg = get_config()
-    if getattr(cfg, "offline_mode", False):
+    # Privacy and offline mode are read now, not at import: /privacy flips them while Tanishi runs. An answer already
+    # in the local cache is still served (it never leaves the machine); anything else would send the query out.
+    if blocked := web_block_reason("Web search"):
         cached = _cache_lookup_fuzzy(query)
         if cached:
             return f"[cached] {cached}"
-        return ToolFailure("[offline] Web search is unavailable in offline mode. I can only use what I already know or what's in memory.")
+        return ToolFailure(f"{blocked} I can only use what I already know, what is in memory or an earlier cached search.")
 
     try:
         url = "https://lite.duckduckgo.com/lite/"
@@ -106,7 +112,10 @@ async def web_search(query: str, max_results: int = 5) -> str:
 
         api_error = None
         if not results:
-            # Fallback: try DuckDuckGo API
+            # Fallback: try DuckDuckGo API. That is a second request carrying the query, so the modes are read again:
+            # /privacy may have been switched on while the first request was in flight.
+            if blocked := web_block_reason("Web search"):
+                return ToolFailure(blocked)
             results, api_error = await _search_ddg_api(query, max_results)
 
         if not results and lite_error:
@@ -224,8 +233,10 @@ async def _search_ddg_api(query: str, max_results: int) -> tuple[list[dict], str
 async def fetch_webpage(url: str, max_length: int = 5000) -> str:
     """
     Fetch and extract text content from a webpage.
-    Returns cleaned text content.
+    Returns cleaned text content. Refused in privacy or offline mode: there is no cache for pages.
     """
+    if blocked := web_block_reason("Fetching a web page"):
+        return ToolFailure(blocked)
     try:
         headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
