@@ -3,19 +3,20 @@
 Rewritten, not appended. Last update: 2026-12-24, lead.
 
 ## Where things stand
-- Run started from main 9a4bd83 (audit fixes for privacy, API access and honest tool failures merged as PR #37).
-- IL1 exam pushed to origin as branch agent/loop/il1 (commit a8ec60c).
-- All 11 entries in build/FEATURES.json are failing: no check script exists yet.
-- API spend cap: $0 (the brief's cap was left as a placeholder).
-
-- Run setup merged as PR #38 (ce9a87b); CI-wait fix as PR #39.
-- Wave 1 done: research for all 11 entries in docs/research/. Exams written for F01 (#43), F02 (#41), F05 (#42),
-  F08 (#40); each fails on main as it should. Merging each once build/ci_wait.sh is green.
+- Merged: run setup (#38, #39, #44), exams F01-F08 (#40-#43, #47, #49, #50, #52), F05 loop runner (#48).
+- F01 (#51) merging; F02 (#46) and F08 (#45) next, each re-run in CI after main is merged in.
+- Wave 3 (break, fix, verify) on F01, F02, F05, F08: 23 product breaks landed, all fixed behind regression tests in
+  tests/breaks/, one of them (F05 parent-workspace sabotage) only partly (open item below). 6 exam gaps found: the
+  check passed without the feature. Exam
+  fixes r2 are being written for all four entries. Fresh-clone verdicts: F05 PASS; F01 PASS except the owner's Warden
+  patches (16/20 without, 20/20 with); F02 and F08 pass their checks but their exam-gap tests fail until r2 lands.
+- No entry is flipped yet. Flipping also needs rule 3 (no unexplained surviving mutants), which needs F09's tooling.
+- Wave 4a running: builders F04 (judge), F06 (publisher); examiners F09 (mutation), F10 (rehearsal).
 
 ## Next
-1. Wave 2: builders for F01, F02, F05, F08; examiners for F03, F04, F06, F07.
-2. Wave 3: breakers on each wave-2 build, then an independent verifier on a fresh clone before any entry flips.
-3. Later: examiners for F09, F10, F11 (F11 last: it depends on every other entry).
+1. Merge F01, F02, F08; merge the r2 exam fixes; re-verify all four on a fresh clone of main.
+2. Builders for F03 and F07 (they touch the CLI, server and brain that F01 changes, so they start after F01 merges).
+3. Breakers and verifiers for F04 and F06; examiner for F11 last.
 
 ## Decisions (lead, 2026-12-24)
 - D1 Claims: an entry is claimed by pushing the remote branch claim/fNN (git refuses a second push of an existing ref)
@@ -41,6 +42,13 @@ Rewritten, not appended. Last update: 2026-12-24, lead.
 - D10 F11: the check verifies mechanically that each public claim names a passing check; a verifier judges whether the
   check demonstrates the claim. F11 runs last and again after every later merge.
 
+- D11 (F01): tests/guard/test_registry_gate.py::test_switch_reads_tanishi_guard_once_at_import asserted the old design
+  (off when unset, read once at import). The lead replaced it with a test of the F01 spec, in its own commit.
+- D12: a breaker's regression test that proves a weakness in the exam (not the product) fails on the builder branch by
+  design. The lead moves it off the builder branch, and it lands unchanged with the exam fix that makes it pass.
+- D13: an entry verified before F09's mutation tooling exists stays passes=false, recorded as "verified, awaiting
+  mutation strength", until rule 3 can be checked.
+
 ## Incidents
 - 2026-12-24: PR #38 was merged while its CI check was still pending (`gh pr checks --watch` returned early). The run then
   failed on one timing test, tests/substrate/test_state_redteam2.py::test_r2_redaction_does_not_hang_on_adversarial_text
@@ -48,6 +56,11 @@ Rewritten, not appended. Last update: 2026-12-24, lead.
   build/ci_wait.sh, which exits 0 only when every check has finished and passed.
 
 ## Needs the owner
+- F01: apply build/owner-patches/F01-warden-spend-nan.patch and F01-warden-killswitch-honest.patch to
+  ~/Personal/tanishi-warden (each .md says how), then restart the Warden. F01 cannot pass until then (16/20 without).
+- F05 open items: a background process left by a candidate could change the parent workspace and restore it within
+  one call (needs process-level sandboxing); and parallel paid calls are each checked against the same remaining cap
+  (F01, needs a Warden-side reservation).
 - Flaky timing bound: test_r2_redaction_does_not_hang_on_adversarial_text asserts < 1.0 s and took 1.46 s on CI.
   It is an existing red-team test, so agents may not loosen it; the B8 timing fix in October was yours.
 - Spend cap: the brief says `$<CAP>`. Treated as $0 until set.
