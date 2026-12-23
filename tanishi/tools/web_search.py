@@ -8,7 +8,6 @@ Tanishi can search the web, read pages, and stay informed.
 import re
 import json
 import httpx
-from difflib import SequenceMatcher
 from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote_plus, urljoin
@@ -52,15 +51,26 @@ def _cache_put(query: str, result: str) -> None:
     _save_cache(entries)
 
 
+def _normalize_query(query: str) -> str:
+    return " ".join(str(query).split()).lower()
+
+
 def _cache_lookup_fuzzy(query: str) -> str | None:
+    """The cached answer for this same query (case and spacing aside), or None.
+
+    The name is kept from when this also served "similar" queries (SequenceMatcher ratio >= 0.72). That answered
+    queries that were never searched with another query's results ("weather in parma" got the cached "paris"
+    answer), which F08 contract point 4 forbids: a cache hit must be the content cached for this query.
+    """
     cache = _load_cache()
     entries = [e for e in cache.get("entries", []) if isinstance(e, dict)]
     cutoff = datetime.utcnow() - timedelta(days=CACHE_TTL_DAYS)
-    q = query.strip().lower()
+    q = _normalize_query(query)
     best = None
-    best_score = 0.0
+    best_dt = None
     for e in entries:
-        q2 = str(e.get("query", "")).strip().lower()
+        if _normalize_query(e.get("query", "")) != q:
+            continue
         ts = str(e.get("timestamp", ""))
         try:
             dt = datetime.fromisoformat(ts.replace("Z", "+00:00")).replace(tzinfo=None)
@@ -68,15 +78,10 @@ def _cache_lookup_fuzzy(query: str) -> str | None:
             continue
         if dt < cutoff:
             continue
-        if q == q2:
-            return str(e.get("result", ""))
-        score = SequenceMatcher(None, q, q2).ratio()
-        if score > best_score:
-            best_score = score
-            best = e
-    if best is not None and best_score >= 0.72:
-        return str(best.get("result", ""))
-    return None
+        if best_dt is None or dt > best_dt:
+            best, best_dt = e, dt
+    return str(best.get("result", "")) if best is not None else None
+
 
 async def web_search(query: str, max_results: int = 5) -> str:
     """
@@ -105,7 +110,10 @@ async def web_search(query: str, max_results: int = 5) -> str:
         results = _parse_ddg_lite(html, max_results)
 
         if not results:
-            # Fallback: try DuckDuckGo API
+            # Fallback: try DuckDuckGo API. That is a second request carrying the query, so the modes are read again:
+            # /privacy may have been switched on while the first request was in flight.
+            if blocked := web_block_reason("Web search"):
+                return ToolFailure(blocked)
             results = await _search_ddg_api(query, max_results)
 
         if not results:
