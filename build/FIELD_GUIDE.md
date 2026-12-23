@@ -13,7 +13,8 @@ Read first, every session: this file, build/PROGRESS.md, build/FEATURES.json, bu
 - Examiner: writes build/checks/fNN.py from the spec alone, before any builder. Held-out material goes in
   /Users/jmishra/Personal/tanishi-heldout/FNN/ (outside every worktree); its sha256 goes in
   build/HELDOUT_COMMITMENTS.json in the same PR as the check, so the commitment is on main before the build starts.
-- Builder: one entry, one worktree, one branch `agent/<track>/fNN`. Never reads build/checks/ beyond running run.py,
+- Builder: claims with `git push origin HEAD:refs/heads/claim/fNN` (fails if taken), then one entry, one worktree,
+  one branch `agent/<track>/fNN`. Reads docs/contracts/FNN.md and docs/research/FNN.md, runs the check, never reads it. Never reads build/checks/ beyond running run.py,
   never reads tanishi-heldout/, never edits tests/ written by examiners, the gate, the checker or CI config.
 - Breaker: tries to defeat what was just built. A successful break gets a regression test first, then a fix, and a row
   in GATE_BREAKS.md.
@@ -33,7 +34,8 @@ scripts/check_protected_paths.py, .github/. A diff touching these fails the entr
 - Never connect to, signal or restart the live Warden (launchd com.tanishi.warden, com.tanishi.killswitch).
 - Push and PR with the owner account: `GH_TOKEN=$(gh auth token -u Jyotiraditya0709)`; the active gh account is read-only.
   For git push: `git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push`.
-- Nothing is pushed to main directly. One full test run at a time.
+- Nothing is pushed to main directly. One full test run at a time: CI is the full run; workers run only their check
+  and the test directories they touch.
 - Merge only after `build/ci_wait.sh <pr>` exits 0. `gh pr checks --watch` can return while a check is pending.
 
 ## Lessons so far
