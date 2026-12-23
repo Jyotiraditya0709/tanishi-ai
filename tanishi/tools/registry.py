@@ -17,7 +17,7 @@ import inspect
 import logging
 import time
 import uuid
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Self
 from dataclasses import dataclass, field
 
 from tanishi.config import tool_params as tool_cfg
@@ -89,6 +89,16 @@ class ToolResult:
     tool_name: str
     execution_time_ms: float = 0
     error: str = ""
+    failure_kind: str = ""  # on a failure, what kind it was when known (see FAILURE_KINDS), else ""
+
+
+# What kind of failure a call was, when the code that saw it knows. Recorded as `failure_kind` in the call's
+# tool_result event, so readers never have to guess the kind from a message that holds model-supplied text.
+# "refused" and "cancelled" mean the tool did not get to try: the call was declined (by the user, or because
+# no one could be asked) or was cancelled. They say nothing about whether the tool can do the job.
+FAILURE_KINDS = ("timeout", "denied", "bad_status", "not_found", "nonzero_exit", "invalid_args", "other")
+REFUSED = "refused"
+CANCELLED = "cancelled"
 
 
 class ToolFailure(str):
@@ -96,7 +106,28 @@ class ToolFailure(str):
 
     It is still a str, so a handler called directly reads the same as before. Unlike an exception it is not
     retried, since the tool may already have acted. The registry never guesses failure from the text.
+    `kind`, when given, is one of FAILURE_KINDS and is recorded with the call.
     """
+
+    kind: str | None
+
+    def __new__(cls, message: object = "", kind: str | None = None) -> Self:
+        self = super().__new__(cls, message)
+        self.kind = kind if kind in FAILURE_KINDS else None
+        return self
+
+
+def _exception_kind(exc: BaseException) -> str:
+    """The failure kind of an exception a handler raised, from its type (never its message)."""
+    if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
+        return "timeout"
+    if isinstance(exc, (FileNotFoundError, ProcessLookupError)):
+        return "not_found"
+    if isinstance(exc, PermissionError):
+        return "denied"
+    if isinstance(exc, (TypeError, ValueError, KeyError, NotADirectoryError, IsADirectoryError)):
+        return "invalid_args"
+    return "other"
 
 
 @dataclass
@@ -228,15 +259,19 @@ class ToolRegistry:
             return result
         finally:
             if result is None:  # cancelled, or the approval callback raised
-                _record("tool_result", {**ids, "success": False, "error": "did not finish"}, session_id)
+                _record("tool_result", {**ids, "success": False, "error": "did not finish",
+                                        "failure_kind": CANCELLED}, session_id)
             else:
-                _record("tool_result", {
+                payload = {
                     **ids,
                     "success": result.success,
                     "output": result.output,
                     "error": result.error,
                     "ms": round(result.execution_time_ms, 1),
-                }, session_id)
+                }
+                if not result.success and result.failure_kind:
+                    payload["failure_kind"] = result.failure_kind
+                _record("tool_result", payload, session_id)
 
     async def _refuse(self, tool_name: str, tool: ToolDefinition | None, tool_input: dict,
                       start: float, need_approval: bool) -> ToolResult | None:
@@ -262,6 +297,7 @@ class ToolRegistry:
                         f"'{tool_name}' requires approval, but no approval mechanism is "
                         "available in this context. Denied."
                     ),
+                    failure_kind=REFUSED,
                 )
 
             approved = self._approval_callback(tool_name, tool_input)
@@ -275,6 +311,7 @@ class ToolRegistry:
                     tool_name=tool_name,
                     execution_time_ms=elapsed,
                     error=f"'{tool_name}' was denied.",
+                    failure_kind=REFUSED,
                 )
         return None
 
@@ -282,7 +319,7 @@ class ToolRegistry:
         """Run the handler, with the registry's timeout and retries. The call has passed _refuse()."""
         tool_name = tool.name
         max_attempts = 1 + tool_cfg.TOOL_RETRIES
-        last_error = ""
+        last_error, last_kind = "", ""
         timeout_s = _registry_timeout_seconds(tool)
         for _attempt in range(max_attempts):
             try:
@@ -299,7 +336,8 @@ class ToolRegistry:
 
                 if isinstance(result, ToolFailure):
                     return ToolResult(success=False, output="", tool_name=tool_name,
-                                      execution_time_ms=elapsed, error=str(result))
+                                      execution_time_ms=elapsed, error=str(result),
+                                      failure_kind=result.kind or "")
 
                 return ToolResult(
                     success=True,
@@ -309,9 +347,9 @@ class ToolRegistry:
                 )
             except asyncio.TimeoutError:
                 cap = timeout_s if timeout_s is not None else tool_cfg.DEFAULT_TOOL_TIMEOUT
-                last_error = f"Timeout after {cap}s"
+                last_error, last_kind = f"Timeout after {cap}s", "timeout"
             except Exception as e:
-                last_error = f"{type(e).__name__}: {str(e)}"
+                last_error, last_kind = f"{type(e).__name__}: {str(e)}", _exception_kind(e)
 
         elapsed = (time.time() - start) * 1000
         return ToolResult(
@@ -320,6 +358,7 @@ class ToolRegistry:
             tool_name=tool_name,
             execution_time_ms=elapsed,
             error=last_error,
+            failure_kind=last_kind,
         )
 
     def list_tools(self) -> list[dict]:

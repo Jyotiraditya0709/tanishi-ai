@@ -7,12 +7,12 @@ branch. Most important first. Audit report: /Users/jmishra/Personal/tanishi-audi
       (`tanishi/tools/web_search.py`) send the query or URL to DuckDuckGo or the site. Offline mode only skips
       `web_search` when nothing is cached; privacy mode does not check at all. Not a cloud model, so
       `tanishi/core/privacy.py` does not cover it. Decide: block both in privacy mode, or ask first.
-- [ ] **Tools that cannot tell they failed.** They still report success:
+- [x] **Tools that cannot tell they failed (fixed in F02).** They still report success:
       - `kill_process` (`tanishi/tools/windows_auto.py`) ignores the `pkill` exit code and always says "Killed".
       - `set_clipboard` ignores the `xclip` exit code.
       - `fetch_webpage` accepts any HTTP status, so a 404 page reads as content.
       - `search_files` on a missing directory answers "No files matching" instead of failing.
-- [ ] **Shell injection in two tools.** `set_clipboard` runs `echo "{text}" | xclip ...` and `kill_process` runs
+- [x] **Shell injection in two tools (fixed in F02).** `set_clipboard` runs `echo "{text}" | xclip ...` and `kill_process` runs
       `pkill -f "{name}"`, both through a shell with model-supplied text. A `"` in the text runs a command.
       `kill_process` needs approval; `set_clipboard` does not.
 - [ ] **`/chat` returns a bare HTTP 500** when no model is available, or in privacy or offline mode with Ollama down
