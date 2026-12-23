@@ -16,8 +16,10 @@ This module is not under `tanishi/guard/` (owner-only); it only decides whether 
 from __future__ import annotations
 
 import os
+import sys
 from collections.abc import Mapping
 from pathlib import Path
+from typing import TextIO
 
 ENV_VAR = "TANISHI_GUARD"
 OFF_VALUES = frozenset({"0", "false", "off", "no"})
@@ -89,4 +91,20 @@ def load_env_files(cwd: Path | None = None) -> list[Path]:
     loaded = env_files(cwd)
     for path in loaded:
         load_dotenv(path, override=False)
+    return loaded
+
+
+def warn_if_off(stream: TextIO | None = None) -> str | None:
+    """Print `startup_warning()` to `stream` (default stderr) when the guard is off; return what was printed."""
+    warning = startup_warning()
+    if warning:
+        print(warning, file=sys.stderr if stream is None else stream, flush=True)
+    return warning
+
+
+def load_env_files_and_warn(cwd: Path | None = None) -> list[Path]:
+    """What every entry point does at startup: `load_env_files()` (the working directory's `.env`, then the repo's;
+    never a `.env` further up the tree), then `warn_if_off()`. Returns the files loaded."""
+    loaded = load_env_files(cwd)
+    warn_if_off()
     return loaded

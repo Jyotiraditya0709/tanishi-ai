@@ -114,8 +114,8 @@ def launch_avatar_window(port=8899):
 
 def main():
     """Launch the Tanishi avatar."""
-    from dotenv import load_dotenv
-    load_dotenv()
+    from tanishi.safety_switch import load_env_files_and_warn
+    load_env_files_and_warn()  # F01: cwd and repo .env only; a guard turned off is said loudly
 
     port = 8899
     state_holder = {'state': 'idle', 'status': 'ONLINE', 'bubble': ''}

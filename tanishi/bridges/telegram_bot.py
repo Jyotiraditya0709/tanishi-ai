@@ -13,7 +13,6 @@ tool access, personality, and memory.
 """
 
 import os
-import sys
 import json
 import asyncio
 import logging
@@ -219,10 +218,12 @@ async def run_telegram_bot():
         memory.log_message("telegram", "assistant", response.content, response.model_used)
 
         # Auto-learn
+        # (never from a failed or refused turn: its text is an apology, not a conversation)
         try:
-            from tanishi.memory.auto_learn import AutoMemory
-            auto = AutoMemory(memory, brain.claude_client)
-            await auto.extract_and_store(user_text, response.content)
+            if not response.failed:
+                from tanishi.memory.auto_learn import AutoMemory
+                auto = AutoMemory(memory, brain.claude_client)
+                await auto.extract_and_store(user_text, response.content)
         except Exception:
             pass
 
@@ -299,13 +300,11 @@ async def run_telegram_bot():
 
 
 def main():
-    from dotenv import load_dotenv
+    from tanishi.safety_switch import load_env_files_and_warn
 
-    from tanishi.safety_switch import startup_warning
-    load_dotenv()
-    warning = startup_warning()  # F01: a guard turned off (here or in .env) is said loudly at startup
-    if warning:
-        print(warning, file=sys.stderr)
+    # F01: the working directory's .env, then the repo's (never one further up the tree, as a bare load_dotenv()
+    # would find); a guard turned off is said loudly at startup.
+    load_env_files_and_warn()
     asyncio.run(run_telegram_bot())
 
 
