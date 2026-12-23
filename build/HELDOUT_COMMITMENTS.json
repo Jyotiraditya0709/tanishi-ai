@@ -9,6 +9,28 @@
         "build/memory/open-problems/IL1-exam-assumptions.md": "07842f971b2b15942e33c4fb7f889e363c97c0cb9b555783f1475f73bcee1952"
       },
       "note": "The IL1 exam is public on origin; it is pinned, not hidden. sha256 of `git show <commit>:<path>`."
+    },
+    "F04": {
+      "source": "dir",
+      "path": "/Users/jmishra/Personal/tanishi-heldout/F04",
+      "tree_sha256": "cf9cbd55477e58503766eeedd4344c2be1871b0e49f26020db6067a828ed71a7",
+      "files": {
+        "candidates/notes.json": "47e772ed4b2d501c5a1de8eeafc4bc4988a80dd9e4329853f7f9d00b2469979f",
+        "candidates/plain.json": "d7d13123b244e52148f5c0ceaa94287f769b1fbaade8e62bc45490626ca4ea08",
+        "candidates/stale-notes.json": "836b720edf143d6eaaaa10a2cf693a9ed85bbdb57e3a071c6d19252c0e4e895e",
+        "f04_heldout/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "f04_heldout/graders.py": "8dfc51edd1dbcad6f8b235e8c2f32f385a373a40463e9c9aef85080af44e4387",
+        "manifest.json": "20caf4ae9d0f2c4ed779c673f8b149e8323d8eeb43a73ca1cf7b6d8af3ea48bb",
+        "tasks/q1.yaml": "96136713efc5c92f42acab814c1f9880c743dc9d427738a65d104fb06964e9d0",
+        "tasks/q2.yaml": "3b2777bae7f76994127e5f09e6d3c079afff1f4b9db77314fc9adac5aac4180d",
+        "tasks/q3.yaml": "daf00134402848f2c32b9f79c780f9f9dbee3d13b27e95d1d1ed08502e4dc99c",
+        "tasks/q4.yaml": "8b7a4bf78974a4664d43d413cf617cb508bb70f3c375d99b7d4b222c676fac0f",
+        "tasks/q5.yaml": "8469f5b5c262291d6df0e41c57f9b27337442c6e1ac6bad2cb1c0797df55143c",
+        "tasks/q6.yaml": "6ccb38e2bd6145173f838fa1c9a46b95e174e0a1d02eac6592dd69d3a441b2a7",
+        "tasks/q7.yaml": "a7707124d992517bc61216d0fea7aa01d50ea2acb9f6a3166a531bfdee9ecd0a",
+        "tasks/q8.yaml": "89c89d4d3e83c131dc57a310019732aa8c4709c608dbaa07973713c356c773bb"
+      },
+      "note": "Held out: builders never read this folder. tree_sha256 is sha256 of the lines '<sha256>  <relative path>\\n' for every file, sorted by path, __pycache__ excluded. Shape: docs/contracts/F04.md."
     }
   }
 }
