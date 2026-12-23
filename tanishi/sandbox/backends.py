@@ -124,13 +124,14 @@ _DARWIN_REFUSED = (
 
 
 def darwin_profile(scratch: str, read_paths: list[str], network: bool, tag: tuple[str, str],
-                   list_paths: list[str] = ()) -> str:
+                   list_paths: list[str] = (), loopback_ports: tuple[int, ...] = ()) -> str:
     """A sandbox-exec (SBPL) profile. Later rules win, so the refused-name denial comes after the read grants and
     the scratch grant comes last (a candidate may name its own folders `traces` or `.env`). `list_paths` are folders
     whose names may be listed but whose contents stay closed (the parent of a granted package, for imports).
 
     With `network`, only IP sockets are granted (and the system DNS resolver's socket): never a unix socket by path,
-    so a docker.sock or an ssh-agent stays out of reach."""
+    so a docker.sock or an ssh-agent stays out of reach. Without `network`, `loopback_ports` grants TCP connections to
+    those ports on this machine's loopback address and nothing else: no other host, port, bind or DNS."""
     granted = sorted({p for r in (*interpreter_paths(), *read_paths) for p in (r, os.path.realpath(r))})
     listed = sorted({p for r in list_paths for p in (r, os.path.realpath(r))})
     lines = [
@@ -162,6 +163,10 @@ def darwin_profile(scratch: str, read_paths: list[str], network: bool, tag: tupl
             '(allow network-outbound (literal "/private/var/run/mDNSResponder"))',
             '(allow mach-lookup (global-name "com.apple.dnssd.service"))',
         ]
+    elif loopback_ports:
+        # SBPL's "localhost" is the loopback address (127.0.0.1, ::1); the profile language cannot name another host.
+        lines.append("(allow network-outbound " + " ".join(f'(remote tcp "localhost:{p}")' for p in loopback_ports)
+                     + ")")
     lines += [
         "(deny file-read* file-write* " + " ".join(_DARWIN_REFUSED) + ")",
         f"(allow file-read* file-write* (subpath {_q(scratch)}))",
@@ -306,6 +311,19 @@ def docker_argv(*, name: str, image: str, scratch: str, cwd: str, env_names: lis
     return [*cmd, image, "python3", "-I", "-S", "-c", _DOCKER_SHIM, shim, head, *argv[1:]]
 
 
+def loopback_ports(ports) -> tuple[int, ...]:
+    """`ports` checked: plain ints from 1 to 65535, no repeats. Raises ValueError (TypeError for a non-list)."""
+    if isinstance(ports, (str, bytes, dict)):
+        raise TypeError("loopback_ports must be a list of port numbers")
+    out = tuple(ports)
+    for p in out:
+        if isinstance(p, bool) or not isinstance(p, int) or not 1 <= p <= 65535:
+            raise ValueError(f"loopback_ports must hold TCP ports from 1 to 65535, got {p!r}")
+    if len(set(out)) != len(out):
+        raise ValueError("loopback_ports must not repeat")
+    return out
+
+
 class SandboxUnavailable(RuntimeError):
     """No backend on this machine can confine the code as asked, so it is not run."""
 
@@ -332,3 +350,17 @@ def pick_backend(prefer_docker: bool, network: bool, trusted: bool | None = None
                                  "processes' arguments and environment from it, so it is not run (decision 0025)")
     raise SandboxUnavailable("no sandbox is available here (need sandbox-exec, Landlock ABI 4+ or Docker); "
                              "refusing to run candidate code unconfined")
+
+
+def pick_loopback_backend(trusted: bool | None = None) -> str:
+    """The backend for a run whose only network is TCP to given loopback ports, or SandboxUnavailable.
+
+    Only sandbox-exec can limit a connection by host as well as port. Landlock filters TCP by port only (any host),
+    and Docker's choices are no network or a whole bridge, so neither is used: an executor that may reach a local
+    model must not reach anything else. Code a model wrote (`trusted=False`) never gets this grant."""
+    if trusted is False:
+        raise SandboxUnavailable("a loopback network grant is only for code the system wrote (trusted=True)")
+    if sys.platform == "darwin" and os.path.exists(SANDBOX_EXEC):
+        return "sandbox-exec"
+    raise SandboxUnavailable("a loopback-only network needs sandbox-exec (macOS): Landlock and Docker cannot limit a "
+                             "connection to one host, so the run is refused rather than given more network")
