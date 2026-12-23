@@ -11,6 +11,7 @@ This loop continues until Claude has a final text response.
 import asyncio
 import json
 import logging
+import math
 import os
 import re
 import threading
@@ -42,8 +43,50 @@ def _record(kind: str, payload: dict, session_id: str | None) -> None:
 
 def _substrate_enabled() -> bool:
     """TANISHI_SUBSTRATE=1 sends think() through the SUB2 loop. Same test as `substrate.loop.enabled()`, read here
-    so that with the flag off think() never imports the substrate: flag off, nothing changes."""
+    so that with the flag off think() never imports the loop. (The default path does use the router's price table
+    and spend check, `tanishi.substrate.router`, before every paid call: F01.)"""
     return os.environ.get("TANISHI_SUBSTRATE", "").strip() == "1"
+
+
+SPEND_REFUSED = "Paid model call not allowed"
+
+
+def _json_default(value: object) -> str:
+    """SDK content blocks in the message history are objects, not JSON; their text form is enough to size them."""
+    return repr(value)
+
+
+async def _spend_check(model_id: str, api_kwargs: dict) -> tuple[bool, str]:
+    """Before one paid call on the default chat path: estimate its cost from the router's `_PRICES` (the whole
+    request in, `max_tokens` out, so it errs high) and ask `router.spend_allowed()`, which refuses a NaN or infinite
+    estimate itself and, with the guard on, asks the Warden (`guard.check_spend`). Off the event loop: the Warden's
+    socket blocks."""
+    from tanishi.substrate import router
+
+    try:
+        sized = json.dumps({k: api_kwargs.get(k) for k in ("system", "messages", "tools")},
+                           default=_json_default, ensure_ascii=False)
+        estimate = router.estimate_cost(model_id, sized, output_tokens=int(api_kwargs.get("max_tokens") or 0))
+    except (TypeError, ValueError):  # a broken price table is an unknown price, and that is refused
+        estimate = math.nan
+    try:
+        return await asyncio.to_thread(router.spend_allowed, estimate)
+    except Exception as e:  # noqa: BLE001 - no answer is not permission
+        return False, f"spend check failed ({type(e).__name__}); treated as deny"
+
+
+async def _report_cost(model_id: str, usage: object) -> None:
+    """After one paid call on the default chat path: its real cost, `router.call_cost()` of the reply's token counts
+    at `_PRICES`, goes to the Warden (`router.report_spend`, which is a no-op with the guard off). The call is
+    already paid for, so a failure here is logged, never raised."""
+    from tanishi.substrate import router
+
+    try:
+        cost = router.call_cost(model_id, int(usage.input_tokens), int(usage.output_tokens))
+        decision = router.RouteDecision(model_id, router.PAID_PROVIDER, "default chat path")
+        await asyncio.to_thread(router.report_spend, decision, cost)
+    except Exception as e:  # noqa: BLE001 - never lose the reply over its bookkeeping
+        logger.warning("could not report the cost of a %s call: %s", model_id, type(e).__name__)
 
 
 @dataclass
@@ -399,8 +442,10 @@ class TanishiBrain:
                 client.messages.create, model=decision.model_id, max_tokens=4096, system=system_prompt,
                 messages=[{"role": "user", "content": prompt}],
             )
-            try:  # errs high: the estimate assumes a full-length reply
-                router.report_spend(decision, router.estimate_cost(decision.model_id, prompt, resp.usage.input_tokens))
+            try:  # the real cost: the reply's token counts at the router's prices
+                cost = router.call_cost(decision.model_id, int(resp.usage.input_tokens),
+                                        int(resp.usage.output_tokens))
+                await asyncio.to_thread(router.report_spend, decision, cost)
             except Exception as e:  # noqa: BLE001 - the call is already paid; reporting must not lose the reply
                 logger.warning("could not report spend: %s", type(e).__name__)
             return "\n".join(b.text for b in resp.content if hasattr(b, "text"))
@@ -460,9 +505,23 @@ class TanishiBrain:
                 if tools:
                     api_kwargs["tools"] = tools
 
+                # F01: no paid call without a spend check first (cap, kill switch, a sane estimate).
+                allowed, why = await _spend_check(claude_model, api_kwargs)
+                if not allowed:
+                    return BrainResponse(
+                        content=f"I can't use the paid model right now: {why}.",
+                        model_used=f"claude ({claude_model})",
+                        tokens_in=total_in,
+                        tokens_out=total_out,
+                        tools_used=tools_used,
+                        canvas_frames=canvas_frames,
+                        error=f"{SPEND_REFUSED}: {why}",
+                    )
+
                 response = await asyncio.to_thread(
                     self.claude_client.messages.create, **api_kwargs
                 )
+                await _report_cost(claude_model, response.usage)
                 total_in += response.usage.input_tokens
                 total_out += response.usage.output_tokens
 
