@@ -5,8 +5,9 @@ Rewritten, not appended. Last update: 2026-12-24, lead.
 ## Where things stand
 - Merged: run setup (#38, #39, #44), exams F01-F08 (#40-#43, #47, #49, #50, #52), F05 loop runner (#48).
 - F01 (#51) merging; F02 (#46) and F08 (#45) next, each re-run in CI after main is merged in.
-- Wave 3 (break, fix, verify) on F01, F02, F05, F08: 21 product breaks landed and 19 were fixed behind regression tests
-  in tests/breaks/; F05 has two open items (below). 7 exam gaps found: the check passed without the feature. Exam
+- Wave 3 (break, fix, verify) on F01, F02, F05, F08: 23 product breaks landed, all fixed behind regression tests in
+  tests/breaks/, one of them (F05 parent-workspace sabotage) only partly (open item below). 6 exam gaps found: the
+  check passed without the feature. Exam
   fixes r2 are being written for all four entries. Fresh-clone verdicts: F05 PASS; F01 PASS except the owner's Warden
   patches (16/20 without, 20/20 with); F02 and F08 pass their checks but their exam-gap tests fail until r2 lands.
 - No entry is flipped yet. Flipping also needs rule 3 (no unexplained surviving mutants), which needs F09's tooling.
