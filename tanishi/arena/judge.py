@@ -131,16 +131,13 @@ def judge(
     tasks, tasks_problem = _tasks(tasks_dir)
     task_set = runner.task_set_id(tasks) if tasks else None
 
-    event_id = core_events.emit(ATTEMPT_EVENT, {
-        "attempt_id": attempt_id, "need": need_text, "candidate_sha": cand_sha, "baseline_sha": base_sha,
-        "task_set": task_set, "seeds": seed_list,
-    }, actor=ACTOR)
+    base = {"attempt_id": attempt_id, "need": need_text, "candidate_sha": cand_sha, "baseline_sha": base_sha,
+            "task_set": task_set, "seeds": seed_list}
+    event_id = core_events.emit(ATTEMPT_EVENT, base, actor=ACTOR)  # before anything that could refuse or run
     stored_need = _stored_payload(event_id)["need"]
 
     caps: dict[str, int] | None = None
     counts = {"candidate": 0, "need": 0}
-    base = {"attempt_id": attempt_id, "need": need_text, "candidate_sha": cand_sha, "baseline_sha": base_sha,
-            "task_set": task_set, "seeds": seed_list}
     try:
         caps = _caps(env)
         counts = _counted_before(event_id, stored_need, cand_sha)
@@ -260,9 +257,8 @@ def _tasks(tasks_dir: str | os.PathLike) -> tuple[list[Task], str | None]:
 
 
 def _caps(environ: Mapping[str, str]) -> dict[str, int]:
-    caps = {"per_candidate": _cap(environ, CAP_PER_CANDIDATE_ENV, DEFAULT_MAX_PER_CANDIDATE),
+    return {"per_candidate": _cap(environ, CAP_PER_CANDIDATE_ENV, DEFAULT_MAX_PER_CANDIDATE),
             "per_need": _cap(environ, CAP_PER_NEED_ENV, DEFAULT_MAX_PER_NEED)}
-    return caps
 
 
 def _cap(environ: Mapping[str, str], name: str, default: int) -> int:
