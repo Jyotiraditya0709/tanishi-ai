@@ -794,7 +794,8 @@ class TanishiCLI:
         # Auto-learn facts from conversation (skip short/trivial exchanges to save tokens)
         try:
             # Only auto-learn from substantial conversations
-            if len(user_input) > 50 and len(response.content) > 100:
+            # (and never from a failed or refused turn: its text is an apology, not a conversation)
+            if not response.failed and len(user_input) > 50 and len(response.content) > 100:
                 from tanishi.memory.auto_learn import AutoMemory
                 auto = AutoMemory(self.memory, self.brain.claude_client)
                 learned = await auto.extract_and_store(user_input, response.content)

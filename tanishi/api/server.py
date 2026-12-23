@@ -294,10 +294,12 @@ async def chat(request: ChatRequest):
         )
 
     # Auto-learn from conversation
+    # (never from a failed or refused turn: its text is an apology, not a conversation)
     try:
-        from tanishi.memory.auto_learn import AutoMemory
-        auto = AutoMemory(memory, brain.claude_client)
-        await auto.extract_and_store(request.message, response.content)
+        if not response.failed:
+            from tanishi.memory.auto_learn import AutoMemory
+            auto = AutoMemory(memory, brain.claude_client)
+            await auto.extract_and_store(request.message, response.content)
     except Exception:
         pass
 

@@ -31,6 +31,7 @@ import anthropic
 
 from tanishi.config.models import CLAUDE_DEFAULT
 from tanishi.core.privacy import cloud_block_reason, ensure_cloud_allowed
+from tanishi.core.spend_gate import paid_create
 from tanishi.tools.registry import ToolDefinition, ToolFailure
 
 
@@ -169,7 +170,9 @@ class MultiAgentEngine:
 
         try:
             ensure_cloud_allowed()
-            response = self.client.messages.create(
+            # F01: each specialist's call is a paid call on the chat turn, so it passes the spend gate too.
+            response = await paid_create(
+                self.client,
                 model=self.model,
                 max_tokens=2000,
                 system=agent_config["system"],
@@ -202,7 +205,8 @@ class MultiAgentEngine:
         """Use Claude to break a complex task into agent subtasks."""
         try:
             ensure_cloud_allowed()
-            response = self.client.messages.create(
+            response = await paid_create(  # F01: behind the spend gate
+                self.client,
                 model=self.model,
                 max_tokens=1000,
                 messages=[{

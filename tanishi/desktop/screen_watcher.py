@@ -338,7 +338,10 @@ def create_vision_analyzer(claude_client, model: str = CLAUDE_DEFAULT):
     async def analyze(img_b64: str, prompt: str) -> str:
         try:
             ensure_cloud_allowed()
-            response = claude_client.messages.create(
+            from tanishi.core.spend_gate import paid_create
+
+            response = await paid_create(  # F01: behind the spend gate
+                claude_client,
                 model=model,
                 max_tokens=300,
                 messages=[
