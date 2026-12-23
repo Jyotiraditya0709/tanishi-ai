@@ -7,5 +7,6 @@ Release a claim by deleting its line in the commit that finishes or parks the en
 | --- | --- | --- | --- |
 | F01 | builder | agent/safety/f01 | 2026-12-24 |
 | F02 | builder | agent/tools/f02 | 2026-12-24 |
+| F03 | builder | agent/intake/f03 | 2026-12-24 |
 | F05 | builder | agent/loop/f05 | 2026-12-24 |
 | F08 | builder | agent/privacy/f08 | 2026-12-24 |
