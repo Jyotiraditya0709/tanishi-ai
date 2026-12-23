@@ -230,9 +230,9 @@ class ToolRegistry:
             # Off the event loop: a slow or hung Warden must not freeze the runtime (it times out and denies).
             d = await asyncio.to_thread(guard_check, tool_name, tool_input or {},
                                         actor=actor, session_id=session_id)
-            if d.decision == "deny":
+            if d.decision == "deny":  # refused: the tool never got to try
                 return ToolResult(success=False, output="", tool_name=tool_name,
-                                  error=f"Warden denied {tool_name}: {d.reason}")
+                                  error=f"Warden denied {tool_name}: {d.reason}", failure_kind=REFUSED)
             guard_ask = (d.decision == "ask")
         else:
             guard_ask = False
