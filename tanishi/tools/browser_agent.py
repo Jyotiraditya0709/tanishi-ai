@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Optional
 from datetime import datetime
 
+from tanishi.core.privacy import web_block_reason
 from tanishi.tools.registry import ToolDefinition, ToolFailure
 
 
@@ -100,6 +101,8 @@ async def browse_url(url: str) -> str:
     Open a URL in the browser and return the page content.
     The browser is VISIBLE — user can watch Tanishi work.
     """
+    if blocked := web_block_reason("Opening a web page"):
+        return ToolFailure(blocked)
     try:
         page = await BrowserManager.get_page()
         await page.goto(url, wait_until="domcontentloaded", timeout=15000)
@@ -132,6 +135,8 @@ async def browser_search(query: str, engine: str = "google") -> str:
     """
     Search the web using a real browser. Returns visible search results.
     """
+    if blocked := web_block_reason("Browser search"):
+        return ToolFailure(blocked)
     try:
         page = await BrowserManager.get_page()
 

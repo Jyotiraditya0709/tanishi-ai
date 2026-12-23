@@ -15,6 +15,7 @@ from urllib.parse import quote_plus, urljoin
 from typing import Optional
 
 from tanishi.core import get_config
+from tanishi.core.privacy import web_block_reason
 from tanishi.tools.registry import ToolDefinition, ToolFailure
 
 
@@ -83,12 +84,13 @@ async def web_search(query: str, max_results: int = 5) -> str:
     Search the web using DuckDuckGo.
     Returns formatted search results.
     """
-    cfg = get_config()
-    if getattr(cfg, "offline_mode", False):
+    # Privacy and offline mode are read now, not at import: /privacy flips them while Tanishi runs. An answer already
+    # in the local cache is still served (it never leaves the machine); anything else would send the query out.
+    if blocked := web_block_reason("Web search"):
         cached = _cache_lookup_fuzzy(query)
         if cached:
             return f"[cached] {cached}"
-        return ToolFailure("[offline] Web search is unavailable in offline mode. I can only use what I already know or what's in memory.")
+        return ToolFailure(f"{blocked} I can only use what I already know, what is in memory or an earlier cached search.")
 
     try:
         url = "https://lite.duckduckgo.com/lite/"
@@ -203,8 +205,10 @@ async def _search_ddg_api(query: str, max_results: int) -> list[dict]:
 async def fetch_webpage(url: str, max_length: int = 5000) -> str:
     """
     Fetch and extract text content from a webpage.
-    Returns cleaned text content.
+    Returns cleaned text content. Refused in privacy or offline mode: there is no cache for pages.
     """
+    if blocked := web_block_reason("Fetching a web page"):
+        return ToolFailure(blocked)
     try:
         headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
