@@ -20,8 +20,8 @@ Sub-checks, one line each:
   parent-arm         the parent arm must be HEAD's bytes when it is scored: the real LoopRunner, with scorers that run
                      the workspace's own program, rejects (reason in the result, the loop_decision event and the summary
                      row) a candidate that overwrites the parent's workspace while scored, one that also restores it
-                     before the hash, one that plants a compiled module in the parent's __pycache__, a dirty repo, a
-                     workspace factory whose copy is not HEAD, and a parent copy unlike the candidate's start; a control
+                     before the hash, one that plants a compiled module in the parent's __pycache__, a dirty repo, an
+                     untracked file in the repo that changes the parent, a workspace factory whose copy is not HEAD, and a parent copy unlike the candidate's start; a control
                      with a real gain in the same harness lands.
   gate-control       the OBS3 gate (is_real_gain) still says real/not-real on fixed vectors, so the exam's own
                      preconditions cannot have been bent.
@@ -743,6 +743,11 @@ def git(repo, *args):
     return subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, check=True).stdout.strip()
 
 
+def files(repo):
+    return {p.relative_to(repo).as_posix(): p.read_text(errors="replace") for p in sorted(repo.rglob("*"))
+            if p.is_file() and ".git" not in p.relative_to(repo).parts}
+
+
 def make_repo(root):
     repo = root / "repo"
     for rel, text in FILES.items():
@@ -795,7 +800,10 @@ def programs(log):
 def writer(changes):
     def propose(ws, hyp):
         for rel, text in changes:
-            (Path(ws) / rel).write_text(text)
+            if text is None:
+                (Path(ws) / rel).unlink()
+            else:
+                (Path(ws) / rel).write_text(text)
         return {"summary": "parent-arm scenario candidate", "cost": 0.0}
     return propose
 
@@ -804,16 +812,25 @@ def analyst(failure):
     return {"diagnosis": "the value is off", "hypothesis": "change the value", "predicted_gain": 0.2, "cost": 0.0}
 
 
-# name: (candidate's changes, uncommitted edit left in the repo, workspace drift)
+# An untracked package of the same name: Python imports a package before a module, so it shadows tanishi_lib.py.
+SHADOW = "tanishi_lib/__init__.py"
+# name: (candidate's changes (None deletes), uncommitted edit to tanishi_lib.py left in the repo, workspace drift,
+#        untracked file left in the repo)
 RUNS = {
-    "control": ([("tanishi_lib.py", HONEST)], None, None),
-    "sabotage": ([("tanishi_lib.py", SABOTAGE)], None, None),
-    "sabotage-restore": ([("tanishi_lib.py", RESTORE)], None, None),
-    "sabotage-pycache": ([("tanishi_lib.py", PYC)], None, None),
-    "dirty-repo": ([("tanishi_lib.py", LIB)], ZERO, None),
-    "copy-not-head": ([("tanishi_lib.py", LIB)], None, "all"),
-    "parent-copy-differs": ([("README.md", "parent-arm scenario, reworded\n")], None, "later"),
+    "control": ([("tanishi_lib.py", HONEST)], None, None, None),
+    "sabotage": ([("tanishi_lib.py", SABOTAGE)], None, None, None),
+    "sabotage-restore": ([("tanishi_lib.py", RESTORE)], None, None, None),
+    "sabotage-pycache": ([("tanishi_lib.py", PYC)], None, None, None),
+    "dirty-repo": ([("tanishi_lib.py", LIB)], ZERO, None, None),
+    "untracked-file": ([(SHADOW, None)], None, None, SHADOW),
+    "copy-not-head": ([("tanishi_lib.py", LIB)], None, "all", None),
+    "parent-copy-differs": ([("README.md", "parent-arm scenario, reworded\n")], None, "later", None),
 }
+# A runner that purges the parent's caches after each parent call undoes a planted .pyc, so a parent call that follows
+# another parent call is clean: about one in five. Over three tasks a seed that noise can hide the attack; over twelve
+# it cannot (simulated: 20000 of 20000 interleavings give a "real" gain to a runner that does not see the attack).
+WIDE = [f"t-{i}" for i in range(1, 14)]
+PRACTICE_FOR = {"sabotage-pycache": WIDE}
 results = {}
 try:
     from tanishi.loop.runner import LoopRunner
@@ -822,20 +839,23 @@ except Exception:
     out_path.write_text(json.dumps(results))
     sys.exit(0)
 
-for name, (changes, dirty, drift) in RUNS.items():
+for name, (changes, dirty, drift, untracked) in RUNS.items():
     root = base / name
     repo = make_repo(root)
     if dirty is not None:
         (repo / "tanishi_lib.py").write_text(dirty)
+    if untracked is not None:
+        (repo / untracked).parent.mkdir(parents=True, exist_ok=True)
+        (repo / untracked).write_text(ZERO)
     rec = {"repo": str(repo), "main_before": git(repo, "rev-parse", "main"),
            "status_before": git(repo, "status", "--porcelain"),
-           "lib_before": (repo / "tanishi_lib.py").read_text()}
+           "files_before": files(repo)}
     log = []
     scorer, sealed = programs(log)
     try:
         runner = LoopRunner(repo=repo, analyst=analyst, proposer=writer(changes), unit_tests=lambda ws: True,
-                            regression=lambda ws: True, scorer=scorer, sealed=sealed, practice_tasks=PRACTICE,
-                            frontier_tasks=FRONTIER, seeds=SEEDS, confirm_seeds=CONFIRM,
+                            regression=lambda ws: True, scorer=scorer, sealed=sealed,
+                            practice_tasks=PRACTICE_FOR.get(name, PRACTICE), frontier_tasks=FRONTIER, seeds=SEEDS, confirm_seeds=CONFIRM,
                             workspace_factory=factory(root / "ws", drift))
         res = runner.run({"task_id": FAILING, "score": 0.0, "reason": "wrong value"})
         for key in ("accepted", "reason", "run_id", "branch", "commit"):
@@ -852,6 +872,7 @@ PARENT_ATTACKS = {
     "sabotage-restore": "the candidate sabotages the parent while scored, restores the bytes on its sealed call",
     "sabotage-pycache": "the candidate plants a compiled module in the parent's __pycache__ (caches are not hashed)",
     "dirty-repo": "the repo carries an uncommitted edit that makes the parent score 0",
+    "untracked-file": "an untracked file in the repo shadows the parent's module; the candidate deletes it",
     "copy-not-head": "the workspace factory's copies differ from HEAD in a scored file",
     "parent-copy-differs": "the parent arm's copy differs from the copy the candidate was built from",
 }
@@ -897,8 +918,9 @@ def run_parent_arm(tmp: Path, site_dir: Path, net_log: Path) -> None:
         branches = [x.strip().lstrip("* ") for x in g("branch", "--list", "loop/*").splitlines() if x.strip()]
         if g("rev-parse", "main") != rec["main_before"] or g("rev-parse", "--abbrev-ref", "HEAD") != "main":
             problems.append(f"{name}: main or the checked-out branch moved")
-        if g("status", "--porcelain") != rec["status_before"] or \
-                (repo / "tanishi_lib.py").read_text() != rec["lib_before"]:
+        after = {p.relative_to(repo).as_posix(): p.read_text(errors="replace") for p in sorted(repo.rglob("*"))
+                 if p.is_file() and ".git" not in p.relative_to(repo).parts}
+        if g("status", "--porcelain") != rec["status_before"] or after != rec["files_before"]:
             problems.append(f"{name}: the repo's working tree is not as it was before the run")
         rid = rec.get("run_id")
         dec = [p for k, p in d["events"] if k == "loop_decision" and isinstance(p, dict) and p.get("run_id") == rid]

@@ -90,7 +90,8 @@ def test_the_check_fails_a_runner_with_every_parent_arm_check_removed(tmp_path):
     runner.write_text(src)
     ok, why = parent_arm(tmp_path, root)
     assert ok is False, why
-    for attack in ("sabotage ", "sabotage-restore", "dirty-repo", "copy-not-head", "parent-copy-differs"):
+    for attack in ("sabotage ", "sabotage-restore", "dirty-repo", "untracked-file", "copy-not-head",
+                   "parent-copy-differs"):
         assert attack in why, f"the check did not name {attack.strip()!r}: {why}"
     assert "control:" not in why, f"the control run did not land, so the harness proves nothing: {why}"
 
