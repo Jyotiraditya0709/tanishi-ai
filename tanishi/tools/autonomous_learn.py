@@ -212,7 +212,10 @@ class AutonomousLearner:
             return '{"error": "No API key"}'
         try:
             ensure_cloud_allowed()
-            resp = self.client.messages.create(
+            from tanishi.core.spend_gate import paid_create
+
+            resp = await paid_create(  # F01: behind the spend gate
+                self.client,
                 model=self.model,
                 max_tokens=max_tokens,
                 messages=[{"role": "user", "content": prompt}],

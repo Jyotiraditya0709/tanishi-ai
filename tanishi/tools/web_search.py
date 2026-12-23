@@ -106,15 +106,23 @@ async def web_search(query: str, max_results: int = 5) -> str:
             resp = await client.post(url, data={"q": query}, headers=headers)
             html = resp.text
 
-        # Parse results from DuckDuckGo Lite HTML
-        results = _parse_ddg_lite(html, max_results)
+        # Parse results from DuckDuckGo Lite HTML; an error page has none, and is not an empty answer
+        lite_error = _http_error("lite.duckduckgo.com", resp)
+        results = [] if lite_error else _parse_ddg_lite(html, max_results)
 
+        api_error = None
         if not results:
             # Fallback: try DuckDuckGo API. That is a second request carrying the query, so the modes are read again:
             # /privacy may have been switched on while the first request was in flight.
             if blocked := web_block_reason("Web search"):
                 return ToolFailure(blocked)
-            results = await _search_ddg_api(query, max_results)
+            results, api_error = await _search_ddg_api(query, max_results)
+
+        if not results and lite_error:
+            # The lite page is the search; the API only has instant answers, so its empty answer cannot stand
+            # in for a search that failed. Say why we could not search instead of "no results".
+            return ToolFailure("Search failed: " + "; ".join(e for e in (lite_error, api_error) if e),
+                               kind="bad_status")
 
         if not results:
             return f"No results found for '{query}'. The internet is being shy today."
@@ -171,15 +179,28 @@ def _parse_ddg_lite(html: str, max_results: int) -> list[dict]:
     return results
 
 
-async def _search_ddg_api(query: str, max_results: int) -> list[dict]:
-    """Fallback: DuckDuckGo Instant Answer API."""
+def _http_error(host: str, resp: "httpx.Response") -> str | None:
+    """The failure text for an HTTP error status (4xx or 5xx) from `host`, else None."""
+    if resp.status_code < 400:
+        return None
+    reason = f" {resp.reason_phrase}" if resp.reason_phrase else ""
+    return f"{host} answered HTTP {resp.status_code}{reason}"
+
+
+async def _search_ddg_api(query: str, max_results: int) -> tuple[list[dict], str | None]:
+    """Fallback: DuckDuckGo Instant Answer API. Returns (results, why it could not answer, or None)."""
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
             resp = await client.get(
                 "https://api.duckduckgo.com/",
                 params={"q": query, "format": "json", "no_html": 1, "skip_disambig": 1},
             )
+            error = _http_error("api.duckduckgo.com", resp)
+            if error:
+                return [], error
             data = resp.json()
+        if not isinstance(data, dict):
+            return [], "api.duckduckgo.com answered with something other than a JSON object"
 
         results = []
 
@@ -200,9 +221,9 @@ async def _search_ddg_api(query: str, max_results: int) -> list[dict]:
                     "snippet": topic.get("Text", "")[:200],
                 })
 
-        return results
-    except Exception:
-        return []
+        return results, None
+    except Exception as e:
+        return [], f"api.duckduckgo.com: {type(e).__name__}"
 
 
 # ============================================================
@@ -223,6 +244,9 @@ async def fetch_webpage(url: str, max_length: int = 5000) -> str:
 
         async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
             resp = await client.get(url, headers=headers)
+            if resp.status_code >= 400:  # an error page is not the page that was asked for
+                reason = f" {resp.reason_phrase}" if resp.reason_phrase else ""
+                return ToolFailure(f"Failed to fetch {url}: HTTP {resp.status_code}{reason}", kind="bad_status")
             html = resp.text
 
         # Basic HTML to text conversion
