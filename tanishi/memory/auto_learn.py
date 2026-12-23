@@ -14,13 +14,12 @@ Examples of what she auto-learns:
 
 import json
 import re
-from datetime import datetime
 from typing import Optional
 
 from tanishi.config.models import CLAUDE_DEFAULT
 from tanishi.core.privacy import cloud_block_reason
 from tanishi.core.spend_gate import paid_create
-from tanishi.memory.manager import MemoryManager, MemoryEntry
+from tanishi.memory.manager import MemoryManager, MemoryEntry, new_memory_id
 
 
 # Prompt that Claude uses to extract facts from conversation
@@ -127,7 +126,7 @@ class AutoMemory:
                 if is_duplicate:
                     continue
 
-                entry_id = f"auto_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{self._extraction_count}"
+                entry_id = new_memory_id("auto")
                 self._extraction_count += 1
 
                 entry = MemoryEntry(
