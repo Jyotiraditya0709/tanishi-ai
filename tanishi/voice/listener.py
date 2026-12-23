@@ -13,12 +13,14 @@ import wave
 import time
 import tempfile
 import asyncio
-import numpy as np
 from typing import Optional, Callable
 from dataclasses import dataclass
 
 from tanishi.config.models import OPENAI_STT
 from tanishi.core.privacy import cloud_block_reason
+from tanishi.voice._deps import require_numpy
+
+np = require_numpy("Voice input (tanishi.voice.listener)")
 
 
 @dataclass
