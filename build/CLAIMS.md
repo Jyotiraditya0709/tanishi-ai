@@ -5,3 +5,4 @@ Release a claim by deleting its line in the commit that finishes or parks the en
 
 | Entry | Role | Branch | Claimed |
 | --- | --- | --- | --- |
+| F02 | builder | agent/tools/f02 | 2026-12-24 |

@@ -85,6 +85,10 @@ async def search_files(directory: str = ".", pattern: str = "*.py", text: str = 
     """Search for files by name pattern and optionally grep for text content."""
     try:
         p = Path(directory).expanduser().resolve()
+        if not p.exists():
+            return ToolFailure(f"Directory not found: {directory}")
+        if not p.is_dir():
+            return ToolFailure(f"Not a directory: {directory}")
         results = []
 
         for filepath in p.rglob(pattern):

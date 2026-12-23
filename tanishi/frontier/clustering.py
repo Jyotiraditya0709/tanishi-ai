@@ -14,7 +14,14 @@ TimeoutError" and "tool.read_file KeyError" share exactly half and must not chai
     clustering.nightly(CapabilityGraph(), steps)          # the new nodes
     clustering.nightly_report(CapabilityGraph(), steps)   # the new nodes and what was skipped
 
-    python -m tanishi.frontier.clustering 2026-10-11   # one day's traces from $TANISHI_HOME/traces
+    python -m tanishi.frontier.clustering 2026-10-11   # one day's traces and tool failures (UTC)
+
+Two inputs, both written by the product while it runs. Span records ($TANISHI_HOME/traces) say which task's root
+span errored. The Core State event log says which tool calls reported a failure (`tool_result` with `success`
+false): `ToolRegistry.execute()` writes one for every call, and a task whose model answered after a tool miss
+still has its miss there. `steps_from_events` turns each task's earliest failed call into a step whose text is
+the tool and a closed failure kind (see `failure_kind`), never the message: paths and ids would make every miss
+unique, and so no two of them could ever cluster.
 """
 from __future__ import annotations
 
@@ -27,6 +34,7 @@ import sys
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from tanishi.frontier.graph import NO_VERIFIER, CapabilityGraph, Node, valid_id
@@ -123,6 +131,70 @@ def steps_from_spans(records: Iterable[Mapping[str, Any]], families: Mapping[str
         if step is not None:
             steps.append({"trace_id": task_id, "text": step_text(step), "family": (families or {}).get(task_id)})
     return steps
+
+
+# ---------------------------------------------------------------- tool failures from the event log
+
+# One kind per failure, the first row that matches wins, so the same message always gets the same kind.
+_KINDS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("timeout", re.compile(r"time(?:d)?[ -]?out", re.IGNORECASE)),
+    ("denied", re.compile(r"denied|requires approval|permission|not allowed|blocked", re.IGNORECASE)),
+    ("bad_status", re.compile(r"\bHTTP [45]\d\d\b", re.IGNORECASE)),
+    ("not_found", re.compile(
+        r"not found|no such|does not exist|no process matched|no clipboard program", re.IGNORECASE)),
+    ("nonzero_exit", re.compile(
+        r"exit(?:ed)?(?: with)?(?: code| status)?\s*[-\d]|returned non-zero", re.IGNORECASE)),
+    ("invalid_args", re.compile(
+        r"\b(?:Type|Value|Key)Error\b|unexpected keyword|missing \d+ required"
+        r"|unknown (?:tool|role|action)|invalid|not a (?:file|directory)|required", re.IGNORECASE)),
+)
+OTHER_KIND = "other"
+
+
+def failure_kind(error: object) -> str:
+    """The closed kind of a tool failure message: timeout, denied, bad_status, not_found, nonzero_exit,
+    invalid_args or other. The same message always gets the same kind."""
+    text = error if isinstance(error, str) else ""
+    return next((kind for kind, pattern in _KINDS if pattern.search(text)), OTHER_KIND)
+
+
+def steps_from_events(events: Iterable[Any], families: Mapping[str, str] | None = None) -> list[dict[str, Any]]:
+    """One step per task that had a failed tool call: its earliest `tool_result` with `success` false.
+
+    `events` are Core State events (anything with `kind` and `payload`), oldest first. A step is
+    `{"trace_id": task id, "text": "tool.<name> <kind>", "family"}`. Results with no task id are not a task's
+    failure and are skipped, as are results that did not say they failed.
+    """
+    first: dict[str, tuple[str, str]] = {}
+    for event in events:
+        payload = getattr(event, "payload", None)
+        if getattr(event, "kind", None) != "tool_result" or not isinstance(payload, Mapping):
+            continue
+        task_id, tool = payload.get("task_id"), payload.get("tool")
+        if payload.get("success") is not False or not isinstance(task_id, str) or not task_id:
+            continue
+        if task_id not in first:
+            first[task_id] = (tool if isinstance(tool, str) and tool else "unknown", failure_kind(payload.get("error")))
+    return [{"trace_id": t, "text": f"tool.{tool} {kind}", "family": (families or {}).get(t)}
+            for t, (tool, kind) in sorted(first.items())]
+
+
+def events_on(day: str) -> list[Any]:
+    """The `tool_result` events written on one UTC day (YYYY-MM-DD), oldest first, from the Core State log."""
+    from tanishi.core_state.events import iter_events
+
+    start = datetime.fromisoformat(day).replace(tzinfo=UTC)
+    end = start + timedelta(days=1)
+    found = []
+    for event in iter_events("tool_result", since=start.isoformat()):
+        try:
+            when = datetime.fromisoformat(event.ts)
+        except (TypeError, ValueError):
+            continue
+        when = when.replace(tzinfo=UTC) if when.tzinfo is None else when.astimezone(UTC)
+        if start <= when < end:
+            found.append(event)
+    return found
 
 
 # ---------------------------------------------------------------- clustering
@@ -285,7 +357,8 @@ def nightly_report(graph: CapabilityGraph, steps: Iterable[Mapping[str, Any]], m
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run the nightly pass over one UTC day's trace file. Without task families every step is `unassigned`."""
+    """Run the nightly pass over one UTC day's trace file and failed tool calls. Without task families every step
+    is `unassigned`."""
     from tanishi.observability import trace
 
     args = sys.argv[1:] if argv is None else argv
@@ -302,7 +375,12 @@ def main(argv: list[str] | None = None) -> int:
                 continue
             if isinstance(rec, dict):
                 records.append(rec)
-    report = nightly_report(CapabilityGraph(), steps_from_spans(records))
+    try:
+        failed_calls = steps_from_events(events_on(args[0]))
+    except Exception as exc:  # noqa: BLE001 - an event log that cannot be read must not pass for a quiet night
+        print(f"could not read the event log: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+    report = nightly_report(CapabilityGraph(), steps_from_spans(records) + failed_calls)
     for n in report.new:
         print(n.id)
     s = report.skipped

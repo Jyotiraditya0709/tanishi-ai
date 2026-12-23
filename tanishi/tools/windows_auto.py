@@ -10,6 +10,10 @@ import sys
 import platform
 import subprocess
 import asyncio
+import re
+import shlex
+import shutil
+import tempfile
 from pathlib import Path
 
 from tanishi.tools.registry import ToolDefinition, ToolFailure
@@ -124,25 +128,74 @@ async def get_clipboard() -> str:
         return ToolFailure(f"Can't read clipboard: {str(e)}")
 
 
+CLIPBOARD_TIMEOUT_S = 10.0
+_ERR_CHARS = 300  # how much of a program's stderr goes into a failure message
+
+
+async def _run_program(argv: list[str], stdin_text: str | None = None, timeout: float = CLIPBOARD_TIMEOUT_S
+                       ) -> tuple[int, str]:
+    """Run one program with these arguments and no shell parsing of them. Returns (exit code, its stderr).
+
+    Off Windows the command goes through `exec` and `shlex.join`, so every argument, including model-supplied
+    text, reaches the program as one literal argument and nothing in it is run as shell. stdout is dropped and
+    stderr goes to a temp file: clipboard tools such as xclip leave a daemon holding their pipes, so reading a
+    pipe to its end would wait for that daemon.
+    """
+    stdin = asyncio.subprocess.PIPE if stdin_text is not None else asyncio.subprocess.DEVNULL
+    with tempfile.TemporaryFile() as err:
+        if platform.system() == "Windows":
+            proc = await asyncio.create_subprocess_exec(
+                *argv, stdin=stdin, stdout=asyncio.subprocess.DEVNULL, stderr=err)
+        else:
+            proc = await asyncio.create_subprocess_shell(
+                "exec " + shlex.join(argv), stdin=stdin, stdout=asyncio.subprocess.DEVNULL, stderr=err)
+        try:
+            if stdin_text is not None and proc.stdin is not None:
+                try:
+                    proc.stdin.write(stdin_text.encode("utf-8"))
+                    await proc.stdin.drain()
+                    proc.stdin.close()
+                except (BrokenPipeError, ConnectionResetError):
+                    pass  # the program exited before reading; its exit code says why
+            await asyncio.wait_for(proc.wait(), timeout)
+        except BaseException:
+            if proc.returncode is None:
+                proc.kill()
+                await proc.wait()
+            raise
+        err.seek(0)
+        return proc.returncode, err.read().decode("utf-8", errors="replace").strip()[:_ERR_CHARS]
+
+
+def _clipboard_command(text: str) -> tuple[list[str], str | None] | None:
+    """The clipboard program for this machine, found on PATH by its bare name: (argv, text for stdin)."""
+    system = platform.system()
+    if system == "Windows":
+        return (["powershell", "-NoProfile", "-Command", "Set-Clipboard -Value ([Console]::In.ReadToEnd())"], text)
+    if system == "Darwin":
+        return (["pbcopy"], text) if shutil.which("pbcopy") else None
+    if shutil.which("wl-copy"):
+        return ["wl-copy", "--", text], None
+    if shutil.which("xclip"):
+        return ["xclip", "-selection", "clipboard"], text
+    if shutil.which("xsel"):
+        return ["xsel", "--clipboard", "--input"], text
+    return None
+
+
 async def set_clipboard(text: str) -> str:
     """Copy text to clipboard."""
     try:
-        if platform.system() == "Windows":
-            process = await asyncio.create_subprocess_shell(
-                f'powershell -c "Set-Clipboard -Value \'{text[:5000]}\'"',
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            await process.communicate()
-            return f"Copied to clipboard ({len(text)} chars)"
-        else:
-            process = await asyncio.create_subprocess_shell(
-                f'echo "{text}" | xclip -selection clipboard',
-            )
-            await process.communicate()
-            return f"Copied to clipboard ({len(text)} chars)"
+        command = _clipboard_command(text)
+        if command is None:
+            return ToolFailure("Clipboard error: no clipboard program found (install wl-copy, xclip or xsel)")
+        argv, stdin_text = command
+        code, err = await _run_program(argv, stdin_text)
+        if code != 0:
+            return ToolFailure(f"Clipboard error: {argv[0]} exited with code {code}" + (f": {err}" if err else ""))
+        return f"Copied to clipboard ({len(text)} chars)"
     except Exception as e:
-        return ToolFailure(f"Clipboard error: {str(e)}")
+        return ToolFailure(f"Clipboard error: {str(e) or type(e).__name__}")
 
 
 # ============================================================
@@ -173,24 +226,26 @@ async def list_processes(filter_name: str = "") -> str:
         return ToolFailure(f"Process list error: {str(e)}")
 
 
+_ERE_SPECIAL = re.compile(r"([\\.\[\]{}()*+?^$|])")
+
+
 async def kill_process(name: str) -> str:
-    """Kill a process by name."""
+    """Kill a process by name: every process whose command line contains `name`, as `pkill -f` does."""
     try:
+        if not isinstance(name, str) or not name.strip():
+            return ToolFailure("Kill error: a process name is required")
         if platform.system() == "Windows":
-            process = await asyncio.create_subprocess_shell(
-                f'taskkill /IM "{name}" /F',
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            stdout, stderr = await process.communicate()
-            output = stdout.decode() + stderr.decode()
-            return output.strip() or f"Attempted to kill {name}"
+            code, err = await _run_program(["taskkill", "/IM", name, "/F"])
         else:
-            process = await asyncio.create_subprocess_shell(f'pkill -f "{name}"')
-            await process.communicate()
+            # `name` is text to find, not a pattern: escape it, and `--` keeps a leading "-" from being an option.
+            code, err = await _run_program(["pkill", "-f", "--", _ERE_SPECIAL.sub(r"\\\1", name)])
+        if code == 0:
             return f"Killed {name}"
+        if code == 1 and platform.system() != "Windows":
+            return ToolFailure(f"Kill error: no process matched {name!r}")
+        return ToolFailure(f"Kill error: could not kill {name!r} (exit code {code})" + (f": {err}" if err else ""))
     except Exception as e:
-        return ToolFailure(f"Kill error: {str(e)}")
+        return ToolFailure(f"Kill error: {str(e) or type(e).__name__}")
 
 
 # ============================================================

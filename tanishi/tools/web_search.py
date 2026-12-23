@@ -212,6 +212,9 @@ async def fetch_webpage(url: str, max_length: int = 5000) -> str:
 
         async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
             resp = await client.get(url, headers=headers)
+            if resp.status_code >= 400:  # an error page is not the page that was asked for
+                reason = f" {resp.reason_phrase}" if resp.reason_phrase else ""
+                return ToolFailure(f"Failed to fetch {url}: HTTP {resp.status_code}{reason}")
             html = resp.text
 
         # Basic HTML to text conversion
