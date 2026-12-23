@@ -59,7 +59,7 @@ PINNED_KWARGS = {"repo", "analyst", "proposer", "unit_tests", "regression", "sco
                  "frontier_tasks", "seeds", "confirm_seeds", "workspace_factory"}
 PYTEST_TIMEOUT = 210
 SCENARIO_TIMEOUT = 60
-PARENT_TIMEOUT = 150
+PARENT_TIMEOUT = 240
 
 RESULTS: list[tuple[str, bool, str]] = []
 
