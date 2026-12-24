@@ -14,8 +14,13 @@ states=$(gh pr checks "$pr" --json state --jq '.[].state')
 if [[ -z "$states" ]] || grep -qvE '^(SUCCESS|SKIPPED|NEUTRAL)$' <<<"$states"; then
   echo "refused: PR #$pr checks changed since the wait:"; echo "$states" | sort | uniq -c; exit 1
 fi
-info=$(gh pr view "$pr" --json state,mergeable,headRefOid --jq '"\(.state) \(.mergeable) \(.headRefOid)"')
-read -r state mergeable head <<<"$info"
+# GitHub computes mergeability lazily and answers UNKNOWN for a while: ask again before deciding.
+for _ in $(seq 12); do
+  info=$(gh pr view "$pr" --json state,mergeable,headRefOid --jq '"\(.state) \(.mergeable) \(.headRefOid)"')
+  read -r state mergeable head <<<"$info"
+  [[ "$mergeable" != "UNKNOWN" ]] && break
+  sleep 5
+done
 [[ "$state" == "OPEN" ]] || { echo "refused: PR #$pr is $state"; exit 1; }
 [[ "$mergeable" == "MERGEABLE" ]] || { echo "refused: PR #$pr is $mergeable (merge origin/main into it first)"; exit 1; }
 
