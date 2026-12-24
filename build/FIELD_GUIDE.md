@@ -39,6 +39,10 @@ scripts/check_protected_paths.py, .github/. A diff touching these fails the entr
 - Merge only after `build/ci_wait.sh <pr>` exits 0. `gh pr checks --watch` can return while a check is pending.
 
 ## Lessons so far
+- Scratch space: use only /private/tmp/claude-501/s/806252130016/scratchpad/<your role>-<entry>/ (e.g. breaker-f02/).
+  Never write or run a script from a shared scratch path, and never pass another agent's worktree to a script.
+- To bring your branch up to date, merge origin/main; never rebase or reset onto it after pushing. Force-push only your
+  own branch, only with --force-with-lease, and say so in your handoff.
 - The audit (/Users/jmishra/Personal/tanishi-audit/STATE_OF_TANISHI.md) is the map of what is broken and why.
 - Tests that start sandbox-exec cannot run inside another sandbox-exec.
 - Run the suite with LANG=C.UTF-8, as CI does: one sandbox test fails under en_US.UTF-8 (known item).
