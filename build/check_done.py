@@ -33,7 +33,8 @@ def _owner_section(progress: str) -> str:
 def main(argv: list[str]) -> int:
     local = "--local" in argv
     if not local:
-        fetched = subprocess.run(["git", "-C", str(ROOT), "fetch", "-q", "origin", "main"], capture_output=True)
+        fetched = subprocess.run(["git", "-C", str(ROOT), "fetch", "-q", "origin", "main"],
+                                 capture_output=True, check=False)
         if fetched.returncode != 0:
             print("could not fetch origin/main, so the run is not known to be finished", file=sys.stderr)
             return 2
