@@ -53,6 +53,9 @@ Rewritten, not appended. Last update: 2026-12-24, lead.
   setup line at the new seam with the same intent; assertions never change.
 - D15: a breaker test whose precondition only holds on one OS is made portable by the lead (F02 probe name
   '[f]02_nomatch_...', since Linux pkill -f also matches its parent shell); assertions never change.
+- D16 (owner, 2026-12-24): owner-only parts (Warden patches, vault OS user, branch protection, CI settings) are
+  parked, never waited for. Work order: F09 exam, F05 cheat holes, verify F01/F02/F08, review and break F03/F04/F06,
+  F07, then the rest. Verification goes before new builds. Merges only through build/merge_pr.sh.
 
 ## Incidents
 - 2026-12-24: PR #38 was merged while its CI check was still pending (`gh pr checks --watch` returned early). The run then
