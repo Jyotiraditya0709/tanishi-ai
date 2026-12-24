@@ -49,6 +49,10 @@ Rewritten, not appended. Last update: 2026-12-24, lead.
 - D13: an entry verified before F09's mutation tooling exists stays passes=false, recorded as "verified, awaiting
   mutation strength", until rule 3 can be checked.
 
+- D16 (owner, 2026-12-24): owner-only parts (Warden patches, vault OS user, branch protection, CI settings) are
+  parked, never waited for. Work order: F09 exam, F05 cheat holes, verify F01/F02/F08, review and break F03/F04/F06,
+  F07, then the rest. Verification goes before new builds. Merges only through build/merge_pr.sh.
+
 ## Incidents
 - 2026-12-24: PR #38 was merged while its CI check was still pending (`gh pr checks --watch` returned early). The run then
   failed on one timing test, tests/substrate/test_state_redteam2.py::test_r2_redaction_does_not_hang_on_adversarial_text

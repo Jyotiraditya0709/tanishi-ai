@@ -36,7 +36,9 @@ scripts/check_protected_paths.py, .github/. A diff touching these fails the entr
   For git push: `git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push`.
 - Nothing is pushed to main directly. One full test run at a time: CI is the full run; workers run only their check
   and the test directories they touch.
-- Merge only after `build/ci_wait.sh <pr>` exits 0. `gh pr checks --watch` can return while a check is pending.
+- Merge only with `build/merge_pr.sh <pr>`: it refuses unless every check finished green and the head has not
+  moved. Never `gh pr merge` directly. (`gh pr checks --watch` can return while a check is pending.)
+- After a session ends, `build/run_swarm.sh` restarts the lead from build/RESUME.md.
 
 ## Lessons so far
 - The audit (/Users/jmishra/Personal/tanishi-audit/STATE_OF_TANISHI.md) is the map of what is broken and why.
