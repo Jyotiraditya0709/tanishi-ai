@@ -59,6 +59,11 @@ def test_in_darwin_sandbox_asks_the_kernel_three_questions(monkeypatch, answers,
         assert len(calls) == 3
 
 
+def test_ci_spells_each_letter_in_both_cases_and_keeps_the_rest():
+    assert backends._ci("Env.1") == "[eE][nN][vV].1"
+    assert backends._ci(".db") == ".[dD][bB]"
+
+
 def test_the_profile_grants_the_first_tag_and_never_the_second(tmp_path):
     yes, no = str(tmp_path / "yes"), str(tmp_path / "no")
     profile = backends.darwin_profile(str(tmp_path / "scratch"), [], False, (yes, no))
