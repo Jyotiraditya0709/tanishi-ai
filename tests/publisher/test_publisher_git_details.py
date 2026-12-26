@@ -66,7 +66,7 @@ def repo(tmp_path) -> Path:
 def test_git_returns_bytes_and_raises_with_stderr(repo):
     out = git(repo, "rev-parse", "--show-toplevel")
     assert isinstance(out.stdout, bytes) and out.returncode == 0
-    with pytest.raises(GitError, match=r"^git cat-file -t nope failed: .+"):
+    with pytest.raises(GitError, match=r"^git cat-file -t nope failed: fatal: "):
         git(repo, "cat-file", "-t", "nope")
     assert git(repo, "cat-file", "-t", "nope", check=False).returncode != 0
 
@@ -239,6 +239,10 @@ def test_hidden_tracked_files(repo):
     g(repo, "update-index", "--no-assume-unchanged", "a.txt")
     g(repo, "update-index", "--skip-worktree", "b.txt")
     assert hidden_tracked_files(repo) == ["b.txt"]
+    commit_file(repo, "z", "one-letter name")
+    g(repo, "update-index", "--assume-unchanged", "z")
+    g(repo, "update-index", "--skip-worktree", "a.txt")
+    assert sorted(hidden_tracked_files(repo)) == ["a.txt", "b.txt", "z"]
 
 
 def test_commit_exists(repo):
@@ -311,6 +315,10 @@ def test_object_store_refusals(repo):
         store.read_blobs(["0" * 40])  # missing object
     with pytest.raises(GitError, match="nope.txt is not a file at"):
         store.file_at("HEAD", "nope.txt")
+    g(repo, "update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},sub")
+    g(repo, "commit", "-q", "-m", "submodule")
+    with pytest.raises(GitError, match="^sub is not a file at"):
+        ObjectStore(repo).file_at("HEAD", "sub")
     commit_file(repo, "d/x.txt", "x")
     with pytest.raises(GitError, match="d is not a file at"):
         ObjectStore(repo).file_at("HEAD", "d")
@@ -357,3 +365,63 @@ def test_root_ref_pattern():
         assert _git._ROOT_REF.match(name)
     for name in ("main", "origin/HEAD", "head", "X_HEADY"):
         assert not _git._ROOT_REF.match(name)
+
+
+def _fake_git(monkeypatch, command: str, rc: int, out: bytes) -> None:
+    real = _git.git
+
+    def fake(r, *args, **kw):
+        if args and args[0] == command:
+            return subprocess.CompletedProcess(args, rc, out, b"")
+        return real(r, *args, **kw)
+
+    monkeypatch.setattr(_git, "git", fake)
+
+
+@pytest.mark.parametrize(
+    ("rc", "line"),
+    [
+        (1, "{oid} refs/heads/main"),  # git failed, whatever it printed
+        (0, "{oid}"),  # no name
+        (0, "{oid} refs/heads/other"),  # another ref
+        (0, "zz refs/heads/main"),  # not an object id
+    ],
+)
+def test_full_ref_commit_trusts_only_a_clean_answer(repo, monkeypatch, rc, line):
+    oid = g(repo, "rev-parse", "HEAD")
+    _fake_git(monkeypatch, "show-ref", rc, (line.format(oid=oid) + "\n").encode())
+    assert _git._full_ref_commit(repo, "refs/heads/main") is None
+
+
+def test_full_ref_commit_takes_a_clean_answer(repo, monkeypatch):
+    oid = g(repo, "rev-parse", "HEAD")
+    _fake_git(monkeypatch, "show-ref", 0, f"{oid} refs/heads/main\n".encode())
+    assert _git._full_ref_commit(repo, "refs/heads/main") == oid
+
+
+@pytest.mark.parametrize(("rc", "out"), [(1, "{oid}"), (0, "not-an-oid")])
+def test_resolve_commit_trusts_only_a_clean_answer(repo, monkeypatch, rc, out):
+    oid = g(repo, "rev-parse", "HEAD")
+    _fake_git(monkeypatch, "rev-parse", rc, (out.format(oid=oid) + "\n").encode())
+    with pytest.raises(GitError, match="does not name a commit here"):
+        resolve_commit(repo, "main")
+
+
+@pytest.mark.parametrize(("rc", "out"), [(1, "{oid}"), (2, "{oid}"), (0, "zz"), (0, "")])
+def test_merge_base_raises_on_an_unclean_answer(repo, monkeypatch, rc, out):
+    oid = g(repo, "rev-parse", "HEAD")
+    _fake_git(monkeypatch, "merge-base", rc, (out.format(oid=oid) + "\n").encode())
+    with pytest.raises(GitError):
+        merge_base(repo, "a", "b")
+
+
+def test_merge_base_none_only_for_exit_1_and_no_output(repo, monkeypatch):
+    _fake_git(monkeypatch, "merge-base", 1, b"")
+    assert merge_base(repo, "a", "b") is None
+
+
+def test_read_blobs_an_empty_header_line(repo, monkeypatch):
+    oid = ObjectStore(repo).tree("HEAD")[b"a.txt"].oid
+    _fake_git(monkeypatch, "cat-file", 0, b"\n")
+    with pytest.raises(GitError, match="unexpected header"):
+        ObjectStore(repo).read_blobs([oid])

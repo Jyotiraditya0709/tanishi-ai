@@ -5,10 +5,12 @@ fake executor. No network, no model.
 """
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import shutil
 import subprocess
+from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
 
@@ -274,3 +276,110 @@ def test_the_second_attempt_links_to_the_first(work):
     r2 = json.loads(second.read_text())
     assert r2["attempt"] == 2 and r2["previous"] == fmt.sha256_bytes(first.read_bytes())
     assert "-attempt-2-" in second.name
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# The score recorder publish wraps run_fn in, and the messages that name files
+
+publish_mod = importlib.import_module("tanishi.publisher.publish")
+
+
+def test_the_recorder_refuses_arms_and_seeds_outside_the_manifest_and_repeats():
+    calls = []
+
+    def run_fn(arm, seed):
+        calls.append((arm, seed))
+        return 0.5
+
+    rec = publish_mod._Recorder(run_fn, ("a" * 40, "b" * 40), [1, 2, 3, 4, 5])
+    assert rec("a" * 40, 1) == 0.5 and rec("b" * 40, 5) == 0.5
+    with pytest.raises(PublishError, match="outside the manifest"):
+        rec("c" * 40, 1)
+    with pytest.raises(PublishError, match="outside the manifest"):
+        rec("a" * 40, 6)
+    with pytest.raises(PublishError, match=f"asked for {'a' * 12} seed 1 twice"):
+        rec("a" * 40, 1)
+    assert calls == [("a" * 40, 1), ("b" * 40, 5)]
+
+
+def test_the_recorder_keeps_ints_and_floats_and_converts_other_numbers():
+    values = {1: 1, 2: 0.25, 3: Fraction(1, 8), 4: Decimal("Infinity"), 5: True}
+    rec = publish_mod._Recorder(lambda arm, seed: values[seed], ("a" * 40, "b" * 40), list(values))
+    for s in values:
+        rec("a" * 40, s)
+    assert rec.get("a" * 40, 1) == 1 and type(rec.get("a" * 40, 1)) is int
+    assert type(rec.get("a" * 40, 2)) is float
+    assert rec.get("a" * 40, 3) == 0.125 and type(rec.get("a" * 40, 3)) is float
+    assert rec.get("a" * 40, 5) == 1.0 and type(rec.get("a" * 40, 5)) is float
+    with pytest.raises(PublishError, match=f"score for {'a' * 12} seed 4 is not finite"):
+        rec.get("a" * 40, 4)
+
+
+def test_at_most_five_dirty_files_are_named(work):
+    repo, base = work
+    names = [f"f{i}.txt" for i in range(6)]
+    for n in names:
+        (repo / n).write_text("x")
+    g(repo, "add", "-A")
+    g(repo, "commit", "-q", "-m", "six files")
+    for n in names:
+        (repo / n).write_text("changed")
+    with pytest.raises(PublishError, match=r"tracked files \(f0\.txt, f1\.txt, f2\.txt, f3\.txt, f4\.txt\); "):
+        publish(repo=repo, entry="FP1", model=MODEL, run_fn=score(base, 0.2))
+    for n in names:
+        g(repo, "update-index", "--assume-unchanged", n)
+    with pytest.raises(PublishError, match=r"skip-worktree \(f0\.txt, f1\.txt, f2\.txt, f3\.txt, f4\.txt\); "):
+        publish(repo=repo, entry="FP1", model=MODEL, run_fn=score(base, 0.2))
+
+
+def test_a_one_letter_dirty_file_is_named(work):
+    repo, base = work
+    (repo / "b").write_text("x")
+    g(repo, "add", "b")
+    g(repo, "commit", "-q", "-m", "b")
+    (repo / "b").write_text("y")
+    with pytest.raises(PublishError, match=r"tracked files \(b\); "):
+        publish(repo=repo, entry="FP1", model=MODEL, run_fn=score(base, 0.2))
+
+
+def test_a_staged_rename_names_the_new_path_only(work):
+    repo, base = work
+    (repo / "abc").write_text("some content that stays the same\n" * 4)
+    g(repo, "add", "abc")
+    g(repo, "commit", "-q", "-m", "abc")
+    g(repo, "mv", "abc", "xyz.txt")
+    with pytest.raises(PublishError, match=r"tracked files \(xyz\.txt\); "):
+        publish(repo=repo, entry="FP1", model=MODEL, run_fn=score(base, 0.2))
+
+
+def test_a_hook_that_changes_the_receipt_commit_is_caught(work):
+    repo, base = work
+    git_dir = Path(g(repo, "rev-parse", "--absolute-git-dir"))
+    hook = git_dir / "hooks" / "post-commit"
+    hook.parent.mkdir(exist_ok=True)
+    # Amend the receipt commit once to add a second file: the parent stays the candidate, the file list does not.
+    hook.write_text(
+        "#!/bin/sh\n"
+        f'[ -f "{git_dir}/amended" ] && exit 0\n'
+        f'touch "{git_dir}/amended"\n'
+        "echo extra > extra.txt && git add extra.txt && git commit -q --amend --no-edit --no-verify\n"
+    )
+    hook.chmod(0o755)
+    with pytest.raises(PublishError, match="is not exactly one added file on the candidate"):
+        publish(repo=repo, entry="FP1", model=MODEL, run_fn=score(base, 0.2))
+
+
+def test_a_hook_that_adds_a_commit_after_the_receipt_is_caught(work):
+    repo, base = work
+    git_dir = Path(g(repo, "rev-parse", "--absolute-git-dir"))
+    hook = git_dir / "hooks" / "post-commit"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text(
+        "#!/bin/sh\n"
+        f'[ -f "{git_dir}/added" ] && exit 0\n'
+        f'touch "{git_dir}/added"\n'
+        "git commit -q --allow-empty -m after --no-verify\n"
+    )
+    hook.chmod(0o755)
+    with pytest.raises(PublishError, match="is not exactly one added file on the candidate"):
+        publish(repo=repo, entry="FP1", model=MODEL, run_fn=score(base, 0.2))

@@ -277,6 +277,16 @@ def test_verdict_fields_are_compared_exactly(acc):
     ]
 
 
+def test_a_missing_verdict_field_does_not_hide_the_next_one(acc):
+    r = copy.deepcopy(acc.receipt)
+    r["verdict"].pop("effect")
+    r["verdict"]["reason"] = "real: trust me"
+    problems = acc.problems(r)
+    assert problems[0] == "verdict has no effect field"
+    assert problems[1].startswith("verdict.reason is 'real: trust me', the base ref's gate gives ")
+    assert len(problems) == 2
+
+
 def test_a_verdict_effect_as_int_is_not_the_float(rej):
     r = copy.deepcopy(rej.receipt)
     v = r["verdict"]

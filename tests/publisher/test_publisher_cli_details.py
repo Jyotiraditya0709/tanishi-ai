@@ -85,6 +85,9 @@ def test_parser_defaults():
                                      "--tolerance", "0.25", "--no-model-check"])
     assert (args.base, args.rerun, args.tolerance, args.no_model_check) == ("refs/heads/x", "m:f", 0.25, True)
     assert cli._parser().prog == "python -m tanishi.publisher"
+    assert cli._parser().description == (
+        "``python -m tanishi.publisher verify <receipt-path> [--base <ref>] [--rerun MODULE:CALLABLE]``."
+    )
 
 
 def test_a_receipt_that_verifies_exits_0(fakes, capsys):
