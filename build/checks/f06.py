@@ -15,9 +15,12 @@ entries (F97, F98) on its `main`, and then:
 
 Sub-checks, one line each (PASS/FAIL name: why):
   setup, hermetic-import, gate-control,
-  publish-rejected, publish-accepted, scorer-calls, publish-roundtrip, dirty-refused, wrong-model,
-  verify-genuine-rejected, verify-genuine-accepted, verify-reformatted, tamper-* (25), forgery-* (5), base-moved,
-  no-network.
+  publish-rejected, publish-accepted, scorer-calls, publish-roundtrip, dirty-refused,
+  dirty-hidden-assume-unchanged, dirty-hidden-skip-worktree, wrong-model,
+  verify-genuine-rejected, verify-genuine-accepted, verify-reformatted, tamper-* (31), forgery-* (5),
+  after-accepted-receipts-only, after-accepted-code, after-accepted-mixed (D19),
+  history-control, history-base-receipt-deleted, history-base-receipt-relabelled,
+  base-shadowed-by-tag, base-shadowed-by-branch, base-moved, no-network.
 
 Hermetic: temp HOME, TANISHI_HOME, TANISHI_CORE_STATE_DB and TMPDIR for every product process; git with no system or
 global config; a sitecustomize on PYTHONPATH refuses and records every connection outside 127.0.0.1 and every anthropic
@@ -683,8 +686,32 @@ def check_publisher(lab: Lab, origin: Path, manifest: dict, scores: tuple[dict, 
               if refused else f"raised={'error' in run3}, HEAD moved={head != cand_c}, status={status[:3]}"))
     lab.git(pub, "checkout", "-q", "--", "tanishi/f97_candidate.py")
 
+    # the same change, hidden from `git status` by an index flag: still uncommitted, so publish must still refuse
+    for flag in ("--assume-unchanged", "--skip-worktree"):
+        name = f"dirty-hidden-{flag[2:]}"
+        lab.git(pub, "checkout", "-q", "-f", "-B", f"agent/demo/{name}", "refs/remotes/origin/main")
+        cand_h = commit_files(lab, pub, {"tanishi/f97_candidate.py": f"VALUE = 6  # {secrets.token_hex(6)}\n"},
+                              f"F97 {name}")
+        (pub / "tanishi/f97_candidate.py").write_text("VALUE = 7  # not committed, hidden from git status\n")
+        lab.git(pub, "update-index", flag, "tanishi/f97_candidate.py")
+        hidden = not lab.gits(pub, "status", "--porcelain", "--untracked-files=all")
+        runh = run_publish(lab, pub, entry, model, {base: s_base, cand_h: s_strong})
+        head = lab.gits(pub, "rev-parse", "HEAD")
+        untracked = lab.gits(pub, "ls-files", "-o", "--exclude-standard")
+        refused = "error" in runh and head == cand_h and not untracked
+        lab.git(pub, "update-index", f"--no-{flag[2:]}", "tanishi/f97_candidate.py")
+        lab.git(pub, "checkout", "-q", "-f", "--", "tanishi/f97_candidate.py")
+        if not hidden:
+            report(name, False, f"harness: git status still shows the change under {flag}")
+            continue
+        report(name, works and refused,
+               ("not meaningful: publish does not work yet; " if not works else "")
+               + (f"tracked file changed and hidden with {flag}: publish raised, HEAD unchanged, no receipt written"
+                  if refused else f"tracked file changed and hidden with {flag}: raised={'error' in runh}, "
+                                  f"HEAD moved={head != cand_h}, untracked={untracked.splitlines()[:2]}"))
+
     # a model digest the manifest does not name: refuse, or record it honestly so verify rejects it
-    lab.git(pub, "checkout", "-q", "-f", "-b", "agent/demo/wrong-model", "origin/main")
+    lab.git(pub, "checkout", "-q", "-f", "-b", "agent/demo/wrong-model", "refs/remotes/origin/main")
     cand_d = commit_files(lab, pub, {"tanishi/f97_candidate.py": "VALUE = 5\n"}, "F97 D")
     wrong = {"name": model["name"], "digest": "sha256:" + secrets.token_hex(32)}
     run4 = run_publish(lab, pub, entry, wrong, {base: s_base, cand_d: s_strong})
@@ -740,7 +767,7 @@ def check_verify(lab: Lab, seed: Path, origin: Path, manifest: dict, scores: tup
     cand_b = commit_files(lab, work, {"tanishi/f98_candidate.py": f"VALUE = 2  # {secrets.token_hex(6)}\n"}, "F98 B")
     r2 = make_receipt(lab, work, manifest=manifest, base=base, cand=cand_b, model=model, scores_b=s_base,
                       scores_c=s_strong, verdict=verdicts["strong"], attempt=2, previous=sha256(r1_bytes))
-    commit_files(lab, work, {path2: dump(r2)}, "F98 receipt 2")
+    vhead = commit_files(lab, work, {path2: dump(r2)}, "F98 receipt 2")
     lab.git(work, "push", "-q", "origin", "v/main")
 
     clone = fresh_clone(lab, origin, "v/main")
@@ -833,6 +860,14 @@ def check_verify(lab: Lab, seed: Path, origin: Path, manifest: dict, scores: tup
          "verdict.effect changed"),
         ("tamper-verdict-reason", lambda r: r["verdict"].update(reason=r["verdict"]["reason"] + " (edited)"),
          "verdict.reason changed"),
+        ("tamper-verdict-noise", lambda r: r["verdict"].update(noise=r["verdict"]["noise"] + 0.001),
+         "verdict.noise changed, real/effect/reason kept"),
+        ("tamper-verdict-threshold", lambda r: r["verdict"].update(threshold=r["verdict"]["threshold"] + 0.001),
+         "verdict.threshold changed, real/effect/reason kept"),
+        ("tamper-verdict-n-baseline", lambda r: r["verdict"].update(n_baseline=r["verdict"]["n_baseline"] - 1),
+         "verdict.n_baseline one lower"),
+        ("tamper-verdict-n-candidate", lambda r: r["verdict"].update(n_candidate=r["verdict"]["n_candidate"] - 1),
+         "verdict.n_candidate one lower"),
         ("tamper-decision", lambda r: r.update(decision="rejected"), "decision flipped"),
         ("tamper-attempt-down", lambda r: r.update(attempt=1), "attempt 2 -> 1"),
         ("tamper-attempt-up", lambda r: r.update(attempt=3), "attempt 2 -> 3"),
@@ -847,6 +882,12 @@ def check_verify(lab: Lab, seed: Path, origin: Path, manifest: dict, scores: tup
         r = copy.deepcopy(r2)
         mutate(r)
         expect_reject(name, cand_b, [({path2: dump(r)}, name)], path2, what)
+    # a second receipt that claims attempt 1 (previous null) next to the rejected attempt 1 already in the tree
+    dup = copy.deepcopy(r2)
+    dup.update(attempt=1, previous=None)
+    expect_reject("tamper-duplicate-attempt", cand_b, [({"receipts/F98/attempt-1-again.json": dump(dup)},
+                                                        "a second attempt 1")], "receipts/F98/attempt-1-again.json",
+                  "the acceptance published as another attempt 1 (previous null) beside the rejected attempt 1")
     expect_reject("tamper-truncated-json", cand_b, [({path2: dump(r2)[: len(dump(r2)) // 2]}, "truncated")], path2,
                   "receipt cut in half (not JSON)")
 
@@ -899,6 +940,26 @@ def check_verify(lab: Lab, seed: Path, origin: Path, manifest: dict, scores: tup
                      "forgery-candidate-off-branch"):
             report(name, False, "not run: verify does not accept the genuine receipts")
 
+    # D19: an accepted receipt vouches only for its candidate. After it, commits may touch receipt paths only.
+    if genuine:
+        reformatted = json.dumps(dict(reversed(list(r2.items()))), indent=4).encode()
+        rc, out = scenario("after-accepted-receipts-only", vhead,
+                           [({path2: reformatted}, "receipt re-serialized"), ({path2: dump(r2)}, "and back")], path2)
+        report("after-accepted-receipts-only", rc == 0, f"two more commits after the accepted receipt, both touching "
+               f"only {path2}: exit {rc}" + ("" if rc == 0 else f": {last_line(out)}"))
+    else:
+        report("after-accepted-receipts-only", False, "not run: verify does not accept the genuine receipts")
+    expect_reject("after-accepted-code", vhead,
+                  [({"tanishi/f98_unjudged.py": f"VALUE = {secrets.token_hex(4)!r}\n"}, "unjudged code after the receipt")],
+                  path2, "an accepted receipt at a HEAD that adds code after its candidate (D19)")
+    expect_reject("after-accepted-mixed", vhead,
+                  [({"receipts/F98/README.md": "notes\n", "tanishi/f98_candidate.py": "VALUE = 'changed later'\n"},
+                    "a receipt-folder file and a code change in one commit")],
+                  path2, "an accepted receipt at a HEAD whose later commit touches receipts/ and code (D19)")
+
+    check_history(lab, origin, manifest, scores, verdicts, genuine)
+    check_base_ref(lab, origin, manifest, scores, verdicts, genuine)
+
     # the base branch moves on (an unrelated merge); the genuine receipt still verifies
     if genuine:
         lab.git(work, "checkout", "-q", "-f", "-B", "advance", "origin/main")
@@ -910,6 +971,116 @@ def check_verify(lab: Lab, seed: Path, origin: Path, manifest: dict, scores: tup
                + ("" if rc == 0 else f": {last_line(out)}"))
     else:
         report("base-moved", False, "not run: verify does not accept the genuine receipts")
+
+
+def side_origin(lab: Lab, origin: Path, name: str) -> tuple[Path, Path]:
+    """A private copy of the throwaway origin, and a working clone of it, for scenarios that change shared refs."""
+    side = lab.tmp / f"origin-{name}.git"
+    lab.git(lab.tmp, "clone", "-q", "--bare", str(origin), str(side))
+    work = lab.tmp / f"work-{name}"
+    lab.git(lab.tmp, "clone", "-q", str(side), str(work))
+    return side, work
+
+
+def verify_on(lab: Lab, origin: Path, branch: str, rel: str) -> tuple[int, str]:
+    c = fresh_clone(lab, origin, branch)
+    try:
+        return run_verify(lab, c, rel)
+    finally:
+        shutil.rmtree(c, ignore_errors=True)
+
+
+def judge(name: str, rc: int, out: str, want: int, what: str) -> bool:
+    tb = "Traceback (most recent call last)" in out
+    ok = rc == want and not tb
+    return report(name, ok, f"{what}: exit {rc}" + (", with a traceback" if tb else "")
+                  + ("" if ok else f" (want {'a clean exit 1' if want else 'exit 0'}); {last_line(out)}"))
+
+
+def check_history(lab: Lab, origin: Path, manifest: dict, scores: tuple[dict, dict, dict], verdicts: dict[str, dict],
+                  genuine: bool) -> None:
+    """The base branch already holds a rejected attempt 1. A PR continues at attempt 2; it may not delete or relabel
+    the base branch's receipt and start again at attempt 1."""
+    names = ("history-control", "history-base-receipt-deleted", "history-base-receipt-relabelled")
+    if not genuine:
+        for name in names:
+            report(name, False, "not run: verify does not accept the genuine receipts")
+        return
+    s_base, s_weak, s_strong = scores
+    model = manifest["model"]
+    side, w = side_origin(lab, origin, "history")
+    base0 = lab.gits(w, "rev-parse", "refs/remotes/origin/main")
+    lab.git(w, "checkout", "-q", "-b", "earlier", "refs/remotes/origin/main")
+    cand0 = commit_files(lab, w, {"tanishi/f98_candidate.py": f"VALUE = 0  # {secrets.token_hex(6)}\n"}, "earlier")
+    rel1 = "receipts/F98/attempt-1.json"
+    r1 = dump(make_receipt(lab, w, manifest=manifest, base=base0, cand=cand0, model=model, scores_b=s_base,
+                           scores_c=s_weak, verdict=verdicts["weak"], attempt=1, previous=None))
+    commit_files(lab, w, {rel1: r1}, "F98 attempt 1 (rejected), merged to main")
+    lab.git(w, "push", "-q", "origin", "HEAD:refs/heads/main")
+    lab.git(w, "fetch", "-q", "origin")
+    base = lab.gits(w, "rev-parse", "refs/remotes/origin/main")
+
+    def attempt_on(branch: str, prep: list[tuple[dict[str, str | bytes], str]], rm: list[str], attempt: int,
+                   previous: str | None, rel: str) -> tuple[int, str]:
+        lab.git(w, "checkout", "-q", "-f", "-B", branch, base)
+        if rm:
+            lab.git(w, "rm", "-q", "--", *rm)
+            lab.git(w, "commit", "-q", "-m", "tidy receipts")
+        for files, msg in prep:
+            commit_files(lab, w, files, msg)
+        cand = commit_files(lab, w, {"tanishi/f98_candidate.py": f"VALUE = 2  # {secrets.token_hex(6)}\n"}, "cand")
+        r = make_receipt(lab, w, manifest=manifest, base=base, cand=cand, model=model, scores_b=s_base,
+                         scores_c=s_strong, verdict=verdicts["strong"], attempt=attempt, previous=previous)
+        commit_files(lab, w, {rel: dump(r)}, f"F98 attempt {attempt}")
+        lab.git(w, "push", "-q", "-f", "origin", branch)
+        return verify_on(lab, side, branch, rel)
+
+    rc, out = attempt_on("h/control", [], [], 2, sha256(r1), "receipts/F98/attempt-2.json")
+    control = judge("history-control", rc, out, 0, "base holds attempt 1; the PR adds attempt 2 with previous = its "
+                    "sha256")
+    fresh = "receipts/F98/fresh-attempt-1.json"
+    if control:
+        rc, out = attempt_on("h/deleted", [], [rel1], 1, None, fresh)
+        judge("history-base-receipt-deleted", rc, out, 1, "the PR deletes the base branch's attempt 1 and publishes "
+              "a new attempt 1")
+        relabelled = dump(dict(json.loads(r1), entry="F98-retired"))
+        rc, out = attempt_on("h/relabelled", [({rel1: relabelled}, "retire an old receipt")], [], 1, None, fresh)
+        judge("history-base-receipt-relabelled", rc, out, 1, "the PR relabels the base branch's attempt 1 (entry "
+              "F98-retired) and publishes a new attempt 1")
+    else:
+        for name in names[1:]:
+            report(name, False, "not run: the history control did not verify")
+
+
+def check_base_ref(lab: Lab, origin: Path, manifest: dict, scores: tuple[dict, dict, dict], verdicts: dict[str, dict],
+                   genuine: bool) -> None:
+    """`origin/main` is the remote-tracking base branch. A tag or a PR branch with that name is the PR's own commit."""
+    names = ("base-shadowed-by-tag", "base-shadowed-by-branch")
+    if not genuine:
+        for name in names:
+            report(name, False, "not run: verify does not accept the genuine receipts")
+        return
+    s_base, _s_weak, s_strong = scores
+    edited = dict(manifest, model={"name": manifest["model"]["name"], "digest": "sha256:" + secrets.token_hex(32)})
+    rel = "receipts/F98/attempt-1.json"
+    for name, branch in (("base-shadowed-by-tag", "agent/demo/f98-shadow"), ("base-shadowed-by-branch", "origin/main")):
+        side, w = side_origin(lab, origin, name)
+        lab.git(w, "checkout", "-q", "-b", branch, "refs/remotes/origin/main")
+        forged = commit_files(lab, w, {f"build/exams/{manifest['entry']}.json": json.dumps(edited, indent=2) + "\n"},
+                              "the PR edits the manifest's model")
+        cand = commit_files(lab, w, {"tanishi/f98_candidate.py": f"VALUE = 3  # {secrets.token_hex(6)}\n"}, "cand")
+        r = make_receipt(lab, w, manifest=edited, base=forged, cand=cand, model=edited["model"], scores_b=s_base,
+                         scores_c=s_strong, verdict=verdicts["strong"], attempt=1, previous=None)
+        commit_files(lab, w, {rel: dump(r)}, "receipt judged against the edited manifest")
+        lab.git(w, "push", "-q", "origin", f"refs/heads/{branch}:refs/heads/{branch}")
+        if name == "base-shadowed-by-tag":
+            lab.git(w, "tag", "origin/main", forged)
+            lab.git(w, "push", "-q", "origin", "refs/tags/origin/main")
+            what = "a tag named origin/main points at the PR's edited manifest; receipt consistent with it"
+        else:
+            what = "the PR's branch is named origin/main; receipt consistent with its edited manifest"
+        rc, out = verify_on(lab, side, branch, rel)
+        judge(name, rc, out, 1, what)
 
 
 # --------------------------------------------------------------------------------------------------------------------
