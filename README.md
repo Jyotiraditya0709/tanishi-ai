@@ -133,6 +133,7 @@ Before you connect a tool that can reach email, money, a browser or a shell, che
 
 <!-- f11:aside limits -->
 The browser dashboards are disabled for now: the API server (`python -m tanishi.api.server`) requires a bearer token (`TANISHI_API_TOKEN`) on every route, and a browser cannot send one when it opens a page, so use the CLI.
+
 Whether `TANISHI_OFFLINE=1` keeps web search and page fetching on the machine is not yet checked. <!-- claim: F08 not-yet -->
 <!-- /f11:aside -->
 
@@ -148,7 +149,7 @@ Whether `TANISHI_OFFLINE=1` keeps web search and page fetching on the machine is
 - [Breaks found in the gates so far](GATE_BREAKS.md)
 <!-- /f11:aside -->
 
-## Research that informs the work
+## Related research
 
 <!-- f11:aside reference -->
 These papers inform individual mechanisms here; none of them shows that this project has the same capabilities.
