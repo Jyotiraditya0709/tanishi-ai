@@ -44,6 +44,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import tanishi
+from tanishi import safety_switch
 from tanishi.arena.task import Task, TaskBrief
 from tanishi.arena.verifiers import (
     CandidateFault,
@@ -258,8 +259,11 @@ def _isolated_attempt(task: Task, candidate: str, seed: int, executor: Executor,
                  trusted=True) as sb:
         home = sb.home
         env = _prepare_home(home, passthrough)
+        # The attempt mirrors the caller's Warden guard (F01). Its environment is fixed and minimal, so it would
+        # start with the guard on (the default) and no Warden in reach: every tool call fails closed. If the caller
+        # runs with the guard explicitly off, the attempt does too; if the caller's guard is on, so is the attempt's.
         payload = {"brief": task.brief(), "setup": task.setup, "candidate": candidate, "seed": seed,
-                   "executor": executor, "timeout_s": task.timeout_s}
+                   "executor": executor, "timeout_s": task.timeout_s, "guard_off": not safety_switch.guard_enabled()}
         msg, problem = _stage(home, env, "executor", payload, task.timeout_s, sandbox=sb)
         if problem is not None:
             return _stage_problem(problem, "candidate", task.timeout_s)
@@ -490,8 +494,11 @@ def _child_main(fd: int) -> None:
 
 
 def _executor_stage(
-    brief: TaskBrief, setup: str | None, candidate: str, seed: int, executor: Executor, timeout_s: float
+    brief: TaskBrief, setup: str | None, candidate: str, seed: int, executor: Executor, timeout_s: float,
+    guard_off: bool = False,
 ) -> dict:
+    if guard_off is True:
+        safety_switch.force_off("the Arena caller runs with the guard off")
     random.seed(seed)
     if setup:
         try:
