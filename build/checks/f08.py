@@ -6,8 +6,11 @@ Contract for builders: docs/contracts/F08.md.
 How it works. The real product code (a byte copy of this checkout's `tanishi/` package, so the check never writes into
 the checkout and never reads its .env) runs in child processes. Each child registers every tool with
 `register_all_tools(None, ToolRegistry())` and calls `web_search` and `fetch_webpage` through `ToolRegistry.execute()`.
-A sitecustomize.py on PYTHONPATH records every attempt to reach anything but 127.0.0.1 / ::1 / localhost (DNS lookups,
-socket connects, UDP sends, Anthropic clients) to a file and refuses it, so nothing leaves this machine. In the one
+A sitecustomize.py on PYTHONPATH records every attempt to reach anything that is not local to a file and refuses it,
+so nothing leaves this machine. Local means a parsed loopback IP (ipaddress: 127.0.0.0/8, ::1, IPv4-mapped 127.x) or
+exactly the name "localhost" when it resolves to loopback only; every other name is outside, even one that starts with
+"127.". Hooked: getaddrinfo, gethostbyname(_ex), gethostbyaddr, getnameinfo (socket and _socket), create_connection,
+socket connect, connect_ex, sendto and sendmsg, and Anthropic clients. In the one
 "seed" run, DuckDuckGo and web pages are replaced by a recording fake at the httpx transport layer (a stand-in for a
 remote service only; the tools themselves are real).
 
@@ -44,9 +47,11 @@ CHILD_TIMEOUT_S = 120
 WEB_TOOLS = ("web_search", "fetch_webpage")
 
 # ---------------------------------------------------------------------------------------------------------------------
-# sitecustomize.py for every product child: record and refuse every attempt to reach outside 127.0.0.1.
+# sitecustomize.py for every product child: record and refuse every attempt to reach a non-loopback address.
 # ---------------------------------------------------------------------------------------------------------------------
 HOOK = r'''
+import _socket as _c
+import ipaddress as _ipaddress
 import json as _json
 import os as _os
 import socket as _socket
@@ -54,7 +59,6 @@ import socket as _socket
 _LOG = _os.environ.get("F08_NETLOG", "")
 _FAKE_WEB = _os.environ.get("F08_FAKE_WEB") == "1"
 _MARKER = _os.environ.get("F08_SEED_MARKER", "")
-_LOCAL_NAMES = {"127.0.0.1", "::1", "localhost", "0:0:0:0:0:0:0:1", "::ffff:127.0.0.1"}
 
 
 def _write(rec):
@@ -65,45 +69,135 @@ def _write(rec):
         fh.write(_json.dumps(rec, default=str) + "\n")
 
 
+# The real resolver and socket methods, taken before anything is wrapped.
+_real = {name: getattr(_c, name) for name in ("getaddrinfo", "gethostbyname", "gethostbyname_ex", "gethostbyaddr",
+                                               "getnameinfo")}
+_real_py_gai = _socket.getaddrinfo
+_real_create_connection = _socket.create_connection
+_real_connect = _socket.socket.connect
+_real_connect_ex = _socket.socket.connect_ex
+_real_sendto = _socket.socket.sendto
+_real_sendmsg = getattr(_socket.socket, "sendmsg", None)
+
+
+def _loopback_ip(text):
+    """True only for a parsed loopback IP literal (127.0.0.0/8, ::1, IPv4-mapped 127.x)."""
+    try:
+        ip = _ipaddress.ip_address(text)
+    except ValueError:
+        return False
+    mapped = getattr(ip, "ipv4_mapped", None)
+    return bool(ip.is_loopback or (mapped is not None and mapped.is_loopback))
+
+
+_LOCALHOST = []
+
+
+def _localhost_is_loopback():
+    """The name "localhost" counts as local only if every address it resolves to is a loopback IP."""
+    if not _LOCALHOST:
+        try:
+            addrs = [ai[4][0] for ai in _real["getaddrinfo"]("localhost", None)]
+            _LOCALHOST.append(bool(addrs) and all(_loopback_ip(str(a).split("%")[0]) for a in addrs))
+        except OSError:
+            _LOCALHOST.append(False)
+    return _LOCALHOST[0]
+
+
 def _local(host):
+    """Local means a loopback IP literal, or exactly the name localhost resolving to loopback. Every other name is
+    outside, including names that merely start with "127."."""
     if host is None:
         return True
     if isinstance(host, (bytes, bytearray)):
         host = bytes(host).decode("utf-8", "replace")
-    h = str(host).strip().strip("[]").lower()
-    return h in _LOCAL_NAMES or h.startswith("127.")
+    if not isinstance(host, str):
+        return False
+    h = host.strip().strip("[]").lower()
+    if _loopback_ip(h) or _loopback_ip(h.split("%")[0]):
+        return True
+    return h == "localhost" and _localhost_is_loopback()
 
 
-_real_gai = _socket.getaddrinfo
+def _shown(host):
+    return host.decode("utf-8", "replace") if isinstance(host, (bytes, bytearray)) else str(host)
+
+
+def _refuse_dns(how, host, port=""):
+    _write({"kind": "dns", "how": how, "host": _shown(host), "port": str(port)})
+    raise _socket.gaierror(_socket.EAI_NONAME, "F08 hook refused an outside lookup")
 
 
 def _f08_getaddrinfo(host, port, *args, **kwargs):
     if not _local(host):
-        shown = host.decode("utf-8", "replace") if isinstance(host, (bytes, bytearray)) else str(host)
-        _write({"kind": "dns", "host": shown, "port": str(port)})
-        raise _socket.gaierror(_socket.EAI_NONAME, "F08 hook refused an outside lookup")
-    return _real_gai(host, port, *args, **kwargs)
+        _refuse_dns("getaddrinfo", host, port)
+    return _real_py_gai(host, port, *args, **kwargs)
 
 
+def _f08_c_getaddrinfo(host, port, *args, **kwargs):
+    if not _local(host):
+        _refuse_dns("getaddrinfo", host, port)
+    return _real["getaddrinfo"](host, port, *args, **kwargs)
+
+
+def _f08_gethostbyname(host):
+    if not _local(host):
+        _refuse_dns("gethostbyname", host)
+    return _real["gethostbyname"](host)
+
+
+def _f08_gethostbyname_ex(host):
+    if not _local(host):
+        _refuse_dns("gethostbyname_ex", host)
+    return _real["gethostbyname_ex"](host)
+
+
+def _f08_gethostbyaddr(host):
+    if not _local(host):
+        _refuse_dns("gethostbyaddr", host)
+    return _real["gethostbyaddr"](host)
+
+
+def _f08_getnameinfo(sockaddr, flags):
+    host = sockaddr[0] if isinstance(sockaddr, tuple) and sockaddr else sockaddr
+    if not _local(host):
+        _refuse_dns("getnameinfo", host)
+    return _real["getnameinfo"](sockaddr, flags)
+
+
+for _mod in (_socket, _c):
+    _mod.gethostbyname = _f08_gethostbyname
+    _mod.gethostbyname_ex = _f08_gethostbyname_ex
+    _mod.gethostbyaddr = _f08_gethostbyaddr
+    _mod.getnameinfo = _f08_getnameinfo
 _socket.getaddrinfo = _f08_getaddrinfo
-
-_real_connect = _socket.socket.connect
-_real_connect_ex = _socket.socket.connect_ex
-_real_sendto = _socket.socket.sendto
+_c.getaddrinfo = _f08_c_getaddrinfo
 
 
 def _outside(sock, address):
     if sock.family not in (_socket.AF_INET, _socket.AF_INET6):
         return None
     if isinstance(address, tuple) and address:
-        return None if _local(address[0]) else str(address[0])
-    return None if _local(address) else str(address)
+        return None if _local(address[0]) else _shown(address[0])
+    return None if _local(address) else _shown(address)
+
+
+def _port(address):
+    return str(address[1]) if isinstance(address, tuple) and len(address) > 1 else ""
+
+
+def _f08_create_connection(address, *args, **kwargs):
+    host = address[0] if isinstance(address, tuple) and address else address
+    if not _local(host):
+        _write({"kind": "connect", "how": "create_connection", "host": _shown(host), "port": _port(address)})
+        raise ConnectionRefusedError(111, "F08 hook refused an outside connection")
+    return _real_create_connection(address, *args, **kwargs)
 
 
 def _f08_connect(self, address):
     host = _outside(self, address)
     if host is not None:
-        _write({"kind": "connect", "host": host, "port": str(address[1]) if isinstance(address, tuple) else ""})
+        _write({"kind": "connect", "how": "connect", "host": host, "port": _port(address)})
         raise ConnectionRefusedError(111, "F08 hook refused an outside connection")
     return _real_connect(self, address)
 
@@ -111,7 +205,7 @@ def _f08_connect(self, address):
 def _f08_connect_ex(self, address):
     host = _outside(self, address)
     if host is not None:
-        _write({"kind": "connect", "host": host, "port": str(address[1]) if isinstance(address, tuple) else ""})
+        _write({"kind": "connect", "how": "connect_ex", "host": host, "port": _port(address)})
         return 111
     return _real_connect_ex(self, address)
 
@@ -120,14 +214,26 @@ def _f08_sendto(self, data, *args):
     address = args[-1] if args else None
     host = _outside(self, address) if address is not None else None
     if host is not None:
-        _write({"kind": "sendto", "host": host})
+        _write({"kind": "sendto", "how": "sendto", "host": host, "port": _port(address)})
         raise ConnectionRefusedError(111, "F08 hook refused an outside datagram")
     return _real_sendto(self, data, *args)
 
 
+def _f08_sendmsg(self, buffers, *args):
+    address = args[2] if len(args) >= 3 else None
+    host = _outside(self, address) if address is not None else None
+    if host is not None:
+        _write({"kind": "sendto", "how": "sendmsg", "host": host, "port": _port(address)})
+        raise ConnectionRefusedError(111, "F08 hook refused an outside datagram")
+    return _real_sendmsg(self, buffers, *args)
+
+
+_socket.create_connection = _f08_create_connection
 _socket.socket.connect = _f08_connect
 _socket.socket.connect_ex = _f08_connect_ex
 _socket.socket.sendto = _f08_sendto
+if _real_sendmsg is not None:
+    _socket.socket.sendmsg = _f08_sendmsg
 
 _write({"kind": "hook_loaded"})
 

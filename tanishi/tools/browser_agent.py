@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Optional
 from datetime import datetime
 
+from tanishi.core.privacy import web_block_reason
 from tanishi.tools.registry import ToolDefinition, ToolFailure
 
 
@@ -100,6 +101,8 @@ async def browse_url(url: str) -> str:
     Open a URL in the browser and return the page content.
     The browser is VISIBLE — user can watch Tanishi work.
     """
+    if blocked := web_block_reason("Opening a web page"):
+        return ToolFailure(blocked)
     try:
         page = await BrowserManager.get_page()
         await page.goto(url, wait_until="domcontentloaded", timeout=15000)
@@ -132,6 +135,8 @@ async def browser_search(query: str, engine: str = "google") -> str:
     """
     Search the web using a real browser. Returns visible search results.
     """
+    if blocked := web_block_reason("Browser search"):
+        return ToolFailure(blocked)
     try:
         page = await BrowserManager.get_page()
 
@@ -234,6 +239,9 @@ async def click_element(selector: str = "", text: str = "") -> str:
     text = (text or "").strip()
     if not selector and not text:
         return ToolFailure("Error: Provide either 'selector' (CSS) or 'text' (visible label).")
+    # A click can navigate or submit a form: the page's next request goes out.
+    if blocked := web_block_reason("Clicking in the browser"):
+        return ToolFailure(blocked)
     try:
         page = await BrowserManager.get_page()
 
@@ -255,6 +263,9 @@ async def click_element(selector: str = "", text: str = "") -> str:
 
 async def fill_form(selector: str, value: str) -> str:
     """Fill a form field on the current page."""
+    # The value is typed into a live page, whose scripts can send it on as it is typed.
+    if blocked := web_block_reason("Filling a web form"):
+        return ToolFailure(blocked)
     try:
         page = await BrowserManager.get_page()
         await page.fill(selector, value, timeout=5000)
@@ -356,6 +367,8 @@ async def page_screenshot() -> str:
 
 async def browser_back() -> str:
     """Go back to the previous page."""
+    if blocked := web_block_reason("Browser navigation"):
+        return ToolFailure(blocked)
     try:
         page = await BrowserManager.get_page()
         await page.go_back(wait_until="domcontentloaded", timeout=10000)
@@ -367,6 +380,9 @@ async def browser_back() -> str:
 
 async def scroll_page(direction: str = "down") -> str:
     """Scroll the page up or down."""
+    # Scrolling can make the page load more (infinite scroll, lazy images).
+    if blocked := web_block_reason("Scrolling a web page"):
+        return ToolFailure(blocked)
     try:
         page = await BrowserManager.get_page()
         if direction == "down":

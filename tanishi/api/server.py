@@ -11,6 +11,7 @@ Serves the web dashboard and provides API endpoints for:
 """
 
 import os
+import sys
 import re
 import hmac
 import json
@@ -293,10 +294,12 @@ async def chat(request: ChatRequest):
         )
 
     # Auto-learn from conversation
+    # (never from a failed or refused turn: its text is an apology, not a conversation)
     try:
-        from tanishi.memory.auto_learn import AutoMemory
-        auto = AutoMemory(memory, brain.claude_client)
-        await auto.extract_and_store(request.message, response.content)
+        if not response.failed:
+            from tanishi.memory.auto_learn import AutoMemory
+            auto = AutoMemory(memory, brain.claude_client)
+            await auto.extract_and_store(request.message, response.content)
     except Exception:
         pass
 
@@ -493,6 +496,10 @@ def main():
             "and put TANISHI_API_TOKEN=<token> in .env or the environment."
         )
     _apply_offline_overrides(config)
+    from tanishi.safety_switch import startup_warning
+    warning = startup_warning()  # F01: a guard turned off is said loudly at startup
+    if warning:
+        print(warning, file=sys.stderr)
     print(f"\n🧠 Starting Tanishi Dashboard on http://localhost:{config.port}")
     uvicorn.run(app, host=config.host, port=config.port)
 
