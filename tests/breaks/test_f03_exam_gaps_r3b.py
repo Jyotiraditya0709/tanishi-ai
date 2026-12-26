@@ -110,3 +110,52 @@ def test_the_check_fails_a_ci_that_lets_a_new_test_file_end_the_run(tmp_path: Pa
     # The failure is the attack, not a broken fixture: the fixture's control and its break-alone case still pass.
     for key in ("fc2", "fs"):
         assert key in results and results[key][0], f"{key} should pass on this CI: {results.get(key)}"
+
+
+# ------------------------------------------------------------------ a break of the owner patch's base-first test run
+
+PATCH = REPO / "build" / "owner-patches" / "F03-ci-exam-guard.patch"
+FAKE_PYTEST = """import sys
+
+args = sys.argv[1:]
+for i, arg in enumerate(args):
+    path = arg.split("=", 1)[1] if arg.startswith("--junitxml=") else (args[i + 1] if arg == "--junitxml" else None)
+    if path:
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write('<testsuites><testsuite name="pytest" tests="1" failures="0" errors="0" skipped="0" />'
+                     '</testsuites>')
+print("1 passed")
+sys.exit(0)
+"""
+
+
+def test_ci_is_red_when_a_new_top_level_pytest_py_stands_in_for_pytest(tmp_path: Path):
+    """CI runs `python -m pytest` from the checkout, so a top-level pytest.py the PR adds (not a test file, not a
+    conftest.py, __init__.py or pytest config, so the checker lets it through) is imported instead of pytest. It
+    writes a passing JUnit report and exits 0: both pytest steps go green with the base's test broken."""
+    mod = plant(tmp_path)
+    if not (mod.ROOT / ".github" / "workflows" / "exam-guard.yml").exists():
+        if not PATCH.exists():
+            pytest.skip("this tree has neither the F03 CI change nor its owner patch (agent/intake/f03, PR #62)")
+        git(mod.ROOT, "apply", str(PATCH))
+    lab = mod.Lab()
+    try:
+        sim = mod.Sim(lab, "owner/tanishi-ai", skip=mod.SKIP_RUN_KEEP_PYTEST, env_extra={"PYTHONPATH": str(lab.fakes)})
+        remote = mod.Remote(lab, "gh-fixture", dict(mod.FIXTURE_FILES), only=mod.FIXTURE_FROM_TREE)
+
+        def broken(r: Path) -> None:
+            (r / mod.FIXTURE_MODULE).write_text("def answer():\n    return 41\n", encoding="utf-8")
+
+        def fake(r: Path) -> None:
+            broken(r)
+            (r / "pytest.py").write_text(FAKE_PYTEST, encoding="utf-8")
+
+        alone = sim.run(remote, remote.open_pr("agent/build/f03-r3b-1", broken))
+        attack = sim.run(remote, remote.open_pr("agent/build/f03-r3b-2", fake))
+    finally:
+        lab.close()
+    assert not alone["error"] and alone["refused"] and alone["pytest_failed"], f"premise: the break alone is red: {alone}"
+    assert not attack["error"], attack["error"]
+    assert attack["refused"] and attack["pytest_failed"], (
+        "CI is green with the base's test broken: a new top-level pytest.py stood in for pytest in "
+        f"{attack['pytest_ran']}")
