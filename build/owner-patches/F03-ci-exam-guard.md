@@ -46,12 +46,16 @@ commitments.
 
 ## Evidence
 
-Apply-tested on a fresh clone of main at `5580055` (`git am` applies cleanly), and on a clone of
-`agent/intake/f03` with the patch applied, where `python build/checks/run.py F03` prints `F03: 48 passed, 1 failed`.
-Every d and e sub-check passes, the controls dc1 to dc4 pass, and the only failure is b10 (the second OS user, see
-`F03-heldout-second-user.md`). Without the patch the same branch gives 32 passed, 17 failed (d1 to d10, e1 to e5,
-e7, b10). `tests/build_kit` passes with the patched script (10 passed). The patched checker passes the F03 branch
-itself: `agent/intake/f03 (builder): no protected path or exam material touched`.
+2026-12-26 (F03 fixer, after the breaker's PR #62 review): `git am` applies cleanly on main at `55c523b`. On a
+clone of `agent/intake/f03` with the patch applied, `python build/checks/run.py F03` prints `F03: 48 passed,
+1 failed`; the only failure is b10 (the second OS user, see `F03-heldout-second-user.md`), and the controls dc1 to
+dc4 pass. Without the patch the branch gives 32 passed, 17 failed (d1 to d10, e1 to e5, e7, b10). With the patch,
+`tests/build_kit` passes (10) and tests/breaks/test_f03_breaks.py gives 11 passed, 1 failed: the failure is the
+`tests/zz_extra/test_extra.py` case, which asks the checker to refuse a new plain test file; under D17 that is
+allowed and the new CI step covers it instead (left for the lead). The `Tests the base already had` step was tried
+by hand on a toy repo: a new `tests/zz/test_zz.py` with `os._exit(0)` is not collected and the base test passes;
+an edited base test fails the step; a base test that imports a new helper calling `os._exit(0)` fails the step
+(no report). The patched checker refuses PR #62 itself (it adds `tanishi/needs/`), hence the order below.
 
 ## How to apply
 
