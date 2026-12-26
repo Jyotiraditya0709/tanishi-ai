@@ -1,10 +1,11 @@
-# Contributing Skills
+# Contributing skills
 
-Create each skill in `tanishi/skills/<skill_name>/` using `snake_case`.
+<!-- f11:aside howto -->
+Create each skill in `tanishi/skills/<skill_name>/`, with a `snake_case` name.
 
 Required files:
-- `skill.json` (manifest)
-- `handler.py` (runtime logic)
+- `skill.json` (the manifest)
+- `handler.py` (the runtime logic)
 
 Required `skill.json` fields:
 - `name`, `version`, `description`, `author`
@@ -12,10 +13,11 @@ Required `skill.json` fields:
 - `input_schema`, `enabled`
 
 Handler contract:
-- Must expose `async def <skill_name>(**kwargs) -> str`
-- `<skill_name>` must exactly match `skill.json["name"]`
+- Expose `async def <skill_name>(**kwargs) -> str`.
+- `<skill_name>` must match `skill.json["name"]` exactly.
 
-Local validation:
+Validate the folder locally:
+
 ```bash
 python -m tanishi.skills.skill_loader --validate tanishi/skills/<skill_name>
 ```
@@ -24,17 +26,18 @@ python -m tanishi.skills.skill_loader --validate tanishi/skills/<skill_name>
 
 Lead with the user outcome, not the mechanic.
 
-Bad:
+Weak descriptions:
 - `count_tokens: counts tokens in text`
 - `summarize_clipboard: summarizes your clipboard`
 
-Good:
-- `Estimate how many tokens a piece of text will consume before sending it to an API`
-- `Instantly condense whatever text you've copied into clean bullet points`
+Better descriptions:
+- `Estimate how many tokens a piece of text will use before you send it to an API`
+- `Condense whatever text you copied into short bullet points`
 
-Checklist before PR:
-- Manifest is valid JSON and includes all required fields
-- Handler function name matches skill name and is async
-- `--validate` passes locally
-- Description is outcome-first and specific
-- No new dependency unless justified in PR notes
+Checklist before you open a pull request:
+- The manifest is valid JSON and has every required field.
+- The handler function name matches the skill name, and the handler is async.
+- `--validate` passes locally.
+- The description starts with the outcome and is specific.
+- Any new dependency has a line in the pull request saying why.
+<!-- /f11:aside -->
