@@ -54,6 +54,9 @@ def plant(tmp_path: Path):
             tar.extractall(root)
     (root / "build" / "checks" / "f03.py").write_bytes(CHECK.read_bytes())
     git(root, "init", "-q", "-b", "main")
+    # The plant reads this clone's objects (the check's self-tests `git show` the original CI commit).
+    common = Path(git(REPO, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    (root / ".git" / "objects" / "info" / "alternates").write_text(f"{common / 'objects'}\n", encoding="utf-8")
     name = f"f03_check_r3b_{abs(hash(str(root)))}"
     spec = importlib.util.spec_from_file_location(name, root / "build" / "checks" / "f03.py")
     mod = importlib.util.module_from_spec(spec)

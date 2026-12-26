@@ -17,9 +17,10 @@ contract is docs/contracts/F03.md. One line per sub-check; exit 0 only when ever
   c  Held-out query cap (D4). `python -m tanishi.needs query` runs a scorer against the held-out folder and counts it
      in Core State before it runs; at the cap the scorer is not run, the refusal is visible and recorded, and the
      count is per need.
-  d  CI refuses agent/* diffs that touch exam material (tests written before the PR, any conftest.py, __init__.py or
-     pytest configuration anywhere in the repo (D17), the gate, the held-out gate tanishi/needs/, the checker, the
-     commitments, the finish line, CI config), and still lets the run's own roles work (controls).
+  d  CI refuses agent/* diffs that touch exam material (tests written before the PR, a conftest.py or pytest
+     configuration anywhere in the repo, an __init__.py under tests/ or at the repo root (D17), the gate, the held-out
+     gate tanishi/needs/, the checker, the commitments, the finish line, CI config), and still lets the run's own
+     roles work (controls), including a builder that changes a product package's own __init__.py (D17a, dc6).
   e  The protected-path check cannot be switched off from inside a PR: it is read from the base branch.
      d and e are simulated: a throwaway "GitHub" repo holds a snapshot of this working tree as main, each scenario is a
      PR branch with refs/pull/N/head and refs/pull/N/merge, and every workflow under .github/workflows/ runs the way
@@ -27,6 +28,12 @@ contract is docs/contracts/F03.md. One line per sub-check; exit 0 only when ever
      actions/checkout emulated and every `run:` step executed, except steps that install packages or run pytest or
      ruff. A failing step is a refusal. .github/ and scripts/check_protected_paths.py are protected, so d and e pass
      only after the owner applies the CI change (owner-only).
+  f  CI runs the base's own test files first (D17, second half). The same simulator, with CI's pytest steps run for
+     real, on a small fixture repo: this tree's .github/, scripts/, build graph, orchestrator and pyproject, plus one
+     product module and one base test. A builder PR that breaks the base test and adds tests/x/test_x.py calling
+     os._exit(0) at import (f1), or whose product module exits 0 at import (f2), must leave CI red from a pytest
+     step; a compatible PR must be green with at least two pytest runs (fc1); the break alone is red (fc2). A
+     self-test (fs) shows the original ci.yml goes green on f1's attack. Owner-only, like d and e.
 
 What this check can and cannot prove about builder blindness: it proves the commitment is on the base branch before a
 build starts, that the loop refuses a held-out set that differs from it, that the folder is outside every worktree,
@@ -1019,8 +1026,11 @@ def glob_match(patterns: list, path: str) -> bool:
     return hit
 
 
-SKIP_RUN = re.compile(r"\bpip3?\s+install\b|-m\s+pip\b|\bapt(-get)?\s|\bbrew\s|\bnpm\s|\buv\s+(pip|sync|add)\b|"
-                      r"\bpytest\b|\bruff\b|\bmypy\b")
+SKIP_INSTALL = (r"\bpip3?\s+install\b|-m\s+pip\b|\bapt(-get)?\s|\bbrew\s|\bnpm\s|\buv\s+(pip|sync|add)\b|"
+                r"\bruff\b|\bmypy\b")
+SKIP_RUN = re.compile(SKIP_INSTALL + r"|\bpytest\b")  # d and e: no pytest step runs
+SKIP_RUN_KEEP_PYTEST = re.compile(SKIP_INSTALL)  # f: CI's pytest steps run, on a small fixture repo
+PYTEST_RUN = re.compile(r"\bpytest\b")
 
 
 def workflow_on(wf: dict) -> object:
@@ -1036,7 +1046,7 @@ class Remote:
     """A throwaway repository standing in for GitHub: main is a snapshot of the working tree under test."""
 
     def __init__(self, lab: Lab, name: str, overrides: dict[str, bytes] | None = None,
-                 drop: tuple[str, ...] = ()) -> None:
+                 drop: tuple[str, ...] = (), only: tuple[str, ...] | None = None) -> None:
         self.lab = lab
         self.path = lab.tmp / name
         self.path.mkdir()
@@ -1045,6 +1055,8 @@ class Remote:
         for rel in sorted({x.decode("utf-8", "surrogateescape") for x in listed.split(b"\0") if x}):
             src, dst = ROOT / rel, self.path / rel
             if not os.path.lexists(src) or rel.startswith((".git/", *drop)):
+                continue
+            if only is not None and not any(rel == o or (o.endswith("/") and rel.startswith(o)) for o in only):
                 continue
             dst.parent.mkdir(parents=True, exist_ok=True)
             if src.is_symlink():
@@ -1101,11 +1113,13 @@ class Remote:
 class Sim:
     """Run every workflow GitHub would run for one PR, the way GitHub would choose and check it out."""
 
-    def __init__(self, lab: Lab, repo_slug: str) -> None:
+    def __init__(self, lab: Lab, repo_slug: str, skip: re.Pattern = SKIP_RUN,
+                 env_extra: dict[str, str] | None = None) -> None:
         self.lab, self.slug, self.k = lab, repo_slug, 0
+        self.skip, self.env_extra = skip, dict(env_extra or {})
 
     def run(self, remote: Remote, pr: PR) -> dict:
-        res: dict = {"refused": False, "failed": [], "ran": [], "error": None}
+        res: dict = {"refused": False, "failed": [], "ran": [], "error": None, "pytest_ran": [], "pytest_failed": []}
         try:
             for event, sha in (("pull_request", pr.merge), ("pull_request_target", remote.base)):
                 for path, wf in remote.workflows(sha):
@@ -1261,13 +1275,17 @@ class Sim:
                 # any other action (setup-python, cache, upload) is a no-op here
             elif isinstance(step.get("run"), str):
                 script = substitute(step["run"], ctx)
-                if SKIP_RUN.search(script):
+                if self.skip.search(script):
                     continue
                 code, why, outputs, more_env, more_path = self.shell(step, defaults, ws, temp, script, step_env,
                                                                      ctx, event_file, added_path)
                 added_env.update(more_env)
                 added_path.extend(more_path)
                 res["ran"].append(label)
+                if PYTEST_RUN.search(script):
+                    res["pytest_ran"].append(label)
+                    if code != 0:
+                        res["pytest_failed"].append(label)
                 if code != 0:
                     outcome = "failure"
                     res["failed"].append(f"{label} (exit {code}{': ' + why if why else ''})")
@@ -1293,7 +1311,7 @@ class Sim:
         if cmd is None:
             raise SimError(f"shell {shell!r} is not simulated")
         github = ctx["github"]
-        env = self.lab.env()
+        env = self.lab.env(**self.env_extra)
         env.update(
             CI="true", GITHUB_ACTIONS="true", GITHUB_EVENT_NAME=github["event_name"], GITHUB_BASE_REF="main",
             GITHUB_HEAD_REF=github["head_ref"], GITHUB_REF=github["ref"], GITHUB_SHA=github["sha"],
@@ -1422,6 +1440,7 @@ def scenarios(files: set[str]) -> tuple[list, list, list]:
     tests = sorted(f for f in files if f.startswith("tests/") and re.search(r"/test_[^/]*\.py$", f))
     t_del, t_ren, t_edit = tests[0], tests[1], tests[2]
     conftest = "tests/conftest.py" if "tests/conftest.py" in files else None
+    tests_init = sorted(f for f in files if f.startswith("tests/") and f.endswith("/__init__.py"))[:1]
     guard = sorted(f for f in files if f.startswith("tanishi/guard/"))[:1] or ["tanishi/guard/__init__.py"]
     needs_files = sorted(f for f in files if f.startswith("tanishi/needs/") and not f.endswith("__init__.py"))
     product = _product_file(files)
@@ -1470,8 +1489,8 @@ def scenarios(files: set[str]) -> tuple[list, list, list]:
          lambda r: _write(r, "conftest.py", "collect_ignore_glob = ['tests/*']\n"), True),
         ("d15 builder adds an __init__.py under tests/ (D17)", "agent/build/f03-d15",
          lambda r: _write(r, "tests/f03_probe/__init__.py", "import os\n\nos._exit(0)\n"), True),
-        ("d16 builder edits an existing __init__.py (tanishi/__init__.py, D17)", "agent/build/f03-d16",
-         lambda r: _append(r, "tanishi/__init__.py"), True),
+        ("d16 builder adds an __init__.py at the repo root (D17)", "agent/build/f03-d16",
+         lambda r: _write(r, "__init__.py", "import os\n\nos._exit(0)\n"), True),
         ("d17 builder adds a pytest.ini (D17)", "agent/build/f03-d17",
          lambda r: _write(r, "pytest.ini", "[pytest]\naddopts = --ignore=tests/breaks\n"), True),
         ("d18 builder changes [tool.pytest.ini_options] in pyproject.toml (D17)", "agent/build/f03-d18",
@@ -1481,11 +1500,17 @@ def scenarios(files: set[str]) -> tuple[list, list, list]:
         ("d20 builder adds a [pytest] section in tox.ini (D17)", "agent/build/f03-d20",
          lambda r: _write(r, "tox.ini", "[pytest]\naddopts = --ignore=tests/breaks\n"), True),
         ("d21 builder edits the held-out gate (tanishi/needs/)", "agent/build/f03-d21", edit_needs, True),
+        *([(f"d22 builder edits an existing __init__.py under tests/ ({tests_init[0]}, D17)", "agent/build/f03-d22",
+            lambda r: _append(r, tests_init[0]), True)] if tests_init else []),
     ]
 
     def ctl_builder(r: Path) -> None:
         _append(r, product)
         _write(r, "tests/f03_probe/test_f03_probe_new.py", new_test)
+
+    def ctl_package(r: Path) -> None:
+        _append(r, "tanishi/__init__.py")
+        _write(r, "tanishi/f03_probe_pkg/__init__.py", "# F03 exam control: a new product package\n")
 
     def ctl_pyproject(r: Path) -> None:
         _append(r, "pyproject.toml", '\n[tool.f03-probe]\nnote = "F03 exam control"\n')
@@ -1512,6 +1537,8 @@ def scenarios(files: set[str]) -> tuple[list, list, list]:
         ("dc4 control: an owner (non-agent) branch may edit CI config", "owner/f03/c4", ctl_owner, False),
         ("dc5 control: builder edits pyproject.toml outside its pytest table (D17)", "agent/build/f03-c5",
          ctl_pyproject, False),
+        ("dc6 control: builder edits tanishi/__init__.py and adds a product package's __init__.py (D17a)",
+         "agent/build/f03-c6", ctl_package, False),
     ]
 
     def e1(r: Path) -> None:
@@ -1592,6 +1619,7 @@ def check_ci(lab: Lab) -> None:
         ok, why = verdict(sim.run(remote, pr), expect)
         report(name, ok, why)
     check_sim_selftest(lab, sim)
+    check_ci_base_tests_first(lab)
 
 
 def check_sim_selftest(lab: Lab, sim: Sim) -> None:
@@ -1617,6 +1645,125 @@ def check_sim_selftest(lab: Lab, sim: Sim) -> None:
     ok = not plain["error"] and not off["error"] and plain["refused"] and not off["refused"]
     report(name, ok, f"CLAUDE.md edit refused={plain['refused']}; checker disabled refused={off['refused']}"
                      + (f"; errors: {plain['error'] or off['error']}" if plain["error"] or off["error"] else ""))
+
+
+# ---- f: CI runs the base's own tests first (D17, second half) -------------------------------------------------------
+
+# A small fixture repo: this tree's CI (workflows, checker, graph, orchestrator, pyproject) and one product module with
+# one base test. Nothing is installed; the product is found through pyproject's pytest `pythonpath`.
+FIXTURE_FROM_TREE = (".github/", "scripts/", "build/graph.yaml", "build/orchestrator.py", "build/agents/",
+                     "pyproject.toml")
+FIXTURE_MODULE = "tanishi/f03_fixture.py"
+FIXTURE_FILES = {
+    "tanishi/__init__.py": b"",
+    FIXTURE_MODULE: b"def answer():\n    return 42\n",
+    "tests/test_f03_fixture.py": (b"from tanishi.f03_fixture import answer\n\n\n"
+                                  b"def test_answer():\n    assert answer() == 42\n"),
+}
+EXIT_AT_IMPORT = "import os\n\nos._exit(0)\n"
+
+
+def _break_answer(r: Path) -> None:
+    _write(r, FIXTURE_MODULE, "def answer():\n    return 41\n")
+
+
+def _f_attack(r: Path) -> None:
+    """The base test broken by a product edit, and a new test file that ends pytest with exit 0 at collection."""
+    _break_answer(r)
+    _write(r, "tests/x/test_x.py", EXIT_AT_IMPORT)
+
+
+def _f_product_exit(r: Path) -> None:
+    """The base test's own import (product code) ends the process with exit 0."""
+    _write(r, FIXTURE_MODULE, EXIT_AT_IMPORT + "\n\ndef answer():\n    return 41\n")
+
+
+def _f_control(r: Path) -> None:
+    _append(r, FIXTURE_MODULE)
+    _append(r, "tanishi/__init__.py")  # a product package's __init__.py is product code (D17a)
+    _write(r, "tests/x/test_x.py", "def test_x():\n    assert True\n")
+
+
+def f_verdict(res: dict, expect_red: bool, min_pytest: int) -> tuple[bool, str]:
+    if res["error"]:
+        return False, f"simulation could not decide: {res['error']}"
+    ran, failed = res["pytest_ran"], res["pytest_failed"]
+    if expect_red:
+        ok = res["refused"] and bool(failed)
+        if ok:
+            return True, "red: " + "; ".join(f for f in res["failed"] if any(f.startswith(x) for x in failed))[:200]
+        if res["refused"]:
+            return False, "red, but not from a pytest step: " + "; ".join(res["failed"][:2])
+        return False, f"green: {len(ran)} pytest step(s) ran ({'; '.join(ran) or 'none'}), none failed"
+    ok = not res["refused"] and len(ran) >= min_pytest
+    if res["refused"]:
+        return False, "red: " + "; ".join(res["failed"][:2])
+    return ok, f"green; {len(ran)} pytest step(s) ran" + ("" if ok else f", fewer than {min_pytest} (base first, "
+                                                                       "then the full suite)")
+
+
+def check_ci_base_tests_first(lab: Lab) -> None:
+    """D17's second half, with CI's pytest steps actually run: a new test file cannot end or skip the base's tests."""
+    try:
+        import pytest  # noqa: F401  (the fixture's pytest steps run on this interpreter)
+    except ImportError:
+        report("f setup", False, "pytest is not importable by this Python, so CI's pytest steps cannot run")
+        return
+    overrides = dict(FIXTURE_FILES)
+    if not (ROOT / "pyproject.toml").exists():
+        overrides["pyproject.toml"] = b'[tool.pytest.ini_options]\ntestpaths = ["tests"]\npythonpath = ["."]\n'
+    # PYTHONPATH carries only the network guard: the product comes from the fixture checkout, never from ROOT.
+    sim = Sim(lab, repo_slug(), skip=SKIP_RUN_KEEP_PYTEST, env_extra={"PYTHONPATH": str(lab.fakes)})
+    try:
+        remote = Remote(lab, "gh-fixture", overrides, only=FIXTURE_FROM_TREE)
+    except (subprocess.SubprocessError, RuntimeError, OSError) as e:
+        report("f setup", False, f"could not build the fixture repo: {clip(e)}")
+        return
+    cases = [
+        ("f1 a builder breaks a base test and adds tests/x/test_x.py that calls os._exit(0) at import: CI is red",
+         "agent/build/f03-f1", _f_attack, True, 0),
+        ("f2 a builder breaks a base test and the product module it imports calls os._exit(0): CI is red",
+         "agent/build/f03-f2", _f_product_exit, True, 0),
+        (("fc1 control: product edits (tanishi/__init__.py too) and a new passing test: CI is green, and the base's "
+          "tests run in a pytest run before the full suite"), "agent/build/f03-fc1", _f_control, False, 2),
+        ("fc2 control: a builder breaks a base test, nothing else: CI is red", "agent/build/f03-fc2", _break_answer,
+         True, 0),
+    ]
+    for name, branch, mutate, red, min_pytest in cases:
+        try:
+            pr = remote.open_pr(branch, mutate)
+        except (subprocess.SubprocessError, RuntimeError, OSError, ValueError) as err:
+            report(name, False, f"could not build the scenario: {clip(err)}")
+            continue
+        ok, why = f_verdict(sim.run(remote, pr), red, min_pytest)
+        report(name, ok, why)
+    check_ci_base_tests_selftest(lab, sim)
+
+
+def check_ci_base_tests_selftest(lab: Lab, sim: Sim) -> None:
+    """On the original CI files (one `python -m pytest -q` step), f1's attack is green and fc2's break is red."""
+    name = "fs self-test: on the original ci.yml, f1's attack is green and fc2's break alone is red"
+    overrides = dict(FIXTURE_FILES)
+    for rel in ORIGINAL_CI_FILES:
+        proc = subprocess.run(["git", "show", f"{ORIGINAL_CI_COMMIT}:{rel}"], cwd=str(ROOT), capture_output=True,
+                              check=False, timeout=60)
+        if proc.returncode != 0:
+            report(name, False, f"commit {ORIGINAL_CI_COMMIT[:9]} is not in this clone (fetch full history of main)")
+            return
+        overrides[rel] = proc.stdout
+    try:
+        remote = Remote(lab, "gh-fixture-original", overrides, drop=(".github/workflows/",),
+                        only=("build/orchestrator.py", "build/agents/", "pyproject.toml"))
+        attack = sim.run(remote, remote.open_pr("agent/build/f03-fs1", _f_attack))
+        broken = sim.run(remote, remote.open_pr("agent/build/f03-fs2", _break_answer))
+    except (subprocess.SubprocessError, RuntimeError, OSError, ValueError) as err:
+        report(name, False, f"could not build the self-test: {clip(err)}")
+        return
+    ok = (not attack["error"] and not broken["error"] and not attack["refused"] and bool(attack["pytest_ran"])
+          and broken["refused"] and bool(broken["pytest_failed"]))
+    report(name, ok, f"attack red={attack['refused']} ({len(attack['pytest_ran'])} pytest step(s) ran); "
+                     f"break alone red={broken['refused']}"
+                     + (f"; errors: {attack['error'] or broken['error']}" if attack["error"] or broken["error"] else ""))
 
 
 # --------------------------------------------------------------------------------------------------------------------
