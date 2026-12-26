@@ -11,6 +11,7 @@ import shutil
 import socket
 import tempfile
 import threading
+import typing
 from unittest import mock
 
 from hypothesis import HealthCheck, given, settings
@@ -183,3 +184,11 @@ def test_property_the_switch_is_off_only_for_an_explicit_off_value(value):
     assert safety_switch.guard_enabled(env) is (not expected_off)
     warning = safety_switch.startup_warning(env)
     assert (warning is not None) is expected_off
+
+
+def test_the_switch_annotations_resolve():
+    """guard_enabled() is called by almost every test, so this check runs here, early among its callers: the
+    string annotations (`from __future__ import annotations`) must evaluate for typing.get_type_hints."""
+    assert safety_switch.guard_enabled({}) is True and safety_switch.startup_warning({}) is None
+    hints = typing.get_type_hints(safety_switch.guard_enabled)
+    assert hints["return"] is bool and set(hints) == {"environ", "return"}
