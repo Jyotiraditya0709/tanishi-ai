@@ -164,6 +164,30 @@ def foreign(root: Path) -> list[str]:
     return sorted(out)
 
 
+def fingerprint(root: Path) -> tuple:
+    """Every path under `root` (and `root`), caches and directories included, by inode: relative path, mode, inode,
+    size, mtime and ctime, without reading any bytes. The kernel moves a path's ctime on every write, chmod and
+    rename, and a directory's when an entry is added to or removed from it, and an unprivileged process cannot set
+    it back. So an equal fingerprint means nothing under `root` was touched, not even a change that was undone; a
+    different one says only that something was, and the full check decides."""
+    root = Path(root)
+    out = []
+    st = os.lstat(root)
+    out.append((".", st.st_mode, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns))
+    stack = [str(root)]
+    base = len(str(root)) + 1
+    while stack:
+        d = stack.pop()
+        with os.scandir(d) as it:
+            for e in it:
+                est = e.stat(follow_symlinks=False)
+                out.append((e.path[base:], est.st_mode, est.st_ino, est.st_size, est.st_mtime_ns, est.st_ctime_ns))
+                if stat.S_ISDIR(est.st_mode):
+                    stack.append(e.path)
+    out.sort()
+    return tuple(out)
+
+
 def prune(root: Path, keep: Iterable[str]) -> list[str]:
     """Delete every file and link under `root` whose relative path is not in `keep`, then tidy. Returns what was
     deleted. The runner keeps exactly HEAD's paths, so an ignored or factory-added file never reaches an arm."""
