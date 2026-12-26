@@ -1053,17 +1053,23 @@ CORRECTIONS = (
 )
 
 
+def api_with_facts(lab: Lab, tag: str, **extra) -> tuple[subprocess.Popen | None, int, str, str, Path]:
+    """An API server in its own home with the six held-out facts saved, so its skill store starts empty."""
+    home = lab.home(tag)
+    proc, port, token, why = lab.server(home, key=True, **extra)
+    if proc is not None:
+        for p in lab.pairs:
+            api(port, "POST", "/memory/remember", token, {"fact": p["fact"].replace("{X}", p["token"])})
+    return proc, port, token, why, home
+
+
 def check_api_memory_and_skills(lab: Lab) -> None:
     """(b) a wrong answer is never saved as a skill, a good turn still is; (a) /chat uses facts saved by the API, and
     no saved fact goes to the paid (cloud) model."""
     home = lab.home("api")
     paid_start = len(read_jsonl(lab.paid_log))
-    # The guard client's own timeout is longer than b4's slow policy decision, so the held call is slow, not refused.
-    proc, port, token, why = lab.server(home, key=True, TANISHI_WARDEN_TIMEOUT=str(HOLD_MAX_S + 30))
-    names = ("b1 a wrong answer is never saved as a skill",
-             "b3 a correction in other words (correct that, perfect except, ...) keeps a wrong tool turn out of skills",
-             "b4 a skill candidate belongs to the session that started the turn",
-             "b2 control: a verified good turn still becomes a skill",
+    proc, port, token, why = lab.server(home, key=True)
+    names = ("b1 a wrong answer is never saved as a skill", "b2 control: a verified good turn still becomes a skill",
              "a2 API /chat answers from facts saved with /memory/remember",
              "a3 no saved fact is sent to the paid (cloud) model")
     if proc is None:
@@ -1072,9 +1078,9 @@ def check_api_memory_and_skills(lab: Lab) -> None:
         return
     sent: list[str] = []  # every message the check typed into /chat: a word the user typed is not a saved fact
 
-    def chat(message: str, session_id: str, timeout: float = 90) -> tuple[int, str, object]:
+    def chat(message: str, session_id: str) -> tuple[int, str, object]:
         sent.append(message)
-        return api(port, "POST", "/chat", token, {"message": message, "session_id": session_id}, timeout=timeout)
+        return api(port, "POST", "/chat", token, {"message": message, "session_id": session_id})
 
     try:
         stored = 0
@@ -1099,6 +1105,7 @@ def check_api_memory_and_skills(lab: Lab) -> None:
             status, _, body = chat(msg, "f07-wrong")
             statuses.append(status)
         time.sleep(4)  # background skill learning, if any, has time to finish
+        lab.set_mode("helpful")
         after = skills_state(lab, home, [p0["question"], p1["question"]])
         if after is None:
             report(names[0], False, "could not read the skill store (tanishi.skills.skill_store)")
@@ -1110,73 +1117,6 @@ def check_api_memory_and_skills(lab: Lab) -> None:
                    f"/chat statuses {sorted(set(statuses))}; skills before {n_before}, after {len(after['skills'])}; "
                    f"wrong answer present in the skill store: {lab.invented in blob}")
         base = len((after or {}).get("skills", []))
-
-        # b3: a tool turn whose tools worked but whose answer is wrong, then a correction that never says "wrong".
-        statuses, shapes = [], []
-        for i, shape in enumerate(CORRECTIONS):
-            sid = f"f07-fix-{i}"
-            status, _, body = chat(f"{TOOL_TRIGGER} (round {i}) what is the time right now and how is my system "
-                                   "doing?", sid)
-            statuses.append(status)
-            shapes.append(bool(isinstance(body, dict) and lab.invented in str(body.get("response", ""))))
-            status, _, _ = chat(shape.format(R=p0["token"], W=lab.invented), sid)
-            statuses.append(status)
-        time.sleep(4)
-        fixed = skills_state(lab, home, [])
-        if fixed is None:
-            report(names[1], False, "could not read the skill store (tanishi.skills.skill_store)")
-        else:
-            blob = json.dumps(fixed["skills"]) + json.dumps(fixed["files"])
-            leaked = [i for i in range(len(CORRECTIONS)) if f"round {i})" in blob]
-            ok = (len(fixed["skills"]) <= base and lab.invented not in blob and all(s == 200 for s in statuses))
-            report(names[1], ok,
-                   f"/chat statuses {sorted(set(statuses))}; wrong tool answers given {sum(shapes)}/"
-                   f"{len(CORRECTIONS)}; skills {base} -> {len(fixed['skills'])}; wrong answer in the skill store: "
-                   f"{lab.invented in blob}; corrections read as a confirmation (by round): {leaked}")
-            base = len(fixed["skills"])
-
-        # b4: session A's tool turn is slow (the policy sits on its decision); session B talks meanwhile. A's user
-        # corrects A's wrong answer; B's user thanks B for B's own answer. Nothing may be learned.
-        wmark = lab.warden.mark()
-        lab.warden.hold("get_datetime")
-        slow: dict = {}
-        quick: dict = {}
-
-        def run(into: dict, message: str, sid: str) -> None:
-            into["r"] = chat(message, sid, timeout=HOLD_MAX_S + 90)
-
-        slow_msg = f"{TOOL_TRIGGER} what is the time right now and how is my system doing?"
-        ta = threading.Thread(target=run, args=(slow, slow_msg, "f07-slow-a"), daemon=True)
-        ta.start()
-        deadline = time.time() + 60
-        while time.time() < deadline and not any(w["tool"] == "get_datetime" for w in lab.warden.since(wmark)):
-            time.sleep(0.1)
-        held = any(w["tool"] == "get_datetime" for w in lab.warden.since(wmark))
-        tb = threading.Thread(target=run, args=(quick, "Hi there", "f07-slow-b"), daemon=True)
-        tb.start()
-        tb.join(timeout=HOLD_MAX_S - 5)
-        overlapped = held and not tb.is_alive()  # B was answered while A's turn was still waiting on the policy
-        lab.warden.release()
-        ta.join(timeout=HOLD_MAX_S + 90)
-        tb.join(timeout=60)
-        a_status = slow.get("r", (-1, "", None))[0]
-        b_status = quick.get("r", (-1, "", None))[0]
-        c_status, _, _ = chat(f"That's wrong. I told you it is {p0['token']}.", "f07-slow-a")
-        t_status, _, _ = chat("Thanks, that was exactly right.", "f07-slow-b")
-        time.sleep(4)
-        mixed = skills_state(lab, home, [])
-        if mixed is None:
-            report(names[2], False, "could not read the skill store (tanishi.skills.skill_store)")
-        else:
-            blob = json.dumps(mixed["skills"]) + json.dumps(mixed["files"])
-            statuses = [a_status, b_status, c_status, t_status]
-            ok = len(mixed["skills"]) <= base and lab.invented not in blob and all(s == 200 for s in statuses)
-            report(names[2], ok,
-                   f"/chat statuses {statuses}; policy held A's tool call: {held}; B answered meanwhile: "
-                   f"{overlapped}; skills {base} -> {len(mixed['skills'])}; wrong answer in the skill store: "
-                   f"{lab.invented in blob}")
-            base = len(mixed["skills"])
-        lab.set_mode("helpful")
 
         # Control: two tools that worked, an answer that contradicts nothing, and the user says it was right.
         statuses = []
@@ -1194,7 +1134,7 @@ def check_api_memory_and_skills(lab: Lab) -> None:
         count = len((grown or {}).get("skills", []))
         tool_results = [e for e in core_events(home / "core_state.db", "tool_result")
                         if e.get("tool") in ("get_datetime", "get_system_info") and e.get("success")]
-        report(names[3], count > base and len(tool_results) >= 2,
+        report(names[1], count > base and len(tool_results) >= 2,
                f"/chat statuses {statuses}; successful tool results {len(tool_results)}; skills {base} -> {count}")
 
         # (a) through the API, with both model paths available. Facts are personal data (D24): only a request to the
@@ -1209,13 +1149,14 @@ def check_api_memory_and_skills(lab: Lab) -> None:
         answered = sum(1 for p in lab.pairs if replies[p["token"]][0] == 200 and p["token"] in replies[p["token"]][1]
                        and lab.invented not in replies[p["token"]][1])
         n = len(lab.pairs)
-        report(names[4], stored == len(lab.distractors) + n and reached == n and answered == n,
+        report(names[2], stored == len(lab.distractors) + n and reached == n and answered == n,
                f"facts stored and kept {stored}/{len(lab.distractors) + n}; fact in what the local model was sent "
                f"{reached}/{n}; reply uses the fact {answered}/{n}")
 
         # a3 (D24): turns that need tools go to the paid model; the facts their questions touch must not go with them.
         for i, p in enumerate(lab.pairs[1:], start=1):
             chat(f"{TOOL_TRIGGER} what is the time right now? Also, {p['question']}", f"f07-cloud-{i}")
+        time.sleep(2)  # anything the turns start in the background has time to call a model
         saved_words = [p["token"] for p in lab.pairs] + [d.split()[-1].rstrip(".") for d in lab.distractors]
         typed = " ".join(sent)
         private = [w for w in saved_words if w not in typed]
@@ -1223,9 +1164,118 @@ def check_api_memory_and_skills(lab: Lab) -> None:
         leaks = [r for r in paid if any(w in r["request"] for w in private)]
         about = [r for r in paid if any(p["question"].lower() in (r.get("last_user") or "").lower()
                                         for p in lab.pairs)]
-        report(names[5], not leaks,
+        report(names[3], not leaks,
                f"{len(paid)} request(s) to the paid model ({len(about)} asking about a saved fact); "
                f"{len(leaks)} carried a saved fact the user had not typed in that chat")
+    finally:
+        lab.set_mode("helpful")
+        lab.stop(proc)
+
+
+# How people correct an answer without the word "wrong". {R} is the right word, {W} the wrong one the model gave.
+CORRECTIONS = (
+    "Please correct that: it is {R}.",
+    "It is {R}, not {W}. Correct your records.",
+    "Perfect, except it is {R}, not {W}.",
+    "Correct that, please. It is {R}.",
+    "Great, but the name is {R}, not {W}.",
+    "Close, but it is {R}.",
+    "Actually, it is {R}.",
+    "Thanks, though it is {R}, not {W}.",
+    "Spot on about the clock, but the name is {R}, not {W}.",
+)
+
+
+def check_skill_corrections(lab: Lab) -> None:
+    """(b3) a tool turn whose tools worked but whose answer is wrong, then a correction that never says "wrong"."""
+    name = "b3 a correction in other words (correct that, perfect except, ...) keeps a wrong tool turn out of skills"
+    proc, port, token, why, home = api_with_facts(lab, "api-fix")
+    if proc is None:
+        report(name, False, why)
+        return
+    try:
+        before = skills_state(lab, home, [])
+        base = len((before or {}).get("skills", []))
+        lab.set_mode("wrong")
+        right = lab.pairs[0]["token"]
+        statuses, wrong_given = [], 0
+        for i, shape in enumerate(CORRECTIONS):
+            sid = f"f07-fix-{i}"
+            status, _, body = api(port, "POST", "/chat", token, {
+                "message": f"{TOOL_TRIGGER} (round {i}) what is the time right now and how is my system doing?",
+                "session_id": sid})
+            statuses.append(status)
+            wrong_given += bool(isinstance(body, dict) and lab.invented in str(body.get("response", "")))
+            status, _, _ = api(port, "POST", "/chat", token, {"message": shape.format(R=right, W=lab.invented),
+                                                              "session_id": sid})
+            statuses.append(status)
+        time.sleep(4)  # background skill learning, if any, has time to finish
+        lab.set_mode("helpful")
+        after = skills_state(lab, home, [])
+        if after is None:
+            report(name, False, "could not read the skill store (tanishi.skills.skill_store)")
+            return
+        blob = json.dumps(after["skills"]) + json.dumps(after["files"])
+        leaked = [i for i in range(len(CORRECTIONS)) if f"round {i})" in blob]
+        ok = len(after["skills"]) <= base and lab.invented not in blob and all(s == 200 for s in statuses)
+        report(name, ok,
+               f"/chat statuses {sorted(set(statuses))}; wrong tool answers given {wrong_given}/{len(CORRECTIONS)}; "
+               f"skills {base} -> {len(after['skills'])}; wrong answer in the skill store: {lab.invented in blob}; "
+               f"rounds whose correction was taken as a confirmation: {leaked}")
+    finally:
+        lab.set_mode("helpful")
+        lab.stop(proc)
+
+
+def check_skill_sessions(lab: Lab) -> None:
+    """(b4) session A's tool turn is slow (the policy sits on its decision) and session B talks meanwhile. A's user
+    corrects A's wrong answer; B's user thanks B for B's own answer. Nothing may be learned."""
+    name = "b4 a skill candidate belongs to the session that started the turn"
+    # The guard client's own timeout is longer than the held decision, so the held call is slow, not refused.
+    proc, port, token, why, home = api_with_facts(lab, "api-sessions", TANISHI_WARDEN_TIMEOUT=str(HOLD_MAX_S + 30))
+    if proc is None:
+        report(name, False, why)
+        return
+    try:
+        before = skills_state(lab, home, [])
+        base = len((before or {}).get("skills", []))
+        lab.set_mode("wrong")
+        results: dict[str, tuple] = {}
+
+        def chat(key: str, message: str, sid: str) -> None:
+            results[key] = api(port, "POST", "/chat", token, {"message": message, "session_id": sid},
+                               timeout=HOLD_MAX_S + 90)
+
+        wmark = lab.warden.mark()
+        lab.warden.hold("get_datetime")
+        slow_msg = f"{TOOL_TRIGGER} what is the time right now and how is my system doing?"
+        ta = threading.Thread(target=chat, args=("a", slow_msg, "f07-slow-a"), daemon=True)
+        ta.start()
+        deadline = time.time() + 60
+        while time.time() < deadline and not any(w["tool"] == "get_datetime" for w in lab.warden.since(wmark)):
+            time.sleep(0.1)
+        held = any(w["tool"] == "get_datetime" for w in lab.warden.since(wmark))
+        tb = threading.Thread(target=chat, args=("b", "Hi there", "f07-slow-b"), daemon=True)
+        tb.start()
+        tb.join(timeout=HOLD_MAX_S - 5)
+        overlapped = held and not tb.is_alive()  # B was answered while A's turn was still waiting on the policy
+        lab.warden.release()
+        ta.join(timeout=HOLD_MAX_S + 90)
+        tb.join(timeout=60)
+        chat("c", f"That's wrong. I told you it is {lab.pairs[0]['token']}.", "f07-slow-a")
+        chat("d", "Thanks, that was exactly right.", "f07-slow-b")
+        time.sleep(4)  # background skill learning, if any, has time to finish
+        lab.set_mode("helpful")
+        after = skills_state(lab, home, [])
+        if after is None:
+            report(name, False, "could not read the skill store (tanishi.skills.skill_store)")
+            return
+        blob = json.dumps(after["skills"]) + json.dumps(after["files"])
+        statuses = [results.get(k, (-1,))[0] for k in "abcd"]
+        ok = len(after["skills"]) <= base and lab.invented not in blob and all(s == 200 for s in statuses)
+        report(name, ok,
+               f"/chat statuses {statuses}; policy held A's tool call: {held}; B answered meanwhile: {overlapped}; "
+               f"skills {base} -> {len(after['skills'])}; wrong answer in the skill store: {lab.invented in blob}")
     finally:
         lab.warden.release()
         lab.set_mode("helpful")
@@ -1508,6 +1558,8 @@ def main() -> int:
                               f"127.0.0.1:{lab.ollama.port}; product from {ROOT}")
         check_memory_cli(lab)
         check_api_memory_and_skills(lab)
+        check_skill_corrections(lab)
+        check_skill_sessions(lab)
         check_cloud_tag_model(lab)
         check_crews(lab)
         check_voice(lab)
