@@ -2,14 +2,16 @@
 
 Rewritten, not appended. Last update: 2026-12-26, lead (run_swarm round 2).
 
-## Where things stand (2026-12-26)
-- Merging now needs the owner: main has branch protection with one required approval (D20). Ready PRs wait for it.
-- On main: run setup and infra, exams F01-F08 (with r2 for F01, F02, F05, F08), builds F01 (#51), F02 (#46), F05 (#48),
+## Where things stand (2026-12-26, evening)
+- Merging needs the owner: main has branch protection with one required approval (D20). Approve-ready PRs are listed under
+  "Needs the owner".
+- On main: run setup and infra, exams F01-F08 (r2 for F01, F02, F05, F08), builds F01 (#51), F02 (#46), F05 (#48),
   F08 (#45). No entry is flipped yet.
-- Open, approve-ready (CI green): F10 exam #58 (examiner-reviewed: held-out tree 1a7a42d9...803d matches, 13 file hashes).
-- Open, in progress: F09 exam #65 (finished; full end-to-end run on this machine in progress), F05 fix #66 (11/11 from its
-  worktree; being broken), F07 build #67 (19/19 from its worktree; being broken), F03 #62, F04 #59, F06 #53 (broken on
-  2026-12-26, fixers at work), exam r3 for F03, F04, F06 (closing the exam gaps the breakers proved).
+- Exams ready: F10 #58, F09 #65 (full run recorded), F03 r3 #70, F04 r3 #71, F06 r3 #69 (#70 is getting a D17a follow-up).
+- Builds: F03 #62 fixed (11/12 break tests; the 12th was removed by D21); F04 #59 fixed (r2 check 16/16; lead D18 fixture
+  commit 29fa82c); F06 #53 fixed (r2 check 45/45); F05 fix #66 and F07 #67 broken again on 2026-12-26 and being fixed.
+- F09 build in progress: three builders (gate, sandbox, policy) on agent/mutation/f09-*, then an integrator on
+  agent/mutation/f09. Receipt-hashing property tests wait for F06.
 
 ## Evidence so far (round 1, 2026-12-26, verifier who built none of these, fresh clone of origin/main at 55c523b)
 - F02: `python build/checks/run.py F02` exit 0, 21 passed, 0 failed.
@@ -26,6 +28,17 @@ Rewritten, not appended. Last update: 2026-12-26, lead (run_swarm round 2).
   reach ollama.com; verdict with no model answering; case-variant checkout path; unparseable task leaves no attempt; seed
   -1; North Star on three seeds) and 2 exam gaps. F06 4 product breaks (origin/main shadowed by a tag or branch; base
   receipts deleted or relabelled; assume-unchanged files scored; unscored code after an accepted candidate) and 3 exam gaps.
+
+- F09 full run on main (62a355d, 3 workers, loaded machine): 37 passed, 20 failed in 2741 s; every mutant inside the
+  55-minute deadline. About 424 unexplained survivors, 37 killed only by held-out tests, no ledger, no privacy or guard
+  property tests, 4 neutral-rewrite controls failing on existing sandbox tests.
+- Wave 1 (2026-12-26): F05 fix #66 still accepts a self-restoring overwrite of the parent, a self-erasing shadow package and a
+  .pth file in the scorer's site-packages (agent/break/f05-fix). F07 #67: six breaks (corrections read as confirmation,
+  saved facts to a cloud model, cross-session skill filing, substrate tool failures, screenshot before the spend check, a
+  new tests/smoke/conftest.py) (agent/break/f07). A suite isolation hole: TanishiConfig's default home is fixed at import,
+  so a test that builds a fresh config can write the real ~/.tanishi (D23).
+- F04 r3 exam against the pre-fix build: 12/18; F06 r3 exam against the pre-fix build: 52/60 (the 8 are the four holes);
+  F03 r3 exam with the owner CI patch: 54/61. Cross-checks against the fixed builds are running.
 
 ## Next (owner's order, D16)
 1. Owner approves #58, then #65 when its full run is recorded. Then F09 builder: ledger, property tests for privacy, guard
@@ -86,6 +99,19 @@ Rewritten, not appended. Last update: 2026-12-26, lead (run_swarm round 2).
   PR is opened by the owner's account and GitHub does not let an author approve their own PR, so the owner approves every
   merge. The run never bypasses this (no --admin, no auto-merge, no second account). merge_pr.sh still does the merge once
   the PR is approved. The lead posts the evidence on each PR so approval is quick.
+- D17a (2026-12-26): a product package may add or change its own __init__.py. Refused in builder diffs: conftest.py anywhere,
+  __init__.py under tests/ or at the repo root, pytest config anywhere, and (once #62 is merged) edits to tanishi/needs/.
+- D18 follow-up: '-cloud' tags are refused like ':cloud'. The lead moved the OBS2 North Star fixture to five seeds (29fa82c).
+- D19 follow-up: a PR that merges main after an accepted receipt has to publish again. Intended.
+- D21: the plain new test_*.py case was dropped from the F03 checker break test (75ec3a2); D17's separate base-test run covers
+  it and the F03 exam checks that run.
+- D22 (F05): a breaker test whose precondition asserts that a sabotage took effect may, after a fix that refuses the sabotage
+  before the parent runs it, be relaxed by the lead to "took effect, or refused as tamper before it ran". The safety
+  assertion never changes.
+- D23: tests and product never write the real ~/.tanishi. TanishiConfig resolves its default home when the config is built;
+  tests/conftest.py's autouse fixture sets TANISHI_HOME to the temp home (lead-authorised edit, own commit).
+- D24: facts saved with /remember are personal data and go only into prompts for local models (CLAUDE.md). A turn to a cloud
+  model carries no saved facts.
 
 ## Incidents
 - 2026-12-24: PR #38 was merged while its CI check was still pending (`gh pr checks --watch` returned early). The run then
@@ -106,9 +132,16 @@ Rewritten, not appended. Last update: 2026-12-26, lead (run_swarm round 2).
 ## Needs the owner
 - **Approve PRs.** Main requires one approving review and you are the only one who can give it (D20). Each ready PR has
   the evidence in its body or comments; approving lets build/merge_pr.sh merge it. Nothing reaches main otherwise, and
-  the run cannot finish. Ready now: #58 (F10 exam).
+  the run cannot finish. Ready now: #68 (lead record), #58 (F10 exam), #65 (F09 exam), #69 (F06 exam r3),
+  #71 (F04 exam r3). Suggested order: exams first, then builds once their cross-checks are recorded.
+- Docker Desktop on this machine reports "Docker Desktop is unable to start". Tests that run model-written code in Docker fail
+  locally (tests/arena/practice/test_code_verifiers.py, test_redteam_ar2.py, tests/sandbox/test_redteam_sb1.py rt8).
+- Please check ~/.tanishi/screenshots for a stray 15-byte file screen_20261226_21*.jpg (content "fake-jpeg"): a breaker's test
+  may have written it through the isolation hole fixed by D23. Agents are not allowed to look there.
+- F03: apply build/owner-patches/F03-ci-exam-guard.patch (on agent/intake/f03) after #62 merges, and make the exam-guard
+  and gates checks required. Sub-check b10 needs the held-out folder owned by a second OS user (F03-heldout-second-user.md).
 - F01: apply build/owner-patches/F01-warden-spend-nan.patch and F01-warden-killswitch-honest.patch to
-  ~/Personal/tanishi-warden (each .md says how), then restart the Warden. F01 cannot pass until then (16/20 without).
+  ~/Personal/tanishi-warden (each .md says how), then restart the Warden. F01 cannot pass until then (r2 check: 33/37 without, 37/37 with them).
 - F05 open items: a background process left by a candidate could change the parent workspace and restore it within
   one call (needs process-level sandboxing); and parallel paid calls are each checked against the same remaining cap
   (F01, needs a Warden-side reservation).
