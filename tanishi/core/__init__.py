@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 from typing import Optional
 from pydantic_settings import BaseSettings
-from pydantic import AliasChoices, Field
+from pydantic import AliasChoices, Field, field_validator
 
 from tanishi import __version__ as _TANISHI_VERSION
 from tanishi.config.models import CLAUDE_DEFAULT, OLLAMA_DEFAULT
@@ -20,6 +20,15 @@ _ENV_FILES = tuple(
     for p in (_REPO_ENV, Path(".env"))
     if p.is_file()
 )
+
+
+def default_tanishi_home() -> Path:
+    """$TANISHI_HOME, else ~/.tanishi, read when called (D23).
+
+    Never evaluate this at import: the suite imports tanishi.core at collection, before its fixture moves HOME, so an
+    import-time default would point every later config at the real home.
+    """
+    return Path(os.environ.get("TANISHI_HOME") or Path.home() / ".tanishi").expanduser()
 
 
 class TanishiConfig(BaseSettings):
@@ -37,7 +46,7 @@ class TanishiConfig(BaseSettings):
     openai_api_key: str = Field(default="", alias="OPENAI_API_KEY")
 
     # --- Paths (accept both DB_PATH and TANISHI_DB_PATH) ---
-    tanishi_home: Path = Field(default=Path.home() / ".tanishi")
+    tanishi_home: Path = Field(default_factory=default_tanishi_home)  # resolved per build, never at import (D23)
     db_path: Optional[Path] = Field(default=None, alias="DB_PATH")
     memory_path: Optional[Path] = Field(default=None)
     skills_path: Optional[Path] = Field(default=None)
@@ -68,8 +77,18 @@ class TanishiConfig(BaseSettings):
         "extra": "ignore",
     }
 
+    @field_validator("tanishi_home", mode="before")
+    @classmethod
+    def _home_not_empty(cls, value):
+        """An empty TANISHI_HOME (env or .env) means "unset", not the working directory."""
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return default_tanishi_home()
+        return value
+
     def model_post_init(self, __context):
         """Set up derived paths and ensure directories exist."""
+        # "~" in TANISHI_HOME means the home at build time, not a folder named "~" in the working directory.
+        self.tanishi_home = Path(self.tanishi_home).expanduser()
         # Also check TANISHI_DB_PATH as fallback
         if self.db_path is None:
             tanishi_db = os.getenv("TANISHI_DB_PATH", "")
