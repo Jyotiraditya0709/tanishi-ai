@@ -13,7 +13,12 @@ Rewritten, not appended. Last update: 2026-12-26, lead (run_swarm round 2).
 - Rule 3 (F09 --changed, examiner's tool from #65): F02 PASS with #77 (105 survivors closed, 3 ledger entries);
   F08 PASS with #75 (1 ledger entry). F01 and F05 not yet run.
 - Also open: #73 D23 home isolation, #78 D27 owner database isolation (urgent).
-- Running: F09 integrator (full run), F10 builder (on top of #62, #59, #66, #53).
+- F10 built as three PRs: #79 (code, contains #62, #59, #66, #53), #80 (the turn's exam commit: adds only its own key to
+  HELDOUT_COMMITMENTS.json, as the contract allows), #81 (the published turn, rehearsal 20261227-01a82f28: one built candidate
+  rejected by the gate on its merits, one labelled seeded control rejected). Builder's simulated-merge run: 36/36. Merge
+  #79, #80, #81 in that order, each as a merge commit, after the four PRs it contains.
+- Running (wave 4): F10 breaker, F11 builder, F07 cross-check, rule-3 tests for F01, F04, F05, F06; F09 sandbox builder and
+  integrator.
 
 ## Evidence so far (round 1, 2026-12-26, verifier who built none of these, fresh clone of origin/main at 55c523b)
 - F02: `python build/checks/run.py F02` exit 0, 21 passed, 0 failed.
@@ -126,6 +131,10 @@ Rewritten, not appended. Last update: 2026-12-26, lead (run_swarm round 2).
   agent runs tests with `env -u DB_PATH -u TANISHI_DB_PATH`.
 - D26 follow-up: the lead replaced two existing tests that expected personal memory in cloud prompts (0258601 on #67).
 - F02 rule-3 correction: the range had 105 unexplained survivors (not 7); #77 closes all of them.
+- D25 follow-ups: the F03 CI test steps use `if: !cancelled()` so they run after a checker refusal; the shadow rule judges every
+  new path level under tests/.
+- D28 (F10): after an accepted rehearsal candidate, later commits may touch only rehearsal/<turn_id>/ and rehearsal/README.md.
+- F11 scope: the root social-post drafts are deleted by the F11 builder (drafts, not documentation).
 
 ## Incidents
 - 2026-12-24: PR #38 was merged while its CI check was still pending (`gh pr checks --watch` returned early). The run then
@@ -158,7 +167,7 @@ Rewritten, not appended. Last update: 2026-12-26, lead (run_swarm round 2).
   the evidence in its body or comments; approving lets build/merge_pr.sh merge it. Nothing reaches main otherwise, and
   the run cannot finish. Ready now, in this order: #78 (owner database isolation, urgent), #68 (lead record), #58 (F10
   exam), #65 (F09 exam), #69 (F06 r3), #71 (F04 r3), #72 (F05 r3), #70 (F03 r3), #74 (F07 r2), #76 (F11 exam), then
-  #73 (home isolation), #53 (F06), #59 (F04), #66 (F05 fix), #77 (F02 rule 3), #75 (F08 rule 3), #62 (F03), #67 (F07). Each build PR has the
+  #73 (home isolation), #53 (F06), #59 (F04), #66 (F05 fix), #77 (F02 rule 3), #75 (F08 rule 3), #62 (F03), #67 (F07), then #79, #80, #81 (F10, in that order, merge commits). Each build PR has the
   cross-check evidence in a lead comment. After each merge the lead merges main into the next PR, which re-runs CI.
 - Docker Desktop on this machine reports "Docker Desktop is unable to start". Tests that run model-written code in Docker fail
   locally (tests/arena/practice/test_code_verifiers.py, test_redteam_ar2.py, tests/sandbox/test_redteam_sb1.py rt8).
