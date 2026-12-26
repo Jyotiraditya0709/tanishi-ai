@@ -1,0 +1,41 @@
+{
+  "schema": "tanishi.mutation-ledger/v1",
+  "entries": [
+    {
+      "id": "004654f9119f",
+      "module": "tanishi/observability/attribution.py",
+      "function": "noise",
+      "before": "if len(values) < 2:",
+      "after": "if len(values) < 1:",
+      "verdict": "accepted",
+      "reason": "with one run the guard no longer fires, but statistics.stdev then raises StatisticsError, a subclass of ValueError, so noise([x]) is still refused with a ValueError as decision 0011 rule 12 requires; only the message text changes from 'noise needs at least 2 runs' to the stdlib's wording, and every caller (is_real_gain) has already refused fewer than MIN_SEEDS runs before it calls noise"
+    },
+    {
+      "id": "f0285684eb1c",
+      "module": "tanishi/observability/attribution.py",
+      "function": "is_real_gain",
+      "before": "threshold = max(noise_bar, min_effect or 0.0, MIN_REAL_GAIN)",
+      "after": "threshold = max(noise_bar, min_effect or -1.0, MIN_REAL_GAIN)",
+      "verdict": "equivalent",
+      "reason": "the fallback is used only when min_effect is None or 0, and it is then compared in max() with MIN_REAL_GAIN (0.01) and noise_bar (>= 0); both 0.0 and -1.0 are below MIN_REAL_GAIN, so threshold is the same float for every input"
+    },
+    {
+      "id": "63217c29ab6f",
+      "module": "tanishi/observability/causal.py",
+      "function": "_run_interleaved",
+      "before": "rng = random.Random(int.from_bytes(digest[:8], \"big\"))",
+      "after": "rng = random.Random(int.from_bytes(digest[: 9], \"big\"))",
+      "verdict": "accepted",
+      "reason": "seeding random.Random from 9 bytes of the sha256 digest instead of 8 still gives a seed derived only from the inputs, so the run order stays reproducible across processes (decision 0028 rule 1); only which permutation of seeds and arms is drawn changes, and no OBS3 or E2 rule depends on a particular permutation, since every arm still runs once per seed and scores are paired by seed"
+    },
+    {
+      "id": "d55e7609e7da",
+      "module": "tanishi/observability/causal.py",
+      "function": "_run_interleaved",
+      "before": "rng = random.Random(int.from_bytes(digest[:8], \"big\"))",
+      "after": "rng = random.Random(int.from_bytes(digest[: 7], \"big\"))",
+      "verdict": "accepted",
+      "reason": "taking 7 bytes of the sha256 digest (a 56-bit seed) instead of 8 still seeds the shuffle from the inputs alone, so the same call runs in the same order in every process; the drawn permutation differs, but verdicts only use scores paired by seed after sorted(seeds), so the result of verify_gain and attribute is unchanged unless run_fn itself depends on call order"
+    }
+  ]
+}
