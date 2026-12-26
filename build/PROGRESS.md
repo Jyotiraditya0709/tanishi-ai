@@ -2,16 +2,16 @@
 
 Rewritten, not appended. Last update: 2026-12-26, lead (run_swarm round 2).
 
-## Where things stand (2026-12-26, evening)
-- Merging needs the owner: main has branch protection with one required approval (D20). Approve-ready PRs are listed under
-  "Needs the owner".
+## Where things stand (2026-12-27, 01:00 IST)
+- Merging needs the owner: one required approval on main (D20). Approve-ready PRs are listed under "Needs the owner".
 - On main: run setup and infra, exams F01-F08 (r2 for F01, F02, F05, F08), builds F01 (#51), F02 (#46), F05 (#48),
   F08 (#45). No entry is flipped yet.
-- Exams ready: F10 #58, F09 #65 (full run recorded), F03 r3 #70, F04 r3 #71, F06 r3 #69 (#70 is getting a D17a follow-up).
-- Builds: F03 #62 fixed (11/12 break tests; the 12th was removed by D21); F04 #59 fixed (r2 check 16/16; lead D18 fixture
-  commit 29fa82c); F06 #53 fixed (r2 check 45/45); F05 fix #66 and F07 #67 broken again on 2026-12-26 and being fixed.
-- F09 build in progress: three builders (gate, sandbox, policy) on agent/mutation/f09-*, then an integrator on
-  agent/mutation/f09. Receipt-hashing property tests wait for F06.
+- Exams open: F10 #58, F09 #65, F03 r3 #70, F04 r3 #71, F06 r3 #69, F05 r3 #72, F07 r2 #74. All examiner-proved.
+- Builds, pre-merge cross-checked by agents that built none of them (exam branch merged into a fresh clone):
+  F04 #59 18/18 on r3; F06 #53 60/60 on r3. F05 fix #66 11/11 on r2, r3 cross-check running. F03 #62 67/69 on r3 with
+  its owner patch (b10 owner-only, f3 being fixed: D25). F07 #67 19/19 on r1, being fixed for r2 (five sub-checks).
+- Also open: D23 home isolation #73 (product fix only; the conftest half was dropped, see D23).
+- Running: F09 build (integrator next), F10 build (on top of #62, #59, #66, #53), F11 exam, rule-3 tests for F02, F08.
 
 ## Evidence so far (round 1, 2026-12-26, verifier who built none of these, fresh clone of origin/main at 55c523b)
 - F02: `python build/checks/run.py F02` exit 0, 21 passed, 0 failed.
@@ -112,6 +112,14 @@ Rewritten, not appended. Last update: 2026-12-26, lead (run_swarm round 2).
   tests/conftest.py's autouse fixture sets TANISHI_HOME to the temp home (lead-authorised edit, own commit).
 - D24: facts saved with /remember are personal data and go only into prompts for local models (CLAUDE.md). A turn to a cloud
   model carries no saved facts.
+- D23 amended: the conftest half is dropped. Setting TANISHI_HOME in tests/conftest.py breaks an examiner test
+  (test_open_db_default_is_home_tanishi_core_state_db) and decision 0007 item 8; the product fix in #73 alone closes the hole.
+- D25 (F03, CI): pytest steps in the owner patch run with `python -P`; the checker refuses new top-level modules (root or tests/)
+  that shadow pytest, _pytest, pluggy, the stdlib or an installed distribution. Non-shadowing helper modules under tests/ are
+  allowed (tests/arena/judge_fakes.py is fine).
+- D26 (extends D24): all personal memory stays on local models: /remember facts, core memory, dream-cycle context, AutoMemory
+  extraction. A cloud model, including a cloud-tagged Ollama model, gets none of it.
+- Merge note: #53/#69 and #59/#71 add duplicate GATE_BREAKS.md rows for the same exam gaps; keep one row per gap when merging.
 
 ## Incidents
 - 2026-12-24: PR #38 was merged while its CI check was still pending (`gh pr checks --watch` returned early). The run then
@@ -132,8 +140,9 @@ Rewritten, not appended. Last update: 2026-12-26, lead (run_swarm round 2).
 ## Needs the owner
 - **Approve PRs.** Main requires one approving review and you are the only one who can give it (D20). Each ready PR has
   the evidence in its body or comments; approving lets build/merge_pr.sh merge it. Nothing reaches main otherwise, and
-  the run cannot finish. Ready now: #68 (lead record), #58 (F10 exam), #65 (F09 exam), #69 (F06 exam r3),
-  #71 (F04 exam r3). Suggested order: exams first, then builds once their cross-checks are recorded.
+  the run cannot finish. Ready now, in this order: #68 (lead record), #58 (F10 exam), #65 (F09 exam), #69 (F06 exam r3),
+  #71 (F04 exam r3), #72 (F05 exam r3), then the builds #53 (F06), #59 (F04), #73 (home isolation). Each build PR has the
+  cross-check evidence in a lead comment. After each merge the lead merges main into the next PR, which re-runs CI.
 - Docker Desktop on this machine reports "Docker Desktop is unable to start". Tests that run model-written code in Docker fail
   locally (tests/arena/practice/test_code_verifiers.py, test_redteam_ar2.py, tests/sandbox/test_redteam_sb1.py rt8).
 - Please check ~/.tanishi/screenshots for a stray 15-byte file screen_20261226_21*.jpg (content "fake-jpeg"): a breaker's test
