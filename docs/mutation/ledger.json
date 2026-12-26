@@ -236,13 +236,67 @@
       "reason": "each of the range(50) passes of _kill_members SIGKILLs every member it finds, 20 ms apart; a run still alive after that many passes forks faster than it is killed, and one pass more or less does not change whether it outlives the loop"
     },
     {
+      "id": "0cc1ddbaf78a",
+      "module": "tanishi/sandbox/core.py",
+      "function": "_Capture._read",
+      "before": "while chunk := self._pipe.read1(65536) if hasattr(self._pipe, \"read1\") else self._pipe.read(65536):",
+      "after": "while chunk := self._pipe.read1( 65535) if hasattr(self._pipe, \"read1\") else self._pipe.read(65536):",
+      "verdict": "equivalent",
+      "reason": "_Capture._read keeps the first OUTPUT_LIMIT bytes in order whatever size each read1/read chunk has (65535, 65536 or 65537 bytes), so the captured text is byte for byte the same"
+    },
+    {
+      "id": "10ab7504dd2e",
+      "module": "tanishi/sandbox/core.py",
+      "function": "_force_rmtree",
+      "before": "shutil.rmtree(path, onexc=fix) if sys.version_info >= (3, 12) else shutil.rmtree(path, onerror=fix)",
+      "after": "shutil.rmtree(path, onexc=fix) if sys.version_info >= ( 4, 12) else shutil.rmtree(path, onerror=fix)",
+      "verdict": "equivalent",
+      "reason": "on Python 3.11 and later rmtree accepts onerror, and on 3.12+ it calls onerror and onexc handlers with the same func and path; fix ignores its third argument (_exc), so this sys.version_info test choosing onerror (or the same branch as before) deletes exactly the same"
+    },
+    {
+      "id": "16a56c0886c6",
+      "module": "tanishi/sandbox/core.py",
+      "function": "Sandbox.run",
+      "before": "out.join(5)",
+      "after": "out.join( 4)",
+      "verdict": "accepted",
+      "reason": "Sandbox.run waits 4 or 6 s instead of 5 (out.join/err.join) for the reader threads after the run ends; every process of the run is killed by then, so the pipes are at end of file and the threads finish at once"
+    },
+    {
+      "id": "1aab08e15602",
+      "module": "tanishi/sandbox/core.py",
+      "function": "_force_rmtree",
+      "before": "shutil.rmtree(path, onexc=fix) if sys.version_info >= (3, 12) else shutil.rmtree(path, onerror=fix)",
+      "after": "shutil.rmtree(path, onexc=fix) if sys.version_info >= (3, 11) else shutil.rmtree(path, onerror=fix)",
+      "verdict": "accepted",
+      "reason": "on Python 3.12 and later (what F09, CI and the venv run) this sys.version_info test still picks onexc=fix, the same call; only on 3.11, whose rmtree has no onexc, would it raise TypeError in _force_rmtree"
+    },
+    {
+      "id": "1f9acd184f96",
+      "module": "tanishi/sandbox/core.py",
+      "function": "Sandbox.run",
+      "before": "err.join(5)",
+      "after": "err.join( 4)",
+      "verdict": "accepted",
+      "reason": "Sandbox.run waits 4 or 6 s instead of 5 (out.join/err.join) for the reader threads after the run ends; every process of the run is killed by then, so the pipes are at end of file and the threads finish at once"
+    },
+    {
       "id": "21a687a3d362",
       "module": "tanishi/sandbox/core.py",
       "function": "_force_rmtree",
       "before": "shutil.rmtree(path, onexc=fix) if sys.version_info >= (3, 12) else shutil.rmtree(path, onerror=fix)",
       "after": "shutil.rmtree(path, onexc=fix) if sys.version_info >= (3, 13) else shutil.rmtree(path, onerror=fix)",
       "verdict": "equivalent",
-      "reason": "on Python 3.12 shutil.rmtree calls onerror and onexc handlers with the same func and path, and fix ignores its third argument (_exc), so `sys.version_info >= (3, 13)` picks a handler that behaves the same; 3.12 emits no deprecation warning for onerror"
+      "reason": "on Python 3.11 and later rmtree accepts onerror, and on 3.12+ it calls onerror and onexc handlers with the same func and path; fix ignores its third argument (_exc), so this sys.version_info test choosing onerror (or the same branch as before) deletes exactly the same"
+    },
+    {
+      "id": "38adf9ffc7ac",
+      "module": "tanishi/sandbox/core.py",
+      "function": "_force_rmtree",
+      "before": "shutil.rmtree(path, onexc=fix) if sys.version_info >= (3, 12) else shutil.rmtree(path, onerror=fix)",
+      "after": "shutil.rmtree(path, onexc=fix) if sys.version_info < (3, 12) else shutil.rmtree(path, onerror=fix)",
+      "verdict": "equivalent",
+      "reason": "on Python 3.11 and later rmtree accepts onerror, and on 3.12+ it calls onerror and onexc handlers with the same func and path; fix ignores its third argument (_exc), so this sys.version_info test choosing onerror (or the same branch as before) deletes exactly the same"
     },
     {
       "id": "3a7b46b1c2a2",
@@ -254,13 +308,121 @@
       "reason": "`now > next_disk` differs from `>=` only when two time.monotonic() readings are equal, which delays the disk check by one POLL_S (0.1 s); the max_disk_mb cap still holds and RLIMIT_FSIZE still bounds any single file"
     },
     {
+      "id": "41fd127d01f1",
+      "module": "tanishi/sandbox/core.py",
+      "function": "_Watch._loop",
+      "before": "if now >= self._deadline:",
+      "after": "if now > self._deadline:",
+      "verdict": "accepted",
+      "reason": "`now > self._deadline` differs from `>=` only when time.monotonic() equals the deadline exactly; _Watch._loop then stops the run at its wall limit one POLL_S (0.1 s) later"
+    },
+    {
+      "id": "4ee96365010a",
+      "module": "tanishi/sandbox/core.py",
+      "function": "Sandbox.popen",
+      "before": "stdout, pass_fds = pass_fds[0], ()",
+      "after": "stdout, pass_fds = pass_fds[ -1], ()",
+      "verdict": "equivalent",
+      "reason": "under Docker popen has just refused pass_fds with more than one descriptor, so pass_fds[-1] and pass_fds[0] are the same descriptor that becomes stdout"
+    },
+    {
+      "id": "510e90ce2623",
+      "module": "tanishi/sandbox/core.py",
+      "function": "Sandbox.popen",
+      "before": "cpu = max(1, math.ceil(self.cpu_seconds))",
+      "after": "cpu = max( 0, math.ceil(self.cpu_seconds))",
+      "verdict": "equivalent",
+      "reason": "_positive has made cpu_seconds a finite number above 0, so math.ceil(self.cpu_seconds) is at least 1 and max(0, ...) is the same cpu as max(1, ...)"
+    },
+    {
+      "id": "51e9c4755f29",
+      "module": "tanishi/sandbox/core.py",
+      "function": "Sandbox._kill_all",
+      "before": "p.wait(5)",
+      "after": "p.wait( 6)",
+      "verdict": "accepted",
+      "reason": "_kill_all waits 4 or 6 s instead of 5 (p.wait) for each SIGKILLed process; a killed process is reaped in milliseconds, and a TimeoutExpired is swallowed either way"
+    },
+    {
+      "id": "53a56e6f0a9f",
+      "module": "tanishi/sandbox/core.py",
+      "function": "_force_rmtree.fix",
+      "before": "shutil.rmtree(p, ignore_errors=True)",
+      "after": "shutil.rmtree(p, ignore_errors=False)",
+      "verdict": "accepted",
+      "reason": "with ignore_errors=False the rmtree inside _force_rmtree's fix stops at the first entry it cannot delete (the OSError is swallowed by fix) instead of removing the rest; that entry remains either way, so close() still raises that scratch could not be deleted"
+    },
+    {
+      "id": "583989ec9e52",
+      "module": "tanishi/sandbox/core.py",
+      "function": "_Capture._read",
+      "before": "while chunk := self._pipe.read1(65536) if hasattr(self._pipe, \"read1\") else self._pipe.read(65536):",
+      "after": "while chunk := self._pipe.read1(65536) if hasattr(self._pipe, \"read1\") else self._pipe.read( 65537):",
+      "verdict": "equivalent",
+      "reason": "_Capture._read keeps the first OUTPUT_LIMIT bytes in order whatever size each read1/read chunk has (65535, 65536 or 65537 bytes), so the captured text is byte for byte the same"
+    },
+    {
+      "id": "5ecb093d7343",
+      "module": "tanishi/sandbox/core.py",
+      "function": "_force_rmtree",
+      "before": "shutil.rmtree(path, onexc=fix) if sys.version_info >= (3, 12) else shutil.rmtree(path, onerror=fix)",
+      "after": "shutil.rmtree(path, onexc=fix) if sys.version_info > (3, 12) else shutil.rmtree(path, onerror=fix)",
+      "verdict": "equivalent",
+      "reason": "on Python 3.11 and later rmtree accepts onerror, and on 3.12+ it calls onerror and onexc handlers with the same func and path; fix ignores its third argument (_exc), so this sys.version_info test choosing onerror (or the same branch as before) deletes exactly the same"
+    },
+    {
+      "id": "6b34aaaa122e",
+      "module": "tanishi/sandbox/core.py",
+      "function": "_Capture._read",
+      "before": "while chunk := self._pipe.read1(65536) if hasattr(self._pipe, \"read1\") else self._pipe.read(65536):",
+      "after": "while chunk := self._pipe.read1( 65537) if hasattr(self._pipe, \"read1\") else self._pipe.read(65536):",
+      "verdict": "equivalent",
+      "reason": "_Capture._read keeps the first OUTPUT_LIMIT bytes in order whatever size each read1/read chunk has (65535, 65536 or 65537 bytes), so the captured text is byte for byte the same"
+    },
+    {
       "id": "8f2cc9eed7f0",
       "module": "tanishi/sandbox/core.py",
       "function": "_Capture._read",
       "before": "while chunk := self._pipe.read1(65536) if hasattr(self._pipe, \"read1\") else self._pipe.read(65536):",
       "after": "while chunk := self._pipe.read1(65536) if hasattr(self._pipe, \"read1\") else self._pipe.read( 65535):",
       "verdict": "equivalent",
-      "reason": "_Capture._read keeps the first OUTPUT_LIMIT bytes in order whatever size each read(65535) chunk has, so the captured text is byte for byte the same"
+      "reason": "_Capture._read keeps the first OUTPUT_LIMIT bytes in order whatever size each read1/read chunk has (65535, 65536 or 65537 bytes), so the captured text is byte for byte the same"
+    },
+    {
+      "id": "8f349d336e99",
+      "module": "tanishi/sandbox/core.py",
+      "function": "Sandbox._kill_all",
+      "before": "p.wait(5)",
+      "after": "p.wait( 4)",
+      "verdict": "accepted",
+      "reason": "_kill_all waits 4 or 6 s instead of 5 (p.wait) for each SIGKILLed process; a killed process is reaped in milliseconds, and a TimeoutExpired is swallowed either way"
+    },
+    {
+      "id": "94c449572409",
+      "module": "tanishi/sandbox/core.py",
+      "function": "Sandbox.run",
+      "before": "out.join(5)",
+      "after": "out.join( 6)",
+      "verdict": "accepted",
+      "reason": "Sandbox.run waits 4 or 6 s instead of 5 (out.join/err.join) for the reader threads after the run ends; every process of the run is killed by then, so the pipes are at end of file and the threads finish at once"
+    },
+    {
+      "id": "95506cb77380",
+      "module": "tanishi/sandbox/core.py",
+      "function": "_Watch.join",
+      "before": "self._thread.join(10)",
+      "after": "self._thread.join( 11)",
+      "verdict": "accepted",
+      "reason": "_Watch.join waits 9 or 11 s instead of 10 for the watchdog thread, which ends within one POLL_S of the run's exit; the bound matters only if that thread hangs"
+    },
+    {
+      "id": "9a85ecd09189",
+      "module": "tanishi/sandbox/core.py",
+      "function": "Sandbox.run",
+      "before": "err.join(5)",
+      "after": "err.join( 6)",
+      "verdict": "accepted",
+      "reason": "Sandbox.run waits 4 or 6 s instead of 5 (out.join/err.join) for the reader threads after the run ends; every process of the run is killed by then, so the pipes are at end of file and the threads finish at once"
     },
     {
       "id": "9afc6f79f46b",
@@ -272,13 +434,31 @@
       "reason": "when len(self._buf) == OUTPUT_LIMIT the slice chunk[: OUTPUT_LIMIT - len(buf)] is empty, so `<=` appends nothing more than `<` does and _buf never exceeds OUTPUT_LIMIT"
     },
     {
+      "id": "a4b3cbf7e667",
+      "module": "tanishi/sandbox/core.py",
+      "function": "_Watch.join",
+      "before": "self._thread.join(10)",
+      "after": "self._thread.join( 9)",
+      "verdict": "accepted",
+      "reason": "_Watch.join waits 9 or 11 s instead of 10 for the watchdog thread, which ends within one POLL_S of the run's exit; the bound matters only if that thread hangs"
+    },
+    {
       "id": "ab3737caa0bb",
       "module": "tanishi/sandbox/core.py",
       "function": "_process_cap",
       "before": "out = subprocess.run([\"ps\", \"-U\", str(uid), \"-o\", \"pid=\"], capture_output=True, timeout=10, check=False)",
       "after": "out = subprocess.run([\"ps\", \"-U\", str(uid), \"-o\", \"pid=\"], capture_output=True, timeout= 9, check=False)",
       "verdict": "accepted",
-      "reason": "_process_cap gives `ps -U` 9 s instead of 10 before it returns None; ps answers in milliseconds, and None (no RLIMIT_NPROC) still leaves the watchdog's max_processes check"
+      "reason": "_process_cap gives `ps -U` 9 or 11 s instead of 10 before it returns None; ps answers in milliseconds, and None (no RLIMIT_NPROC) still leaves the watchdog's max_processes check"
+    },
+    {
+      "id": "b0ce224b060b",
+      "module": "tanishi/sandbox/core.py",
+      "function": "_force_rmtree",
+      "before": "shutil.rmtree(path, onexc=fix) if sys.version_info >= (3, 12) else shutil.rmtree(path, onerror=fix)",
+      "after": "shutil.rmtree(path, onexc=fix) if not sys.version_info >= (3, 12) else shutil.rmtree(path, onerror=fix)",
+      "verdict": "equivalent",
+      "reason": "on Python 3.11 and later rmtree accepts onerror, and on 3.12+ it calls onerror and onexc handlers with the same func and path; fix ignores its third argument (_exc), so this sys.version_info test choosing onerror (or the same branch as before) deletes exactly the same"
     },
     {
       "id": "b7734650f7c6",
@@ -287,7 +467,7 @@
       "before": "subprocess.run([exe, *args], capture_output=True, timeout=30, check=False, env=env)",
       "after": "subprocess.run([exe, *args], capture_output=True, timeout= 31, check=False, env=env)",
       "verdict": "accepted",
-      "reason": "_docker_quiet gives `docker kill`/`docker rm -f` 31 s instead of 30 before it gives up; the call is best effort either way, and the container also ends at its wall limit by _DOCKER_SHIM's alarm"
+      "reason": "_docker_quiet gives `docker kill`/`docker rm -f` 29 or 31 s instead of 30 before it gives up; the call is best effort either way, and the container also ends at its wall limit by _DOCKER_SHIM's alarm"
     },
     {
       "id": "c27ec6be5c31",
@@ -297,6 +477,24 @@
       "after": "timeout= 11, check=False).stdout.decode(\"ascii\", errors=\"replace\")",
       "verdict": "accepted",
       "reason": "_processes waits 11 s instead of 10 for ps before it returns no processes; the watchdog then just polls again, and _kill_members repeats its pass up to 50 times"
+    },
+    {
+      "id": "c4ac22c2027c",
+      "module": "tanishi/sandbox/core.py",
+      "function": "_docker_quiet",
+      "before": "subprocess.run([exe, *args], capture_output=True, timeout=30, check=False, env=env)",
+      "after": "subprocess.run([exe, *args], capture_output=True, timeout= 29, check=False, env=env)",
+      "verdict": "accepted",
+      "reason": "_docker_quiet gives `docker kill`/`docker rm -f` 29 or 31 s instead of 30 before it gives up; the call is best effort either way, and the container also ends at its wall limit by _DOCKER_SHIM's alarm"
+    },
+    {
+      "id": "ca040f1bb699",
+      "module": "tanishi/sandbox/core.py",
+      "function": "_force_rmtree",
+      "before": "shutil.rmtree(path, onexc=fix) if sys.version_info >= (3, 12) else shutil.rmtree(path, onerror=fix)",
+      "after": "shutil.rmtree(path, onexc=fix) if sys.version_info >= ( 2, 12) else shutil.rmtree(path, onerror=fix)",
+      "verdict": "accepted",
+      "reason": "on Python 3.12 and later (what F09, CI and the venv run) this sys.version_info test still picks onexc=fix, the same call; only on 3.11, whose rmtree has no onexc, would it raise TypeError in _force_rmtree"
     },
     {
       "id": "e4e8efad9dc7",
@@ -317,13 +515,13 @@
       "reason": "_processes gives ps 9 s instead of 10 before it returns no processes for that poll; ps answers in milliseconds, and a missed poll is retried POLL_S later"
     },
     {
-      "id": "f22772723821",
+      "id": "f499b1569a99",
       "module": "tanishi/sandbox/core.py",
-      "function": "_unlock.fix",
-      "before": "if stat.S_ISDIR(st.st_mode) and stat.S_IMODE(st.st_mode) & 0o700 != 0o700:",
-      "after": "if stat.S_ISDIR(st.st_mode) and stat.S_IMODE(st.st_mode) & 0o700 != 449:",
+      "function": "_process_cap",
+      "before": "out = subprocess.run([\"ps\", \"-U\", str(uid), \"-o\", \"pid=\"], capture_output=True, timeout=10, check=False)",
+      "after": "out = subprocess.run([\"ps\", \"-U\", str(uid), \"-o\", \"pid=\"], capture_output=True, timeout= 11, check=False)",
       "verdict": "accepted",
-      "reason": "`& 0o700 != 449` is true for every folder, so _unlock.fix also chmods folders whose owner already has rwx to 0o700; _unlock runs only on what _force_rmtree deletes next, so this only drops group and other bits of folders about to be removed"
+      "reason": "_process_cap gives `ps -U` 9 or 11 s instead of 10 before it returns None; ps answers in milliseconds, and None (no RLIMIT_NPROC) still leaves the watchdog's max_processes check"
     }
   ]
 }

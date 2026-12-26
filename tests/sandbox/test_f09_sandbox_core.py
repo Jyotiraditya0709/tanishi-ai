@@ -538,7 +538,7 @@ def test_capture_never_keeps_the_interpreter_alive():
         cap = core._Capture(os.fdopen(r, "rb"))
         print("done")
         """)
-    env = dict(os.environ, PYTHONPATH=REPO)
+    env = dict(os.environ, PYTHONPATH=REPO + (os.pathsep + os.environ["PYTHONPATH"] if os.environ.get("PYTHONPATH") else ""))
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=15, env=env,
                           check=False)
     assert done.returncode == 0 and done.stdout.strip() == "done", done
@@ -642,8 +642,8 @@ def test_watch_adds_up_scratch_only_every_disk_poll(tmp_path, monkeypatch):
     scans = []
     monkeypatch.setattr(core, "_disk_use", lambda p: scans.append(p) or 0)
     sb, kills = _watch_sb(tmp_path)
-    _run_watch(sb, _FakeProc(seconds_alive=0.6))
-    assert 1 <= len(scans) <= 3 and kills == []  # at 0 s and 0.5 s, not at every 5 ms poll
+    _run_watch(sb, _FakeProc(seconds_alive=1.2))
+    assert 2 <= len(scans) <= 4 and kills == []  # at 0, 0.5 and 1.0 s: every DISK_POLL_S, not every 5 ms poll
 
 
 # --- finding processes: macOS ps ---------------------------------------------------------------------------------------
