@@ -42,7 +42,13 @@ def _env() -> dict:
 def _launch_run(cfg, argv, preexec=None, timeout=30) -> subprocess.CompletedProcess:
     cfg = cfg if isinstance(cfg, str) else json.dumps(cfg)
     return subprocess.run([sys.executable, "-I", "-S", _launcher(), cfg, *argv], capture_output=True, text=True,
-                          timeout=timeout, preexec_fn=preexec, check=False)
+                          timeout=timeout, preexec_fn=preexec, check=False, env=dict(os.environ))
+
+
+def _in_child(code: str, preexec=None) -> subprocess.CompletedProcess:
+    """Run `code` in a plain child Python that imports the launcher (the same functions as the script)."""
+    return subprocess.run([sys.executable, "-c", textwrap.dedent(code)], capture_output=True, text=True, timeout=30,
+                          env=_env(), preexec_fn=preexec, check=False)
 
 
 _SHOW_LIMITS = ("import json, resource, sys; "
@@ -235,3 +241,55 @@ def test_exec_runs_the_command_in_place(tmp_path):
                           check=False)
     assert done.returncode == 9, done
     assert not (tmp_path / "after").exists()
+
+
+# --- the same paths through the launcher's functions, in a plain child process ---------------------------------------
+
+
+def test_limit_keeps_a_hard_limit_that_is_already_lower():
+    done = _in_child("""
+        import json, resource
+        from tanishi.sandbox import _launch
+        _launch._limit(resource.RLIMIT_CPU, 100, 101)
+        _launch._limit(resource.RLIMIT_FSIZE, 9000, 9000)
+        print(json.dumps([resource.getrlimit(resource.RLIMIT_CPU), resource.getrlimit(resource.RLIMIT_FSIZE)]))
+        """, preexec=_lower_hard_limits)
+    assert done.returncode == 0, done
+    assert json.loads(done.stdout) == [[50, 50], [4000, 4000]]
+
+
+def test_exec_of_a_missing_command_exits_127_naming_it(tmp_path):
+    missing = str(tmp_path / "no-such-program")
+    done = _in_child(f"""
+        from tanishi.sandbox import _launch
+        _launch._exec([{missing!r}, "second-arg"])
+        """)
+    assert done.returncode == 127, done
+    assert f"sandbox: cannot run {missing!r}" in done.stderr and "second-arg" not in done.stderr
+    assert "Traceback" not in done.stderr
+
+
+@pytest.mark.parametrize("cfg", ["not json", json.dumps({"fsize": 10})])
+def test_main_exits_126_without_running_argv_when_it_cannot_confine(tmp_path, cfg):
+    marker = tmp_path / "ran"
+    done = _in_child(f"""
+        import sys
+        from tanishi.sandbox import _launch
+        sys.argv = ["_launch.py", {cfg!r}, sys.executable, "-c", "open({str(marker)!r}, 'w').write('x')"]
+        _launch.main()
+        """)
+    assert done.returncode == 126, done
+    assert "sandbox: could not confine the candidate" in done.stderr and not marker.exists()
+
+
+def test_main_lowers_the_limits_then_runs_argv():
+    done = _in_child(f"""
+        import json, sys
+        from tanishi.sandbox import _launch
+        cfg = {{"cpu": 7, "fsize": 12345, "nproc": None, "landlock": None}}
+        sys.argv = ["_launch.py", json.dumps(cfg), sys.executable, "-I", "-S", "-c", {_SHOW_LIMITS!r}]
+        _launch.main()
+        """)
+    assert done.returncode == 5, done
+    got = json.loads(done.stdout)
+    assert got["CORE"] == [0, 0] and got["FSIZE"][1] == _lowered(12345, resource.getrlimit(resource.RLIMIT_FSIZE)[1])

@@ -24,6 +24,7 @@ from tanishi.sandbox import backends, core
 from tanishi.sandbox.core import Sandbox, SandboxResult, _Proc
 
 REPO = str(Path(core.__file__).resolve().parents[2])
+PROCESS_CAP = core._process_cap  # the real one, before a test stands in for it
 
 
 class _SysAs:
@@ -163,6 +164,8 @@ def test_popen_under_sandbox_exec_runs_the_launcher_with_the_limits_and_profile(
         assert cmd[5:] == [backends.SANDBOX_EXEC, "-p", profile, "prog", "arg"]
         assert kw["start_new_session"] is True
         assert kw["cwd"] == sb.workdir and kw["env"] == sb.env()
+    assert typing.get_type_hints(PROCESS_CAP)["return"] == int | None  # what popen relies on
+    assert typing.get_type_hints(core._Watch.__init__)["container"] == str | None
 
 
 @pytest.mark.parametrize("network", [False, True])

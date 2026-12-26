@@ -191,6 +191,33 @@
       "reason": "`while not os.waitpid(-1, os.WNOHANG)[0]` waits until one SIGKILLed child is reaped and then re-lists: every child _children() lists was just sent SIGKILL, so one is always reaped soon, and the outer loop still ends only when none is left; same kills, same exit"
     },
     {
+      "id": "065e5cbcc03f",
+      "module": "tanishi/sandbox/backends.py",
+      "function": "<module>",
+      "before": "max_processes: int = 256, max_disk_mb: int = 64, fds: tuple[int, ...] = ()) -> list[str]:",
+      "after": "max_processes: int = 255, max_disk_mb: int = 64, fds: tuple[int, ...] = ()) -> list[str]:",
+      "verdict": "accepted",
+      "reason": "the only caller of docker_argv, Sandbox.popen, passes wall_seconds, max_processes and max_disk_mb explicitly, so changing these defaults (3600, 256, 64) changes no docker run the product starts"
+    },
+    {
+      "id": "084e2e86f48e",
+      "module": "tanishi/sandbox/backends.py",
+      "function": "<module>",
+      "before": "network: bool, cpu_seconds: int, memory_mb: int, argv: list[str], wall_seconds: int = 3600,",
+      "after": "network: bool, cpu_seconds: int, memory_mb: int, argv: list[str], wall_seconds: int = 3599,",
+      "verdict": "accepted",
+      "reason": "the only caller of docker_argv, Sandbox.popen, passes wall_seconds, max_processes and max_disk_mb explicitly, so changing these defaults (3600, 256, 64) changes no docker run the product starts"
+    },
+    {
+      "id": "38f5724f9981",
+      "module": "tanishi/sandbox/backends.py",
+      "function": "<module>",
+      "before": "network: bool, cpu_seconds: int, memory_mb: int, argv: list[str], wall_seconds: int = 3600,",
+      "after": "network: bool, cpu_seconds: int, memory_mb: int, argv: list[str], wall_seconds: int = 3601,",
+      "verdict": "accepted",
+      "reason": "the only caller of docker_argv, Sandbox.popen, passes wall_seconds, max_processes and max_disk_mb explicitly, so changing these defaults (3600, 256, 64) changes no docker run the product starts"
+    },
+    {
       "id": "52fcb623ff85",
       "module": "tanishi/sandbox/backends.py",
       "function": "_carved",
@@ -216,6 +243,33 @@
       "after": "done = subprocess.run([exe, \"info\", \"--format\", \"{{.ServerVersion}}\"], capture_output=True, timeout= 14,",
       "verdict": "accepted",
       "reason": "docker_available gives an unresponsive `docker info` 14 or 16 s instead of 15 before it answers False; either way no daemon means no Docker backend, so code a model wrote fails closed on macOS"
+    },
+    {
+      "id": "6fb5bbd61dd3",
+      "module": "tanishi/sandbox/backends.py",
+      "function": "<module>",
+      "before": "max_processes: int = 256, max_disk_mb: int = 64, fds: tuple[int, ...] = ()) -> list[str]:",
+      "after": "max_processes: int = 256, max_disk_mb: int = 65, fds: tuple[int, ...] = ()) -> list[str]:",
+      "verdict": "accepted",
+      "reason": "the only caller of docker_argv, Sandbox.popen, passes wall_seconds, max_processes and max_disk_mb explicitly, so changing these defaults (3600, 256, 64) changes no docker run the product starts"
+    },
+    {
+      "id": "b746a3373cb4",
+      "module": "tanishi/sandbox/backends.py",
+      "function": "<module>",
+      "before": "max_processes: int = 256, max_disk_mb: int = 64, fds: tuple[int, ...] = ()) -> list[str]:",
+      "after": "max_processes: int = 256, max_disk_mb: int = 63, fds: tuple[int, ...] = ()) -> list[str]:",
+      "verdict": "accepted",
+      "reason": "the only caller of docker_argv, Sandbox.popen, passes wall_seconds, max_processes and max_disk_mb explicitly, so changing these defaults (3600, 256, 64) changes no docker run the product starts"
+    },
+    {
+      "id": "b9ef522d3016",
+      "module": "tanishi/sandbox/backends.py",
+      "function": "<module>",
+      "before": "max_processes: int = 256, max_disk_mb: int = 64, fds: tuple[int, ...] = ()) -> list[str]:",
+      "after": "max_processes: int = 257, max_disk_mb: int = 64, fds: tuple[int, ...] = ()) -> list[str]:",
+      "verdict": "accepted",
+      "reason": "the only caller of docker_argv, Sandbox.popen, passes wall_seconds, max_processes and max_disk_mb explicitly, so changing these defaults (3600, 256, 64) changes no docker run the product starts"
     },
     {
       "id": "ea9cec1581d3",
@@ -299,24 +353,6 @@
       "reason": "on Python 3.11 and later rmtree accepts onerror, and on 3.12+ it calls onerror and onexc handlers with the same func and path; fix ignores its third argument (_exc), so this sys.version_info test choosing onerror (or the same branch as before) deletes exactly the same"
     },
     {
-      "id": "3a7b46b1c2a2",
-      "module": "tanishi/sandbox/core.py",
-      "function": "_Watch._loop",
-      "before": "if now >= next_disk:",
-      "after": "if now > next_disk:",
-      "verdict": "accepted",
-      "reason": "`now > next_disk` differs from `>=` only when two time.monotonic() readings are equal, which delays the disk check by one POLL_S (0.1 s); the max_disk_mb cap still holds and RLIMIT_FSIZE still bounds any single file"
-    },
-    {
-      "id": "41fd127d01f1",
-      "module": "tanishi/sandbox/core.py",
-      "function": "_Watch._loop",
-      "before": "if now >= self._deadline:",
-      "after": "if now > self._deadline:",
-      "verdict": "accepted",
-      "reason": "`now > self._deadline` differs from `>=` only when time.monotonic() equals the deadline exactly; _Watch._loop then stops the run at its wall limit one POLL_S (0.1 s) later"
-    },
-    {
       "id": "4ee96365010a",
       "module": "tanishi/sandbox/core.py",
       "function": "Sandbox.popen",
@@ -376,15 +412,6 @@
       "function": "_Capture._read",
       "before": "while chunk := self._pipe.read1(65536) if hasattr(self._pipe, \"read1\") else self._pipe.read(65536):",
       "after": "while chunk := self._pipe.read1( 65537) if hasattr(self._pipe, \"read1\") else self._pipe.read(65536):",
-      "verdict": "equivalent",
-      "reason": "_Capture._read keeps the first OUTPUT_LIMIT bytes in order whatever size each read1/read chunk has (65535, 65536 or 65537 bytes), so the captured text is byte for byte the same"
-    },
-    {
-      "id": "8f2cc9eed7f0",
-      "module": "tanishi/sandbox/core.py",
-      "function": "_Capture._read",
-      "before": "while chunk := self._pipe.read1(65536) if hasattr(self._pipe, \"read1\") else self._pipe.read(65536):",
-      "after": "while chunk := self._pipe.read1(65536) if hasattr(self._pipe, \"read1\") else self._pipe.read( 65535):",
       "verdict": "equivalent",
       "reason": "_Capture._read keeps the first OUTPUT_LIMIT bytes in order whatever size each read1/read chunk has (65535, 65536 or 65537 bytes), so the captured text is byte for byte the same"
     },

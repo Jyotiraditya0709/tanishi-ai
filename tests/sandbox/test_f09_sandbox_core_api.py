@@ -23,12 +23,27 @@ from tanishi.sandbox import backends, core
 from tanishi.sandbox.core import PythonResult, Sandbox, SandboxResult
 
 REPO = str(Path(core.__file__).resolve().parents[2])
+PICK_BACKEND = backends.pick_backend  # the real ones, before a test stands in for them
+PROCESS_CAP, KILL_RUN, POPEN, RUN = core._process_cap, Sandbox._kill_run, Sandbox.popen, Sandbox.run
 
 
 def _child_env() -> dict:
     env = dict(os.environ)
     env["PYTHONPATH"] = REPO + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     return env
+
+
+def _assert_interfaces():
+    """The keyword-only options and annotations of the functions a caller uses (checked from the callers' tests)."""
+    K = inspect.Parameter.KEYWORD_ONLY
+    assert all(inspect.signature(POPEN).parameters[n].kind is K for n in ("cwd", "stdin", "pass_fds"))
+    assert inspect.signature(RUN).parameters["input"].kind is K
+    assert typing.get_type_hints(POPEN)["cwd"] == str | os.PathLike | None
+    assert typing.get_type_hints(RUN)["input"] == str | bytes | None
+    assert typing.get_type_hints(KILL_RUN)["container"] == str | None
+    assert typing.get_type_hints(PROCESS_CAP)["return"] == int | None
+    assert typing.get_type_hints(core._Watch.__init__)["container"] == str | None
+    assert typing.get_type_hints(PICK_BACKEND)["trusted"] == bool | None
 
 
 @pytest.fixture
@@ -67,6 +82,7 @@ def test_docker_is_preferred_unless_asked_otherwise(asked):
     Sandbox(prefer_docker=False, network=True, trusted=True)
     assert asked == [{"prefer_docker": True, "network": False, "trusted": None},
                      {"prefer_docker": False, "network": True, "trusted": True}]
+    _assert_interfaces()
 
 
 def test_a_worktree_must_exist(asked, tmp_path):
@@ -188,6 +204,7 @@ def test_kill_uses_the_runs_container_and_kills_only_a_live_process(monkeypatch,
     q = _FakeProc(12)
     sb.kill(q)  # no watch: not a container
     assert runs == [(p, "c-1"), (q, None)]
+    _assert_interfaces()
 
 
 def test_kill_run_kills_the_process_only_if_it_still_runs(monkeypatch, asked):
@@ -254,7 +271,9 @@ def _run_python_recorded(monkeypatch, asked, script, stdin):
         return SandboxResult(3, "o" * 70_000, "é" * 40_000, True, 0.1)
 
     monkeypatch.setattr(Sandbox, "run", run)
-    return core.run_python(script, stdin=stdin, timeout_s=2.5), seen
+    res = core.run_python(script, stdin=stdin, timeout_s=2.5)
+    _assert_interfaces()
+    return res, seen
 
 
 @pytest.mark.parametrize("script, stdin, want_script, want_input", [
@@ -487,3 +506,103 @@ def test_reading_a_pipe_in_chunks_is_not_bounded_by_the_chunk_size():
     cap = core._Capture(data)
     cap.join(10)
     assert cap.text() == "y" * 200_000
+
+
+# --- the watchdog and the capture run in the test's own thread, on a clock the test drives ------------------------
+
+
+class _Clock:
+    def __init__(self):
+        self.t = 0.0
+
+    def monotonic(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += s
+
+
+class _InlineThread:
+    def __init__(self, target, daemon=None):
+        self.target, self.daemon = target, daemon
+
+    def start(self):
+        self.target()
+
+    def join(self, timeout=None):
+        pass
+
+
+@pytest.fixture
+def inline(monkeypatch):
+    clock = _Clock()
+    monkeypatch.setattr(core, "time", clock)
+    monkeypatch.setattr(core, "threading", types.SimpleNamespace(Thread=_InlineThread))
+    monkeypatch.setattr(core, "_processes", lambda s: {})
+    return clock
+
+
+class _Until:
+    pid = 4242
+
+    def __init__(self, clock, t):
+        self.clock, self.t, self.polls = clock, t, 0
+
+    def poll(self):
+        self.polls += 1
+        return None if self.clock.t < self.t else 0
+
+
+def test_watch_adds_up_scratch_every_disk_poll_and_checks_every_poll(inline, monkeypatch):
+    scans = []
+    monkeypatch.setattr(core, "_disk_use", lambda p: scans.append(inline.t) or 0)
+    sb, kills = _sb()
+    proc = _Until(inline, 1.25)
+    w = core._Watch(sb, proc, "c-1")
+    assert w.limit is None and kills == []
+    assert len(scans) == 3  # about 0, 0.5 and 1.0 s: DISK_POLL_S apart
+    assert proc.polls == 14  # every POLL_S (0.1 s) until 1.25 s, then the exit is seen
+
+
+def test_watch_checks_the_deadline_and_the_disk_poll_at_their_exact_time(inline, monkeypatch):
+    monkeypatch.setattr(core, "POLL_S", 0.25)  # binary-exact steps: 0.25, 0.5, ...
+    scans = []
+    monkeypatch.setattr(core, "_disk_use", lambda p: scans.append(inline.t) or 0)
+    sb, kills = _sb(wall_seconds=1.5)
+    w = core._Watch(sb, _Until(inline, 99), "c-1")
+    assert (w.limit, w.timed_out, kills) == ("wall", True, ["c-1"])
+    assert inline.t == 1.5  # stopped at the deadline, not a poll later
+    assert scans == [0.0, 0.5, 1.0]
+
+
+def test_capture_reads_in_the_callers_thread_too(inline):
+    pipe = _Chunks(9 * 1024 * 1024 + 123, 65_531)
+    cap = core._Capture(pipe)
+    assert len(cap._buf) == 8 * 1024 * 1024 and pipe.left == 0
+
+
+def test_run_returns_what_the_run_did_through_popens_keyword_interface(monkeypatch, asked):
+    calls = []
+
+    class Proc:
+        pid, returncode, stdin = 77, 4, None
+
+        def __init__(self):
+            self.stdout, self.stderr = io.BytesIO(b"out"), io.BytesIO(b"err")
+
+        def wait(self):
+            return 4
+
+    def popen(self, argv, **kw):
+        calls.append((argv, kw))
+        p = Proc()
+        self._watches[p.pid] = types.SimpleNamespace(join=lambda: None, container=None, timed_out=False, limit=None)
+        return p
+
+    monkeypatch.setattr(Sandbox, "popen", popen)
+    monkeypatch.setattr(Sandbox, "_kill_run", lambda self, proc, container: None)
+    with Sandbox() as sb:
+        res = sb.run(["prog"])
+    assert (res.returncode, res.stdout, res.stderr, res.timed_out, res.limit) == (4, "out", "err", False, None)
+    assert calls == [(["prog"], {"stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE})]
+    _assert_interfaces()
