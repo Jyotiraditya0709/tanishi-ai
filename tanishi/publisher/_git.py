@@ -61,6 +61,100 @@ def resolve_commit(repo: Path, ref: str) -> str:
     return oid
 
 
+# Where git looks for a short name, in git's own order (gitrevisions(7)). A tag or a local branch is tried before a
+# remote-tracking branch, so a short name such as "origin/main" can be shadowed by a ref a branch author controls.
+_DWIM_RULES = ("refs/{}", "refs/tags/{}", "refs/heads/{}", "refs/remotes/{}", "refs/remotes/{}/HEAD")
+_ROOT_REF = re.compile(r"^[A-Z][A-Z0-9_]*HEAD$")
+
+
+def _full_ref_commit(repo: Path, full: str) -> str | None:
+    """The commit the full ref name ``full`` points to, or None when there is no such ref."""
+    proc = git(repo, "show-ref", "--verify", "--", full, check=False)
+    line = proc.stdout.decode("utf-8", "surrogateescape").strip()
+    oid, sep, name = line.partition(" ")
+    if proc.returncode != 0 or not sep or name != full or not _OID.match(oid):
+        return None
+    return resolve_commit(repo, oid)
+
+
+def resolve_base(repo: Path, ref: str) -> tuple[str, str]:
+    """``(full ref name, commit id)`` of the base ref ``ref``, refusing a short name that several refs answer to.
+
+    A full object id is taken as itself. A name starting with ``refs/`` must be that exact ref. A short name is
+    looked up under every rule git itself uses; when more than one ref exists for it (a tag or a local branch called
+    ``origin/main`` next to ``refs/remotes/origin/main``), the base is ambiguous and this raises ``GitError``, since
+    a branch author could have created the other ref.
+    """
+    if not isinstance(ref, str) or not ref or ref.startswith("-") or any(c in ref for c in "\0\n"):
+        raise GitError(f"not a usable ref: {ref!r}")
+    if _OID.match(ref):
+        return ref, resolve_commit(repo, ref)
+    if ref.startswith("refs/"):
+        commit = _full_ref_commit(repo, ref)
+        if commit is None:
+            raise GitError(f"there is no ref {ref} here")
+        return ref, commit
+    found: dict[str, str] = {}
+    if _ROOT_REF.match(ref):
+        # HEAD, FETCH_HEAD and the like live in the git directory, outside refs/, and git tries them first.
+        path = git(repo, "rev-parse", "--git-path", ref).stdout.decode("utf-8", "surrogateescape").strip()
+        if ref == "HEAD" or (Path(repo) / path).is_file():
+            found[ref] = resolve_commit(repo, ref)
+    for rule in _DWIM_RULES:
+        full = rule.format(ref)
+        commit = _full_ref_commit(repo, full)
+        if commit is not None:
+            found[full] = commit
+    if not found:
+        raise GitError(f"{ref!r} does not name a commit here")
+    if len(found) > 1:
+        names = ", ".join(sorted(found))
+        raise GitError(f"the base ref {ref!r} is ambiguous: {names} all exist; pass the full ref name with --base")
+    ((full, commit),) = found.items()
+    return full, commit
+
+
+def merge_base(repo: Path, a: str, b: str) -> str | None:
+    """The best common ancestor of ``a`` and ``b``, or None when they share no history."""
+    proc = git(repo, "merge-base", a, b, check=False)
+    oid = proc.stdout.decode("ascii", "replace").strip()
+    if proc.returncode == 1 and not oid:
+        return None
+    if proc.returncode != 0 or not _OID.match(oid):
+        raise GitError(proc.stderr.decode("utf-8", "replace").strip() or "git merge-base failed")
+    return oid
+
+
+def commits_between(repo: Path, start: str, end: str) -> list[str]:
+    """Every commit reachable from ``end`` and not from ``start`` (``git rev-list start..end``)."""
+    out = git(repo, "rev-list", f"{start}..{end}").stdout.decode("ascii", "replace").split()
+    for oid in out:
+        if not _OID.match(oid):
+            raise GitError(f"git rev-list gave {oid!r}")
+    return out
+
+
+def paths_changed_by(repo: Path, commit: str) -> list[bytes]:
+    """Every path ``commit`` changes against each of its parents (all of its files for a root commit)."""
+    out = git(
+        repo, "diff-tree", "-r", "-m", "--root", "--no-renames", "--no-commit-id", "--name-only", "-z", commit
+    ).stdout
+    return [p for p in out.split(b"\0") if p]
+
+
+def hidden_tracked_files(repo: Path) -> list[str]:
+    """Tracked files ``git status`` does not look at: marked assume-unchanged or skip-worktree (``git ls-files -v``)."""
+    out = git(repo, "ls-files", "-v", "-z").stdout
+    hidden = []
+    for record in out.split(b"\0"):
+        if len(record) < 3 or record[1:2] != b" ":
+            continue
+        tag = record[:1]
+        if tag.islower() or tag == b"S":
+            hidden.append(record[2:].decode("utf-8", "replace"))
+    return hidden
+
+
 def commit_exists(repo: Path, oid: str) -> bool:
     if not _OID.match(oid):
         return False

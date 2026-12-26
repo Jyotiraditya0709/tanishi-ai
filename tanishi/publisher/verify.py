@@ -15,7 +15,11 @@ from tanishi.publisher._git import (
     GitError,
     ObjectStore,
     commit_exists,
+    commits_between,
     is_ancestor,
+    merge_base,
+    paths_changed_by,
+    resolve_base,
     resolve_commit,
     toplevel,
 )
@@ -75,7 +79,7 @@ def _verify(repo: Path, path: Path, base: str, result: Result) -> None:
         raise ReceiptError(f"schema is {r['schema']!r}, not {fmt.SCHEMA!r}")
     entry = fmt.check_entry_name(_field(r, "entry"))
     store = ObjectStore(root)
-    base_commit = resolve_commit(root, base)
+    _base_name, base_commit = resolve_base(root, base)
     manifest = fmt.load_manifest(store, base_commit, entry)
 
     candidate = _object(r, "candidate")
@@ -125,10 +129,13 @@ def _verify(repo: Path, path: Path, base: str, result: Result) -> None:
 
     # 3. The commits.
     head = resolve_commit(root, "HEAD")
+    in_history = False
     if not commit_exists(root, cand_commit):
         problems.append(f"candidate commit {cand_commit} is not in this clone")
     elif not is_ancestor(root, cand_commit, head):
         problems.append(f"candidate commit {cand_commit} is not HEAD or an ancestor of it")
+    else:
+        in_history = True
     if not commit_exists(root, base_arm):
         problems.append(f"baseline commit {base_arm} is not in this clone")
     elif not is_ancestor(root, base_arm, base_commit):
@@ -153,10 +160,14 @@ def _verify(repo: Path, path: Path, base: str, result: Result) -> None:
         problems.append(f"decision is {decision!r}, the gate's verdict means {want_decision!r}")
     fmt.parse_created(_field(r, "created"))
 
-    # 5. Attempts and the previous-hash chain over this entry's receipts.
+    # An acceptance vouches for the candidate's code only: everything committed after it must be receipts (D19).
+    if in_history and "accepted" in (decision, want_decision):
+        problems.extend(_code_after_candidate(root, cand_commit, head))
+
+    # 5. Attempts and the previous-hash chain over this entry's receipts, the base ref's included.
     fmt.attempt_of(r)
     _field(r, "previous")
-    history = _history(root, file, raw, r, entry)
+    history = _history(root, store, base_commit, head, file, raw, r, entry)
     fmt.check_history(history, entry)
 
 
@@ -176,25 +187,45 @@ def _compare_verdict(stored: dict[str, Any], expected: dict[str, Any]) -> list[s
     return problems
 
 
-def _history(root: Path, file: Path, raw: bytes, parsed: dict[str, Any], entry: str) -> list[tuple[str, bytes, Any]]:
-    """This entry's receipts under ``receipts/``, plus the one being verified if it lives elsewhere."""
-    history: list[tuple[str, bytes, Any]] = []
+def _code_after_candidate(root: Path, candidate: str, head: str) -> list[str]:
+    """Problems for every commit after ``candidate`` (up to ``head``) that changes anything but receipt files."""
+    problems = []
+    for commit in commits_between(root, candidate, head):
+        other = [p for p in paths_changed_by(root, commit) if not fmt.is_receipt_path(p)]
+        if other:
+            shown = ", ".join(p.decode("utf-8", "replace") for p in other[:5])
+            problems.append(
+                f"commit {commit[:12]} after the accepted candidate {candidate[:12]} changes {shown}"
+                + (f" and {len(other) - 5} more" if len(other) > 5 else "")
+                + "; an accepted receipt covers only its candidate's code, so only receipts may follow it"
+            )
+    return problems
+
+
+def _history(
+    root: Path,
+    store: ObjectStore,
+    base_commit: str,
+    head: str,
+    file: Path,
+    raw: bytes,
+    parsed: dict[str, Any],
+    entry: str,
+) -> list[tuple[str, bytes, Any]]:
+    """This entry's receipts: the base ref's, the ones under ``receipts/`` here, and the one being verified."""
     target = file.resolve()
-    seen_target = False
+    branch: dict[str, bytes] = {}
+    target_name = None
     for p in fmt.receipt_files(root):
         name = p.relative_to(root).as_posix()
         if p.resolve() == target:
-            seen_target = True
-            history.append((name, raw, parsed))
-            continue
-        data = p.read_bytes()
-        try:
-            other = fmt.loads(data, name)
-        except ReceiptError as exc:
-            # A receipt that cannot be read could hide an attempt, so the history cannot be checked.
-            raise ReceiptError(f"cannot read {name}, so the attempt history is unknown: {exc}") from None
-        if isinstance(other, dict) and other.get("entry") == entry:
-            history.append((name, data, other))
-    if not seen_target:
+            target_name = name
+            branch[name] = raw
+        else:
+            branch[name] = p.read_bytes()
+    fork_commit = merge_base(root, head, base_commit)
+    fork = fmt.receipt_blobs(store, fork_commit) if fork_commit else None
+    history = fmt.entry_history(branch, fmt.receipt_blobs(store, base_commit), entry, fork=fork)
+    if target_name is None:
         history.append((str(file), raw, parsed))
     return history

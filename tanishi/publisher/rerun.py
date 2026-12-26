@@ -22,7 +22,7 @@ from typing import Any
 
 from tanishi.observability.causal import verify_gain
 from tanishi.publisher import receipt as fmt
-from tanishi.publisher._git import ObjectStore, resolve_commit, toplevel
+from tanishi.publisher._git import ObjectStore, resolve_base, toplevel
 from tanishi.publisher.receipt import ReceiptError
 from tanishi.publisher.verify import DEFAULT_BASE, verify
 
@@ -73,7 +73,7 @@ def rerun(
     # Same interleaving as the original run, through the product's gate entry point.
     verify_gain(record, base_arm, cand, seeds)
     store = ObjectStore(root)
-    base_commit = resolve_commit(root, base)
+    _base_name, base_commit = resolve_base(root, base)
     new_base = [new[(base_arm, s)] for s in seeds]
     new_cand = [new[(cand, s)] for s in seeds]
     try:

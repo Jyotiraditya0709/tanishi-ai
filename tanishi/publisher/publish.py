@@ -15,7 +15,16 @@ from typing import Any
 
 from tanishi.observability.causal import verify_gain
 from tanishi.publisher import receipt as fmt
-from tanishi.publisher._git import GitError, ObjectStore, git, resolve_commit, toplevel
+from tanishi.publisher._git import (
+    GitError,
+    ObjectStore,
+    git,
+    hidden_tracked_files,
+    merge_base,
+    resolve_base,
+    resolve_commit,
+    toplevel,
+)
 from tanishi.publisher.receipt import ReceiptError
 from tanishi.publisher.verify import DEFAULT_BASE
 
@@ -54,7 +63,7 @@ def publish(
     try:
         store = ObjectStore(root)
         candidate = resolve_commit(root, "HEAD")
-        baseline = resolve_commit(root, base)
+        _base_name, baseline = resolve_base(root, base)
         manifest = fmt.load_manifest(store, baseline, entry)
     except (GitError, ReceiptError) as exc:
         raise PublishError(str(exc)) from None
@@ -75,7 +84,7 @@ def publish(
             "task_set": fmt.file_set_hash(store, baseline, manifest.task_set),
             "gate": fmt.file_set_hash(store, baseline, list(fmt.GATE_PATHS)),
         }
-        attempt, previous = _next_attempt(store, candidate, entry)
+        attempt, previous = _next_attempt(store, candidate, baseline, entry)
     except (GitError, ReceiptError) as exc:
         raise PublishError(str(exc)) from None
 
@@ -150,7 +159,17 @@ class _Recorder:
 
 
 def _require_clean(root: Path) -> None:
-    status = git(root, "status", "--porcelain=v1", "-z", "--untracked-files=no").stdout
+    # git status skips files flagged assume-unchanged or skip-worktree, so a change to one would be scored but not
+    # committed. A checkout with such flags cannot show that its files are the committed ones: refuse it.
+    hidden = hidden_tracked_files(root)
+    if hidden:
+        raise PublishError(
+            f"tracked files are hidden from git status by --assume-unchanged or --skip-worktree "
+            f"({', '.join(hidden[:5])}); the scored code might not be the committed code. "
+            "Clear the flags (git update-index --no-assume-unchanged / --no-skip-worktree) and publish again"
+        )
+    # An fsmonitor may report a file as unchanged without git looking at it; ask git to look.
+    status = git(root, "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z", "--untracked-files=no").stdout
     if status.strip(b"\0"):
         changed = [e[3:].decode("utf-8", "replace") for e in status.split(b"\0") if len(e) > 3]
         raise PublishError(
@@ -159,25 +178,19 @@ def _require_clean(root: Path) -> None:
         )
 
 
-def _next_attempt(store: ObjectStore, head: str, entry: str) -> tuple[int, str | None]:
-    """The next attempt number for ``entry`` and the sha256 of the latest receipt, from the receipts at ``head``."""
-    prefix = (fmt.RECEIPTS_DIR + "/").encode()
-    files = {
-        path: e.oid
-        for path, e in store.tree(head).items()
-        if e.type == "blob" and path.startswith(prefix) and path.endswith(b".json")
-    }
-    blobs = store.read_blobs(files.values())
-    history = []
-    for path, oid in sorted(files.items()):
-        name = path.decode("utf-8", "replace")
-        data = blobs[oid]
-        try:
-            parsed = fmt.loads(data, name)
-        except ReceiptError as exc:
-            raise ReceiptError(f"cannot read {name}, so the attempt history is unknown: {exc}") from None
-        if isinstance(parsed, dict) and parsed.get("entry") == entry:
-            history.append((name, data, parsed))
+def _next_attempt(store: ObjectStore, head: str, base: str, entry: str) -> tuple[int, str | None]:
+    """The next attempt number for ``entry`` and the sha256 of the latest receipt.
+
+    The history is the receipts at ``head`` together with those at the base ref, which a branch may not drop or
+    change (verify refuses that), so the count continues from the base ref's attempts.
+    """
+    fork = merge_base(store.repo, head, base)
+    history = fmt.entry_history(
+        fmt.receipt_blobs(store, head),
+        fmt.receipt_blobs(store, base),
+        entry,
+        fork=fmt.receipt_blobs(store, fork) if fork else None,
+    )
     by_attempt = fmt.check_history(history, entry)
     if not by_attempt:
         return 1, None

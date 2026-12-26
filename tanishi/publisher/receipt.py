@@ -302,6 +302,59 @@ def receipt_files(root: Path) -> list[Path]:
     return sorted(p for p in top.rglob("*.json") if p.is_file())
 
 
+def is_receipt_path(path: bytes | str) -> bool:
+    """A ``.json`` file under ``receipts/``, at any depth (repo-relative, ``/``-separated)."""
+    p = path.decode("utf-8", "surrogateescape") if isinstance(path, bytes) else path
+    return p.startswith(RECEIPTS_DIR + "/") and p.endswith(".json")
+
+
+def receipt_blobs(store: ObjectStore, commit: str) -> dict[str, bytes]:
+    """The bytes of every receipt blob in the tree of ``commit``, by repo path.
+
+    A symlink counts too, with its target as content: it is not JSON, so the history it sits in is refused rather
+    than read past.
+    """
+    files = {
+        path.decode("utf-8", "surrogateescape"): e.oid
+        for path, e in store.tree(commit).items()
+        if e.type == "blob" and is_receipt_path(path)
+    }
+    blobs = store.read_blobs(files.values())
+    return {path: blobs[oid] for path, oid in files.items()}
+
+
+def entry_history(
+    branch: dict[str, bytes],
+    base: dict[str, bytes],
+    entry: str,
+    *,
+    fork: dict[str, bytes] | None = None,
+) -> list[tuple[str, bytes, Any]]:
+    """The receipts of ``entry``: the base ref's, which are expected values, plus the ones the branch adds.
+
+    ``branch`` and ``base`` map receipt paths to their bytes on the branch and at the base ref; ``fork`` is the same
+    at the commit where the branch left the base (their merge base), when there is one. A branch may only add
+    receipts: one that changes a receipt the base ref holds, or deletes a receipt it had when it forked, is refused,
+    so a branch cannot drop or relabel an earlier attempt and start its count again. A base receipt the branch does
+    not have still counts, so the attempt history is never shorter than the base ref's.
+    """
+    for path, data in sorted(base.items()):
+        if path in branch and branch[path] != data:
+            raise ReceiptError(f"the branch changes {path}, a receipt on the base ref; a branch may only add receipts")
+        if path not in branch and fork is not None and fork.get(path) == data:
+            raise ReceiptError(f"the branch deletes {path}, a receipt on the base ref; a branch may only add receipts")
+    history: list[tuple[str, bytes, Any]] = []
+    for path, data in sorted({**branch, **base}.items()):
+        try:
+            parsed = loads(data, path)
+        except ReceiptError as exc:
+            # A receipt that cannot be read could hide an attempt, so the history cannot be checked.
+            raise ReceiptError(f"cannot read {path}, so the attempt history is unknown: {exc}") from None
+        if isinstance(parsed, dict) and parsed.get("entry") == entry:
+            history.append((path, data, parsed))
+    return history
+
+
 def attempt_of(receipt: Any) -> int:
     attempt = receipt.get("attempt") if isinstance(receipt, dict) else None
     if not is_int(attempt) or attempt < 1:
