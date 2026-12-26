@@ -1,0 +1,13 @@
+# Plain updates
+
+Newest first. One short entry after each merged entry, written for the owner, without jargon.
+
+## 2026-12-24: the run can now restart itself
+- When a session ends, `build/run_swarm.sh` starts a new one that picks up from `build/RESUME.md`. It waits out usage
+  limits and stops by itself if three sessions in a row make no progress, leaving the reason in build/RUN_STOPPED.md.
+- Built and merged so far: the safety switch (F01), honest tool failures (F02), the loop runner (F05) and private web
+  search (F08). None is marked passing yet: each still needs a fresh check by someone who did not build it, and F09's
+  test-strength check.
+- Next: F09's exam, then F05's two cheat holes, then the independent checks of F01, F02 and F08.
+- Waiting on you: the two Warden patches, the vault user, branch protection. The run keeps going without them and parks
+  those parts.

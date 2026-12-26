@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
+from tanishi.core.privacy import web_block_reason
 from tanishi.tools.registry import ToolDefinition, ToolFailure
 
 
@@ -119,6 +120,8 @@ async def scan_github_trending(topic: str = "ai-agent", language: str = "", max_
     Scan GitHub for trending repositories related to a topic.
     Uses GitHub's search API (no auth needed for basic queries).
     """
+    if blocked := web_block_reason("GitHub scan"):
+        return ToolFailure(blocked)
     try:
         query_parts = [topic]
         if language:

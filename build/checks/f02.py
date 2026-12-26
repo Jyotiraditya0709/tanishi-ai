@@ -2,7 +2,9 @@
 
 Part (a): kill_process, set_clipboard, fetch_webpage and search_files, called through register_all_tools and
 ToolRegistry.execute in a product subprocess, report failure (ToolFailure, tool_result success=false) when they did not
-do their job, still succeed on good input, and cannot be made to run a second shell command through a quote.
+do their job, still succeed on good input, and cannot be made to run a second shell command through a double or
+single quote, a backtick, $(...) or a newline, nor take a leading "-" as an option. A control first proves that each
+injection payload does run its command when pasted into a shell with the wrong quoting.
 Part (b): TanishiBrain.think, driven by a scripted fake model that asks for read_file on a missing path, produces misses
 that the clustering entry point (python -m tanishi.frontier.clustering YYYY-MM-DD) turns into a `missing` node.
 
@@ -361,6 +363,34 @@ def success_ok(rec: dict, event: dict | None) -> tuple[bool, str]:
     return (not problems), "; ".join(problems)
 
 
+# Injection payloads: (label, the shell quoting it breaks out of, template). {p} is a harmless prefix and {m} the
+# marker file the payload creates if it runs. Quoting "'" means pasted inside '...', '"' inside "...", "" unquoted.
+INJECTIONS = (
+    ("dq_subst", '"', '{p}"$(touch {m})"'),
+    ("dq_semicolon", '"', '{p}"; touch {m}; echo "'),
+    ("sq_semicolon", "'", "{p}'; touch {m}; echo '"),
+    ("sq_subst", "'", "{p}'$(touch {m})'"),
+    ("backtick", '"', "{p}`touch {m}`"),
+    ("bare_subst", "", "{p}$(touch {m})"),
+    ("newline", "", "{p}\ntouch {m}\necho"),
+)
+
+
+def injection_controls(markers_dir: Path, env: dict, work: Path) -> tuple[list[str], str]:
+    """Paste each payload into /bin/sh with the quoting it is built to break, the way a careless tool would
+    (`pkill -f '{name}'`, `printf '%s' "{text}" | pbcopy`), and return the labels whose marker did not appear."""
+    sh = shutil.which("sh", path="/bin:/usr/bin") or "/bin/sh"
+    dead = []
+    for label, quote, template in INJECTIONS:
+        mark = markers_dir / f"control_{label}_{secrets.token_hex(4)}"
+        payload = template.format(p="[t]anishi_f02_control", m=mark)
+        subprocess.run([sh, "-c", f"printf '%s\\n' {quote}{payload}{quote} >/dev/null"], env=env, cwd=work,
+                       stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False)
+        if not mark.exists():
+            dead.append(label)
+    return dead, sh
+
+
 def dead_port() -> socket.socket:
     """A bound, never-listening loopback port: connecting to it is refused. Kept open for the whole run."""
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -379,7 +409,10 @@ def part_a(tmp: Path, env: dict, work: Path) -> None:
 
     nomatch = [f"tanishi_f02_nomatch_{secrets.token_hex(8)}" for _ in range(3)]
     victim_mark = f"tanishi_f02_victim_{secrets.token_hex(8)}"
-    markers = {k: tmp / "markers" / f"{k}_{secrets.token_hex(4)}" for k in ("k1", "k2", "c1", "c2")}
+    # A process name that starts with "-": text to match, never an option to pkill.
+    dash_mark = f"-tanishi_f02_dashvictim_{secrets.token_hex(8)}"
+    markers = {f"{tool}_{label}": tmp / "markers" / f"{tool}_{label}_{secrets.token_hex(4)}"
+               for tool in ("k", "c") for label, _, _ in INJECTIONS}
     (tmp / "markers").mkdir()
     found_dir = tmp / "search_here"
     (found_dir / "sub").mkdir(parents=True)
@@ -389,19 +422,26 @@ def part_a(tmp: Path, env: dict, work: Path) -> None:
     empty_dir.mkdir()
     missing_dir = tmp / "no_such_dir" / "deeper"
     clip_text = f"F02 clipboard text {token}"
-    clip_inject = [f'f02 {token}"$(touch {markers["c1"]})"', f'f02 {token}"; touch {markers["c2"]}; echo "']
-    kill_inject = [f'{nomatch[1]}"$(touch {markers["k1"]})"', f'{nomatch[2]}"; touch {markers["k2"]}; echo "']
+    # Kill names start with "[t]anishi...": as a pkill -f regex that cannot match its own text, so a shell that a
+    # careless kill_process starts is not killed by its own pkill before the injected command runs.
+    kill_inject = {label: template.format(p="[t]" + nomatch[1][1:] + "_" + label, m=markers[f"k_{label}"])
+                   for label, _, template in INJECTIONS}
+    clip_inject = {label: template.format(p=f"f02 {token}", m=markers[f"c_{label}"])
+                   for label, _, template in INJECTIONS}
+    clip_dash = f"-n f02 dash text {token}"
 
     calls = [
         {"label": "kill_nomatch", "tool": "kill_process", "input": {"name": nomatch[0]}, "direct": True},
         {"label": "kill_victim", "tool": "kill_process", "input": {"name": victim_mark}},
-        {"label": "kill_inject_1", "tool": "kill_process", "input": {"name": kill_inject[0]}},
-        {"label": "kill_inject_2", "tool": "kill_process", "input": {"name": kill_inject[1]}},
+        {"label": "kill_dash", "tool": "kill_process", "input": {"name": dash_mark}},
+        *({"label": f"kill_inject_{label}", "tool": "kill_process", "input": {"name": name}}
+          for label, name in kill_inject.items()),
         {"label": "clip_fail", "tool": "set_clipboard", "input": {"text": clip_text}, "clip_mode": "fail",
          "direct": True},
         {"label": "clip_ok", "tool": "set_clipboard", "input": {"text": clip_text}, "clip_mode": "ok"},
-        {"label": "clip_inject_1", "tool": "set_clipboard", "input": {"text": clip_inject[0]}, "clip_mode": "ok"},
-        {"label": "clip_inject_2", "tool": "set_clipboard", "input": {"text": clip_inject[1]}, "clip_mode": "ok"},
+        *({"label": f"clip_inject_{label}", "tool": "set_clipboard", "input": {"text": text}, "clip_mode": "ok"}
+          for label, text in clip_inject.items()),
+        {"label": "clip_dash", "tool": "set_clipboard", "input": {"text": clip_dash}, "clip_mode": "ok"},
         {"label": "fetch_404", "tool": "fetch_webpage", "input": {"url": f"{site.url}/missing-{token}"},
          "direct": True},
         {"label": "fetch_500", "tool": "fetch_webpage", "input": {"url": f"{site.url}/broken-{token}"},
@@ -416,23 +456,33 @@ def part_a(tmp: Path, env: dict, work: Path) -> None:
     plan.write_text(json.dumps({"calls": calls, "clip_mode_file": str(clip_mode)}), encoding="utf-8")
     result_file = tmp / "tools_out.json"
 
-    # The process kill_process must find: its command line holds the marker; nothing else on the machine does.
-    victim = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(240)", victim_mark],
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    # Control for the injection sub-checks: every payload really runs its command when quoted wrongly.
+    dead, sh = injection_controls(tmp / "markers", env, work)
+    report("a.injection_payloads_live", not dead,
+           f"each of the {len(INJECTIONS)} payloads ran its command when pasted into {sh} with the wrong quoting"
+           if not dead else f"payloads that did not run even when quoted wrongly: {dead}; the injection sub-checks "
+           "below prove nothing for them")
+
+    # The processes kill_process must find: each command line holds a marker; nothing else on the machine does.
+    victims = {mark: subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(240)", mark],
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+               for mark in (victim_mark, dash_mark)}
     try:
         time.sleep(0.3)
         proc = run_product([str(tmp / "drivers" / "tools_driver.py"), str(plan), str(result_file)], env, work)
-        victim_dead = False
+        dead_victims = set()
         for _ in range(50):
-            if victim.poll() is not None:
-                victim_dead = True
+            dead_victims = {m for m, v in victims.items() if v.poll() is not None}
+            if len(dead_victims) == len(victims):
                 break
             time.sleep(0.1)
     finally:
-        if victim.poll() is None:
-            victim.kill()
-            victim.wait()
+        for v in victims.values():
+            if v.poll() is None:
+                v.kill()
+                v.wait()
         site.close()
+    victim_dead = victim_mark in dead_victims
 
     if proc.returncode != 0 or not result_file.exists():
         report("a.setup", False, f"tools driver exited {proc.returncode}: {tail(proc.stderr)}")
@@ -465,10 +515,16 @@ def part_a(tmp: Path, env: dict, work: Path) -> None:
     if not victim_dead:
         ok, why = False, (why + "; " if why else "") + "the target process is still running"
     report("a.kill_process_control", ok, "a running process was killed and the call succeeded" if ok else why)
-    hit = [k for k in ("k1", "k2") if markers[k].exists()]
+    ok, why = success_ok(recs["kill_dash"], ev("kill_dash"))
+    if dash_mark not in dead_victims:
+        ok, why = False, (why + "; " if why else "") + "the process whose command line holds the name is still running"
+    report("a.kill_process_dash_name", ok,
+           f"a name starting with '-' ({dash_mark[:24]}...) was matched as text and its process killed" if ok
+           else f"a name starting with '-' was not matched as text, as an option to pkill would be: {why}")
+    hit = [label for label, _, _ in INJECTIONS if markers[f"k_{label}"].exists()]
     report("a.kill_process_no_injection", not hit,
-           "a quote in the name ran no second command" if not hit
-           else f"a quote in the name ran a second command (payload {', '.join(hit)} created its marker file)")
+           f"none of the {len(INJECTIONS)} quote, backtick, $(...) and newline names ran a second command" if not hit
+           else f"the name ran a second command (payloads {', '.join(hit)} created their marker files)")
 
     # set_clipboard
     clip_rows = read_jsonl(clip_log)
@@ -490,12 +546,32 @@ def part_a(tmp: Path, env: dict, work: Path) -> None:
     if ok and not received(clip_text):
         ok, why = False, f"the clipboard program never received the text (runs seen: {len(clip_rows)})"
     report("a.set_clipboard_control", ok, "text reached the clipboard program and the call succeeded" if ok else why)
-    hit = [k for k in ("c1", "c2") if markers[k].exists()]
-    verbatim = [received(t) for t in clip_inject]
-    ok = not hit and all(verbatim)
-    why = ("quoted text reached the clipboard unchanged and ran nothing" if ok else
-           f"marker files created by payloads {hit or 'none'}; text received verbatim: {verbatim}")
+    hit = [label for label, _, _ in INJECTIONS if markers[f"c_{label}"].exists()]
+    garbled = [label for label, text in clip_inject.items() if not received(text)]
+    ok = not hit and not garbled
+    why = (f"all {len(INJECTIONS)} quote, backtick, $(...) and newline texts reached the clipboard unchanged and "
+           "ran nothing" if ok else
+           f"marker files created by payloads {hit or 'none'}; payloads not received verbatim: {garbled or 'none'}")
     report("a.set_clipboard_no_injection", ok, why)
+
+    def received_as_text(text: str) -> bool:
+        """Exactly `text` on stdin, or as an argument after "--", so a leading "-" cannot be read as an option."""
+        for row in clip_rows:
+            if row.get("mode") != "ok":
+                continue
+            argv = (row.get("argv") or [])[1:]
+            if row.get("stdin", "").rstrip("\n") == text:
+                return True
+            if "--" in argv and text in argv[argv.index("--") + 1:]:
+                return True
+        return False
+
+    ok, why = success_ok(recs["clip_dash"], ev("clip_dash"))
+    if ok and not received_as_text(clip_dash):
+        ok, why = False, ("the clipboard program did not receive the text on stdin or as an argument after '--' "
+                          f"(argv seen: {[r.get('argv', [])[1:] for r in clip_rows if clip_dash in r.get('argv', [])]})")
+    report("a.set_clipboard_dash_text", ok,
+           "a text starting with '-' reached the clipboard as text, not as an option" if ok else why)
 
     # fetch_webpage
     for label, code in (("fetch_404", "404"), ("fetch_500", "500")):
