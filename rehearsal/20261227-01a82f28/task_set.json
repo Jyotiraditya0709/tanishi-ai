@@ -1,0 +1,8 @@
+{
+  "kind": "rehearsal",
+  "need_id": "need-20261227-67e7cef007e84edc",
+  "source": "heldout-dir",
+  "heldout_sha256": "f32bdd67bc1889046ed3f2d1467e4767744a5ae8701b72fa0ec2a3b9ada609dc",
+  "tasks": 5,
+  "rule": "F03 folder hash: sha256 of '<sha256>  <path>\\n' per file, sorted"
+}

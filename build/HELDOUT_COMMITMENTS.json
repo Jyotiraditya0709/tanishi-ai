@@ -1,5 +1,9 @@
 {
   "commitments": {
+    "need-20261227-67e7cef007e84edc": {
+      "source": "heldout-dir",
+      "sha256": "f32bdd67bc1889046ed3f2d1467e4767744a5ae8701b72fa0ec2a3b9ada609dc"
+    },
     "F05": {
       "source": "git",
       "commit": "a8ec60c3e3674da3a45d87bcbc5ced9132dedc76",
