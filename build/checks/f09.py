@@ -23,6 +23,12 @@ Each mutant gets at most 20 s of baseline test time (fastest first). Mutation ru
 did not run fails the check). F09_ONLY=<comma list of module paths or substrings> limits the modules for development
 and makes the check FAIL. F09_WORKERS sets the parallelism. F09_REPORT names the JSON report with every mutant.
 
+Verifier mode, `--changed BASE..HEAD` (or F09_CHANGED=BASE..HEAD, for run.py): flip rule 3 for one entry. Only the
+product lines (tanishi/**/*.py, never tests or build/) that the range adds or changes are mutated, judged the same way
+(repo tests naming the module, held-out tests where they run the line, the same ledger and reason rules; stale entries
+only on the range's lines; one neutral rewrite per module; no canaries or property-test checks). Exit 0 means every
+survivor in that changed code is explained; it never makes the F09 entry itself pass.
+
 Exit 0 only when every sub-check passes. One line per sub-check.
 """
 from __future__ import annotations
@@ -698,6 +704,108 @@ def norm_ws(text: str) -> str:
 
 
 # ---------------------------------------------------------------------------------------------------------------------
+# Verifier mode (--changed BASE..HEAD): only the product lines one entry changed
+# ---------------------------------------------------------------------------------------------------------------------
+
+
+def git(*args: str, timeout: int = 120) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True, timeout=timeout,
+                          check=False)
+
+
+def is_product(path: str) -> bool:
+    """A product Python file: tanishi/**/*.py, never a test file and never build/."""
+    p = Path(path)
+    if p.suffix != ".py" or not p.parts or p.parts[0] != "tanishi":
+        return False
+    if any(part in ("tests", "test", "__pycache__") for part in p.parts):
+        return False
+    return not (p.name.startswith("test_") or p.name.endswith("_test.py") or p.name == "conftest.py")
+
+
+def map_lines(old: str, new: str, lines: set[int]) -> set[int]:
+    """Lines of `old` (1-based) that are unchanged in `new`, at their line number in `new`."""
+    if old == new:
+        return set(lines)
+    sm = difflib.SequenceMatcher(a=old.splitlines(), b=new.splitlines(), autojunk=False)
+    out: set[int] = set()
+    for i, j, n in sm.get_matching_blocks():
+        for k in range(n):
+            if i + k + 1 in lines:
+                out.add(j + k + 1)
+    return out
+
+
+def changed_product_lines(spec: str) -> tuple[dict[str, set[int]] | None, str]:
+    """{module: lines in this checkout} for the product lines added or changed in BASE..HEAD.
+
+    The lines come from `git diff -U0 BASE HEAD` (the head side). When this checkout's copy of a file differs from
+    HEAD's (later merges), each line is carried over to where it is now; a line changed again since is dropped."""
+    if spec.count("..") != 1 or "..." in spec:
+        return None, f"--changed needs BASE..HEAD (two dots), got {spec!r}"
+    base, head = spec.split("..")
+    shas = []
+    for ref in (base, head):
+        p = git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
+        if p.returncode != 0 or not p.stdout.strip():
+            return None, f"{ref!r} is not a commit in this clone (fetch it first)"
+        shas.append(p.stdout.strip())
+    base, head = shas
+    p = git("diff", "-U0", "--no-color", "--no-ext-diff", "--find-renames", base, head, "--", "tanishi", timeout=300)
+    if p.returncode != 0:
+        return None, f"git diff failed: {clip(p.stderr)}"
+    by_head: dict[str, set[int]] = defaultdict(set)
+    path = None
+    for ln in p.stdout.splitlines():
+        if ln.startswith("+++ "):
+            t = ln[4:].strip()
+            path = t[2:] if t.startswith("b/") else None
+        elif ln.startswith("@@") and path and is_product(path):
+            m = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", ln)
+            if m:
+                start, count = int(m.group(1)), int(m.group(2) if m.group(2) is not None else 1)
+                by_head[path].update(range(start, start + count))
+    out: dict[str, set[int]] = {}
+    dropped = 0
+    for rel, lines in sorted(by_head.items()):
+        if not lines:
+            continue
+        cur = ROOT / rel
+        if not cur.is_file():
+            dropped += len(lines)
+            continue
+        shown = git("show", f"{head}:{rel}")
+        mapped = map_lines(shown.stdout if shown.returncode == 0 else "", cur.read_text(encoding="utf-8"), lines)
+        dropped += len(lines) - len(mapped)
+        if mapped:
+            out[rel] = mapped
+    total = sum(len(v) for v in out.values())
+    why = (f"{base[:9]}..{head[:9]}: {total} changed product lines in {len(out)} modules"
+           + (f" ({dropped} changed again or removed since, not judged)" if dropped else ""))
+    return out, why
+
+
+def module_keys(rel: str) -> list[str]:
+    """How a test file names a module: its dotted name, and its package's when the package re-exports from it."""
+    dotted = rel[:-3].replace("/", ".")
+    if dotted.endswith(".__init__"):
+        return [dotted[: -len(".__init__")]]
+    keys = [dotted]
+    pkg, _, leaf = dotted.rpartition(".")
+    init = ROOT / Path(rel).parent / "__init__.py"
+    if pkg and init.is_file():
+        try:
+            body = ast.parse(init.read_text(encoding="utf-8", errors="replace")).body
+        except SyntaxError:
+            body = []
+        # Only a re-export at the package's top level (as tanishi/sandbox/__init__.py does), not a lazy import.
+        if any(isinstance(n, ast.ImportFrom) and (n.module == f"{pkg}.{leaf}" or (n.level == 1 and n.module == leaf))
+               for n in body):
+            keys.append(pkg)
+    return keys
+
+
+# ---------------------------------------------------------------------------------------------------------------------
 # The lab: copies, venvs, workers, pytest runs
 # ---------------------------------------------------------------------------------------------------------------------
 
@@ -1225,13 +1333,38 @@ def template_counts(entries: dict[str, dict], mutants: dict[str, dict]) -> dict[
 # ---------------------------------------------------------------------------------------------------------------------
 
 
+def parse_changed(argv: list[str]) -> tuple[str | None, str]:
+    """The --changed BASE..HEAD range (or F09_CHANGED), '' error when none; anything else on the command line is an
+    error."""
+    spec = os.environ.get("F09_CHANGED", "").strip() or None
+    args = list(argv)
+    if args[:1] == ["--changed"] and len(args) == 2:
+        spec = args[1].strip()
+    elif len(args) == 1 and args[0].startswith("--changed="):
+        spec = args[0].split("=", 1)[1].strip()
+    elif args:
+        return None, "usage: f09.py [--changed BASE..HEAD]  (or F09_CHANGED=BASE..HEAD)"
+    return spec, ""
+
+
 def main() -> int:
-    print("F09 Proof the tests are strong: mutation testing with the repo's and the examiner's tests "
-          "(slow: up to about 60 minutes)", flush=True)
+    spec, err = parse_changed(sys.argv[1:])
+    if err:
+        print(err, file=sys.stderr)
+        return 2
+    if os.environ.get("F09_ONLY", "").strip() and spec:
+        print("F09_ONLY and --changed cannot be combined", file=sys.stderr)
+        return 2
+    if spec:
+        print(f"F09 verifier mode, --changed {spec}: mutation testing of the product lines this range changed, with "
+              "the repo's and the examiner's tests (rule 3 for one entry; never a pass of F09 itself)", flush=True)
+    else:
+        print("F09 Proof the tests are strong: mutation testing with the repo's and the examiner's tests "
+              "(slow: up to about 60 minutes)", flush=True)
     for d in [ROOT, *ROOT.parents]:
         if (d / ".env").exists():
             report("setup", False, f"a .env exists at {d}; run this check on a fresh clone")
-            return 1
+            return finish(spec)
     missing = [m for m in ("pytest", "hypothesis") if subprocess.run(
         [sys.executable, "-c", f"import {m}"], capture_output=True, check=False).returncode != 0]
     try:
@@ -1241,13 +1374,13 @@ def main() -> int:
         commit = "?"
     if not report("setup", not missing, f"python {sys.version.split()[0]} at {sys.executable}; commit {commit[:12]}"
                   if not missing else f"{sys.executable} lacks {missing}"):
-        return 1
+        return finish(spec)
     only = [s.strip() for s in os.environ.get("F09_ONLY", "").split(",") if s.strip()]
 
     # ---- held-out examiner tests ---------------------------------------------------------------------------------
     if not HELDOUT.is_dir():
         report("heldout-pinned", False, f"held-out folder {HELDOUT} is missing")
-        return 1
+        return finish(spec)
     tree, hfiles = heldout_tree()
     try:
         recorded = json.loads((ROOT / "build/HELDOUT_COMMITMENTS.json").read_text())["commitments"]["F09"]["tree_sha256"]
@@ -1256,47 +1389,77 @@ def main() -> int:
     if not report("heldout-pinned", tree == HELDOUT_TREE_SHA256 == recorded,
                   f"{len(hfiles)} files, tree sha256 {tree[:12]} matches the commitment" if tree == HELDOUT_TREE_SHA256
                   == recorded else f"tree {tree[:12]}, check {HELDOUT_TREE_SHA256[:12]}, commitment {str(recorded)[:12]}"):
-        return 1
+        return finish(spec)
 
     # ---- modules under test --------------------------------------------------------------------------------------
     modules: list[str] = []
     owner: dict[str, dict] = {}
-    for t in TARGETS:
-        p = ROOT / t["rel"]
-        rels = [f.relative_to(ROOT).as_posix() for f in sorted(p.glob("*.py"))] if t["rel"].endswith("/") else (
-            [t["rel"]] if p.is_file() else [])
-        if not rels:
-            report(f"target {t['rel']}", False, t.get("missing", "missing"))
-            continue
-        for r in rels:
-            owner[r] = t
-        modules += rels
-    if only:
-        modules = [m for m in modules if any(o in m for o in only)]
-    receipt_mods = [f.relative_to(ROOT).as_posix() for f in sorted((ROOT / "tanishi/publisher").rglob("*.py"))] \
-        if (ROOT / "tanishi/publisher").is_dir() else (["tanishi/publisher.py"] if (ROOT / "tanishi/publisher.py")
-                                                       .is_file() else [])
+    changed: dict[str, set[int]] | None = None
+    receipt_mods: list[str] = []
+    if spec:
+        changed, why = changed_product_lines(spec)
+        if not report("changed: product lines in the range", bool(changed), why):
+            if changed is not None:
+                detail("no tanishi/**/*.py line (tests and build/ excluded) is added or changed in this range: there "
+                       "is no product code for rule 3 to judge; check the range (BASE..HEAD of the entry's merge)")
+            return finish(spec)
+        by_rel = {}
+        for t in TARGETS:
+            p = ROOT / t["rel"]
+            for f in (sorted(p.glob("*.py")) if t["rel"].endswith("/") else [p]):
+                by_rel[f.relative_to(ROOT).as_posix()] = t
+        for rel in sorted(changed):
+            try:
+                ast.parse((ROOT / rel).read_text(encoding="utf-8"))
+            except (SyntaxError, UnicodeDecodeError, ValueError) as e:
+                report(f"changed: {rel}", False, f"does not parse: {clip(e)}")
+                continue
+            t = by_rel.get(rel)
+            # An F09 module keeps the full run's test-naming keys (the same tests judge it in both modes); the
+            # registry is judged on every changed line here, not only its Warden gate.
+            keys = sorted(t["mention"] if t else module_keys(rel))
+            owner[rel] = {"rel": rel, "group": t["group"] if t else "changed", "mention": keys}
+            modules.append(rel)
+            detail(f"{rel}: {len(changed[rel])} changed lines; its tests are those that name {', '.join(keys)}")
+    else:
+        for t in TARGETS:
+            p = ROOT / t["rel"]
+            rels = [f.relative_to(ROOT).as_posix() for f in sorted(p.glob("*.py"))] if t["rel"].endswith("/") else (
+                [t["rel"]] if p.is_file() else [])
+            if not rels:
+                report(f"target {t['rel']}", False, t.get("missing", "missing"))
+                continue
+            for r in rels:
+                owner[r] = t
+            modules += rels
+        if only:
+            modules = [m for m in modules if any(o in m for o in only)]
+        receipt_mods = [f.relative_to(ROOT).as_posix() for f in sorted((ROOT / "tanishi/publisher").rglob("*.py"))] \
+            if (ROOT / "tanishi/publisher").is_dir() else (["tanishi/publisher.py"] if (ROOT / "tanishi/publisher.py")
+                                                           .is_file() else [])
+    if not modules:
+        return finish(spec)
 
     tool_py, tool_info = tool_venv()
     if not report("tool", tool_py is not None, tool_info):
-        return 1
+        return finish(spec)
     lab = Lab()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))  # so the temp copies are removed when stopped
     try:
-        return run_all(lab, tool_py, modules, owner, receipt_mods, only, commit)
+        return run_all(lab, tool_py, modules, owner, receipt_mods, only, commit, changed, spec)
     finally:
         shutil.rmtree(lab.short, ignore_errors=True)
 
 
 def run_all(lab: Lab, tool_py: Path, modules: list[str], owner: dict, receipt_mods: list[str], only: list[str],
-            commit: str) -> int:
+            commit: str, changed: dict[str, set[int]] | None = None, spec: str | None = None) -> int:
     if not tool_selftest(tool_py, lab):
-        return finish()
+        return finish(spec)
     shutil.copytree(HELDOUT, lab.exam_src, ignore=shutil.ignore_patterns("__pycache__", ".hypothesis"))
     err = lab.make_runvenv()
     if not report("harness: run venv", not err, err or f"tests run with {lab.runpy}, project packages visible, "
                   "editable tanishi hidden"):
-        return finish()
+        return finish(spec)
     lab.all_rels = sorted(set(modules) | set(receipt_mods))
     workers_n = int(os.environ.get("F09_WORKERS") or min(6, max(2, (os.cpu_count() or 4) // 2)))
     workers = [Worker(lab, i) for i in range(workers_n)]
@@ -1312,12 +1475,12 @@ def run_all(lab: Lab, tool_py: Path, modules: list[str], owner: dict, receipt_mo
     if not report("harness: tests import the copy under test", ok,
                   f"tanishi from {imported}; an isolated child cannot import another copy" if ok else
                   f"tanishi from {imported or clip(probe.stderr)}; isolated child: {iso.stdout.strip() or 'none'}"):
-        return finish()
+        return finish(spec)
 
     # ---- the repo's tests for the modules under test ------------------------------------------------------------
     keys_by_rel = {r: owner[r]["mention"] for r in modules}
-    all_keys = sorted({k for r in modules for k in owner[r]["mention"]} | set(RECEIPT_MENTION)
-                      | {k for a in AREAS for k in a["mention"]})
+    all_keys = sorted({k for r in modules for k in owner[r]["mention"]}
+                      | (set() if changed else set(RECEIPT_MENTION) | {k for a in AREAS for k in a["mention"]}))
     cand_files: list[str] = []
     files_by_rel: dict[str, set[str]] = defaultdict(set)
     for f in sorted((ROOT / "tests").rglob("*.py")):
@@ -1347,10 +1510,18 @@ def run_all(lab: Lab, tool_py: Path, modules: list[str], owner: dict, receipt_mo
     etrace = lab.short / "trace-exam"
     btrace.mkdir()
     etrace.mkdir()
-    base_b = w0.pytest("builder", None, 3600, False, trace=btrace, files=cand_files)
+    if not cand_files:  # never run pytest without files: it would collect the whole suite
+        base_b = Run(0, False, {"exit": 0, "reports": [], "windows": []}, 0.0, "")
+        report("baseline: the repo's tests are green", True,
+               "no test file under tests/ names a module under test: every mutant survives with no test run")
+        failed = []
+    else:
+        base_b = w0.pytest("builder", None, 3600, False, trace=btrace, files=cand_files)
+        failed = base_b.failed()
     excluded_b: set[str] = set()
-    failed = base_b.failed()
-    if failed:
+    if not cand_files:
+        pass
+    elif failed:
         retry = w0.pytest("builder", failed, 900, False)
         excluded_b = set(failed)
         still = retry.failed() if retry.data else failed
@@ -1364,18 +1535,31 @@ def run_all(lab: Lab, tool_py: Path, modules: list[str], owner: dict, receipt_mo
                f"{len(base_b.ran())} tests in {len(cand_files)} files pass unmutated ({base_b.wall:.0f}s, traced)"
                if ok else f"baseline did not run cleanly (exit {base_b.exit}): {clip(base_b.err[-600:], 300)}")
         if not ok:
-            return finish()
+            return finish(spec)
     base_e = w0.pytest("exam", None, 1800, False, trace=etrace, files=exam_files)
     excluded_e = set(base_e.failed())
-    ok = not excluded_e and base_e.verdict == "survived" and bool(base_e.ran())
-    report("baseline: the examiner's tests are green", ok,
-           f"{len(base_e.ran())} held-out tests pass unmutated ({base_e.wall:.0f}s, traced)" if ok else
-           f"{len(excluded_e)} held-out test(s) fail on the unmutated code (left out below); "
-           f"exit {base_e.exit} {clip(base_e.err[-300:], 200) if not excluded_e else ''}")
     if not base_b.data or not base_e.data:
-        return finish()
+        report("baseline: the examiner's tests are green", False,
+               f"the held-out run did not finish (exit {base_e.exit}): {clip(base_e.err[-300:], 200)}")
+        return finish(spec)
     cov_b = Coverage(btrace, base_b)
     cov_e = Coverage(etrace, base_e)
+    ok = not excluded_e and base_e.verdict == "survived" and bool(base_e.ran())
+    if changed is not None and excluded_e and base_e.ran():
+        # Verifier mode judges one entry's lines: a held-out test that fails on code the entry did not change is
+        # another entry's business (the full run reports it). One that runs a changed line still fails here.
+        on_range = sorted({t for rel, lines in changed.items() for ln in lines
+                           for t in cov_e.lines.get((rel, ln), ()) if t in excluded_e})
+        ok = not on_range
+        report("baseline: the examiner's tests are green", ok,
+               f"{len(base_e.ran()) - len(excluded_e)} held-out tests pass unmutated; {len(excluded_e)} fail on "
+               "code this range did not change (left out; the full run reports them)" if ok else
+               f"{len(on_range)} held-out test(s) that run a changed line fail on the unmutated code")
+    else:
+        report("baseline: the examiner's tests are green", ok,
+               f"{len(base_e.ran())} held-out tests pass unmutated ({base_e.wall:.0f}s, traced)" if ok else
+               f"{len(excluded_e)} held-out test(s) fail on the unmutated code (left out below); "
+               f"exit {base_e.exit} {clip(base_e.err[-300:], 200) if not excluded_e else ''}")
     collected_b = {n for n in base_b.durations()} - excluded_b
     collected_e = {n for n in base_e.durations()} - excluded_e
     overhead = max(5.0, min(60.0, base_b.wall - sum(base_b.durations().values())))
@@ -1383,7 +1567,7 @@ def run_all(lab: Lab, tool_py: Path, modules: list[str], owner: dict, receipt_mo
     # ---- property tests ----------------------------------------------------------------------------------------
     jobs: list[dict] = []
     area_props: dict[str, list[str]] = {}
-    for area in AREAS:
+    for area in ([] if changed is not None else AREAS):  # verifier mode: the F09 areas are F09's, not the entry's
         if area["name"] == "receipt hashing" and not receipt_mods:
             report(f"property tests: {area['name']}", False, "no receipt-hashing code yet (tanishi/publisher, F06): "
                    "F09 needs its property tests")
@@ -1400,6 +1584,7 @@ def run_all(lab: Lab, tool_py: Path, modules: list[str], owner: dict, receipt_mo
     pristine_src = {r: (lab.pristine / r).read_text(encoding="utf-8") for r in modules}
     scopes = {r: scopes_of(s) for r, s in pristine_src.items()}
     mutants: dict[str, dict] = {}
+    all_ids: set[str] = set()  # every mutant of these modules, also those outside the range (verifier mode)
     seen_code: set[str] = set()
     invalid = 0
     dup: dict[str, int] = defaultdict(int)
@@ -1420,21 +1605,29 @@ def run_all(lab: Lab, tool_py: Path, modules: list[str], owner: dict, receipt_mo
         line = int(row["start"][0])
         last = max(line, int(row["end"][0]))
         qual = scope_at(scopes[rel], line)
-        if owner[rel].get("scope") == "gate" and not (
+        if changed is None and owner[rel].get("scope") == "gate" and not (
                 qual in ("ToolRegistry.execute", "ToolRegistry._refuse") or (qual and "guard" in qual.lower())
                 or (qual is None and "GUARD" in before)):
             continue
         key = "\0".join([rel, qual or "<module>", row["op"], before, after])
         dup[key] += 1
         mid = sha256(f"{key}\0{dup[key]}".encode())[:12]
+        all_ids.add(mid)
+        if changed is not None and not changed[rel] & set(range(line, last + 1)):
+            continue  # verifier mode: a line this range did not change
         mutants[mid] = {"id": mid, "rel": rel, "qual": qual, "function": qual or "<module>", "op": row["op"],
                         "line": line, "span": range(line, last + 1), "before": before, "after": after, "code": code,
                         "in_function": qual is not None, "kind": "mutant"}
     per_mod = defaultdict(int)
     for m in mutants.values():
         per_mod[m["rel"]] += 1
-    report("mutants", bool(mutants), f"{len(mutants)} mutants from {gen_info} over {len(modules)} modules "
-           f"({invalid} that do not compile dropped); operators: {len(OPERATORS)}")
+    if changed is not None:
+        report("mutants", True, f"{len(mutants)} mutants on the changed lines (of {len(all_ids)} in these "
+               f"{len(modules)} modules) from {gen_info} ({invalid} that do not compile dropped); operators: "
+               f"{len(OPERATORS)}" + ("" if mutants else "; no operator applies to the changed lines"))
+    else:
+        report("mutants", bool(mutants), f"{len(mutants)} mutants from {gen_info} over {len(modules)} modules "
+               f"({invalid} that do not compile dropped); operators: {len(OPERATORS)}")
 
     def fallback(cov: Coverage, rel: str, files: set[str], collected: set[str]) -> set[str]:
         spans = [(a, b) for a, b, _q in scopes[rel]]
@@ -1481,11 +1674,14 @@ def run_all(lab: Lab, tool_py: Path, modules: list[str], owner: dict, receipt_mo
     rng = random.Random(int(sha256(commit.encode())[:8], 16))
     for rel in modules:
         covered = {ln for (r, ln), ts in cov_b.lines.items() if r == rel and any(ts)}
-        for k in range(2):
+        if changed is not None:  # verifier mode: one rewrite per module, on a changed line when one is covered
+            covered = (covered & changed[rel]) or covered
+        for k in range(1 if changed is not None else 2):
             nv = neutral_variant(pristine_src[rel], rng, covered)
             if nv is None:
                 continue
             code, ln = nv
+            covered.discard(ln)  # the next rewrite of this module goes on another line
             tests, outside, _ = cov_b.tests_for(rel, range(ln, ln + 1))
             sel = budget(order(fb_b[rel] if outside else tests & collected_b, cov_b.durations), cov_b.durations)
             etests, eout, _ = cov_e.tests_for(rel, range(ln, ln + 1))
@@ -1493,12 +1689,12 @@ def run_all(lab: Lab, tool_py: Path, modules: list[str], owner: dict, receipt_mo
             jobs.append({"id": f"neutral-{len(jobs)}", "kind": "neutral", "rel": rel, "line": ln, "code": code,
                          "sel_b": sel, "sel_e": esel})
     canaries: list[dict] = []
-    for name, (rel, text) in CANARY_APPEND.items():
+    for name, (rel, text) in ({} if changed is not None else CANARY_APPEND).items():
         if rel in pristine_src:
             canaries.append({"name": name, "files": {rel: pristine_src[rel].rstrip("\n") + "\n" + text}})
         elif (lab.pristine / rel).is_file() and not only:
             canaries.append({"name": name, "files": {rel: (lab.pristine / rel).read_text().rstrip("\n") + "\n" + text}})
-    for name, (rel, pats) in CANARY_PATCH.items():
+    for name, (rel, pats) in ({} if changed is not None else CANARY_PATCH).items():
         if rel not in pristine_src:
             continue
         src = pristine_src[rel]
@@ -1679,8 +1875,13 @@ def run_all(lab: Lab, tool_py: Path, modules: list[str], owner: dict, receipt_mo
                                          "b_wall")} | {"tests_run": len(m["sel_b"])}
             full_report.append(row | {"ran_in_tests": m["ran"], "ledger_problem": problems.get(m["id"], "")})
     stale = []
+    gone = []
     for mid, e in entries.items():
         if only and not any(o in e.get("module", "") for o in only):
+            continue
+        if changed is not None and mid not in mutants:  # verifier mode: only entries on the range's lines count
+            if e.get("module") in changed and mid not in all_ids:
+                gone.append(mid)
             continue
         if mid not in mutants:
             stale.append((mid, "no such mutant now"))
@@ -1690,6 +1891,9 @@ def run_all(lab: Lab, tool_py: Path, modules: list[str], owner: dict, receipt_mo
            f"{len(stale)} entries explain mutants that do not survive or do not exist; remove them")
     for mid, why in stale[:20]:
         detail(f"{mid}: {why}")
+    if gone:
+        detail(f"note: {len(gone)} entries for these modules name no current mutant ({', '.join(gone[:8])}); the "
+               "full F09 run fails on them, this range is not judged by them")
     report("complete within the deadline", not not_run and not any(j.get("b") == "not-run" for j in jobs),
            f"{len(jobs)} runs (mutants and controls) on {len(workers)} workers in {time.monotonic() - t0:.0f}s"
            if not not_run else f"{len(not_run)} mutants did not run before the deadline")
@@ -1698,16 +1902,18 @@ def run_all(lab: Lab, tool_py: Path, modules: list[str], owner: dict, receipt_mo
         net = [ln for ln in lab.netlog.read_text().splitlines() if ln.strip()]
     report("hermetic: no attempt to reach an outside host", not net, "none" if not net else
            f"{len(net)} refused attempt(s): {clip(net[0])}")
-    report("scope: every module, no limit", not only, "all modules under test were mutated" if not only else
-           f"F09_ONLY={','.join(only)} limits the run to {len(modules)} module(s): a development run, not a pass")
+    if changed is None:
+        report("scope: every module, no limit", not only, "all modules under test were mutated" if not only else
+               f"F09_ONLY={','.join(only)} limits the run to {len(modules)} module(s): a development run, not a pass")
     out = Path(os.environ.get("F09_REPORT") or Path(tempfile.gettempdir()) / "tanishi-f09-report.json")
     try:
-        out.write_text(json.dumps({"commit": commit, "tool": gen_info, "mutants": full_report}, indent=1),
-                       encoding="utf-8")
+        out.write_text(json.dumps({"commit": commit, "tool": gen_info, "changed": spec,
+                                   "changed_lines": {r: sorted(v) for r, v in (changed or {}).items()},
+                                   "mutants": full_report}, indent=1), encoding="utf-8")
         print(f"    report with every mutant: {out}", flush=True)
     except OSError:
         pass
-    return finish()
+    return finish(spec)
 
 
 def mentions_file(nodeid: str, keys: list[str]) -> bool:
@@ -1717,10 +1923,16 @@ def mentions_file(nodeid: str, keys: list[str]) -> bool:
         return False
 
 
-def finish() -> int:
+def finish(spec: str | None = None) -> int:
     failed = [n for n, ok, _ in RESULTS if not ok]
-    print(f"F09: {len(RESULTS) - len(failed)} passed, {len(failed)} failed "
-          f"({time.monotonic() - START:.0f}s)", flush=True)
+    if spec:
+        verdict = "PASS" if RESULTS and not failed else "FAIL"
+        print(f"F09 --changed {spec}: rule 3 {verdict}, {len(RESULTS) - len(failed)} passed, {len(failed)} failed "
+              f"({time.monotonic() - START:.0f}s). This judges only that range's changed code; it is never a pass "
+              "of the F09 entry, which needs the full run (no --changed, no F09_CHANGED).", flush=True)
+    else:
+        print(f"F09: {len(RESULTS) - len(failed)} passed, {len(failed)} failed "
+              f"({time.monotonic() - START:.0f}s)", flush=True)
     return 1 if failed or not RESULTS else 0
 
 
