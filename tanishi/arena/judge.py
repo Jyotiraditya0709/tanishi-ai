@@ -12,10 +12,14 @@ model or refuse, and a `judge_decision` event at the end, and prints that decisi
 - **Arms.** A candidate is the sha256 of its config file's bytes (`tanishi.arena.ollama` has the format). The
   executor sends the local model exactly the config's system text and the task's prompt, the config's options and
   the gate's seed; the task's own verifier grades the reply.
-- **Refused, not judged** (exit 3, no model call, no gate call, no Arena rows): fewer than `causal.MIN_SEEDS` seeds
-  or a repeated seed; tasks that are not held out (a task whose tier is not `heldout`, or a folder inside this
-  checkout); a config that is not the documented shape; a baseline identical to the candidate; an endpoint that is
-  not a local Ollama; and an attempt past a cap (decision D5).
+- **Refused, not judged** (exit 3, no model call, no gate call, no Arena rows): fewer than `causal.MIN_SEEDS` seeds,
+  a repeated seed, or a seed outside 0 .. 2**32 - 1 (Ollama reads -1 as "no seed", a random run); tasks that are not
+  held out (a task whose tier is not `heldout`, or a folder inside this checkout, by file identity, so another
+  letter case on a case-insensitive disk is still inside) or that cannot be loaded; a config that is not the
+  documented shape, or that names an Ollama cloud model; a baseline identical to the candidate; an endpoint that is
+  not a local Ollama, or where nothing listens; and an attempt past a cap (decision D5).
+- **No reply, no verdict.** An Arena attempt that got no reply from the model server (`ollama.NO_REPLY_ERRORS`)
+  stops the judgement with an error (exit 1): a score of 0 for a reply that never came is not the candidate's.
 - **Caps.** Counted attempts are the ones not refused: judged ones, and ones that died before their decision.
   `TANISHI_JUDGE_MAX_PER_CANDIDATE` (default 3) caps them per need and candidate, `TANISHI_JUDGE_MAX_PER_NEED`
   (default 10) per need. Every held-out look is a chance of a false accept (audit GATE-6), so past a cap the
@@ -40,12 +44,15 @@ from typing import Any
 import tanishi
 from tanishi.arena import runner
 from tanishi.arena.ollama import (
+    NO_REPLY_ERRORS,
     CandidateConfig,
     ConfigError,
     EndpointError,
+    ModelUnreachable,
     OllamaExecutor,
     parse_config,
     parse_endpoint,
+    probe,
 )
 from tanishi.arena.task import Task, load_task
 from tanishi.core_state import events as core_events
@@ -54,6 +61,7 @@ from tanishi.observability import causal
 
 # Committed so a verifier can reproduce a default run; five distinct seeds, the gate's floor.
 DEFAULT_SEEDS: tuple[int, ...] = (11, 12, 13, 14, 15)
+SEED_LIMIT = 2**32  # seeds are 0 .. SEED_LIMIT - 1: Ollama reads a negative seed (-1) as "no seed"
 HELDOUT_TIER = "heldout"
 CAP_PER_CANDIDATE_ENV = "TANISHI_JUDGE_MAX_PER_CANDIDATE"
 CAP_PER_NEED_ENV = "TANISHI_JUDGE_MAX_PER_NEED"
@@ -70,6 +78,10 @@ ExecutorFor = Callable[[CandidateConfig], runner.Executor]
 
 class Refused(Exception):
     """This attempt is refused, not judged; the message is the recorded reason."""
+
+
+class NoModelReply(RuntimeError):
+    """An Arena attempt got no reply from the model server, so the judgement has no verdict (the attempt counts)."""
 
 
 @dataclass(frozen=True)
@@ -125,11 +137,15 @@ def judge(
     env = os.environ if environ is None else environ
     attempt_id = uuid.uuid4().hex
     need_text = need.strip() if isinstance(need, str) else ""
+    # Nothing here may raise: the attempt is recorded next, whatever the inputs are.
     base_sha, base_cfg, base_problem = _config(baseline, "baseline")
     cand_sha, cand_cfg, cand_problem = _config(candidate, "candidate")
     seed_list, seed_problem = _seeds(seeds)
     tasks, tasks_problem = _tasks(tasks_dir)
-    task_set = runner.task_set_id(tasks) if tasks else None
+    try:
+        task_set = runner.task_set_id(tasks) if tasks else None
+    except Exception as e:  # noqa: BLE001 - e.g. a value the task-set hash cannot encode
+        task_set, tasks_problem = None, tasks_problem or f"the task set cannot be named ({type(e).__name__})"
 
     base = {"attempt_id": attempt_id, "need": need_text, "candidate_sha": cand_sha, "baseline_sha": base_sha,
             "task_set": task_set, "seeds": seed_list}
@@ -148,8 +164,11 @@ def judge(
                 raise Refused(problem)
         if base_sha == cand_sha:
             raise Refused("baseline and candidate are the same config (same sha256), so there is nothing to judge")
+        endpoint = None
         try:
-            make = executor_for or ollama_executor_for(env)
+            if executor_for is None:
+                endpoint = parse_endpoint(env.get(ENDPOINT_ENV))
+            make = executor_for or (lambda config: OllamaExecutor(config, endpoint))
             arms = (Arm("baseline", base_sha, make(base_cfg)), Arm("candidate", cand_sha, make(cand_cfg)))
         except EndpointError as e:
             raise Refused(str(e)) from None
@@ -159,6 +178,12 @@ def judge(
         if counts["need"] >= caps["per_need"]:
             raise Refused(f"cap reached: {counts['need']} counted attempts on need {need_text!r} "
                           f"(limit {caps['per_need']}, {CAP_PER_NEED_ENV})")
+        if endpoint is not None:
+            try:
+                probe(endpoint)
+            except ModelUnreachable as e:
+                raise Refused(f"the model server is down ({e}), so no model could answer: nothing was judged, "
+                              "and this attempt does not count") from None
     except Refused as r:
         return _decide({**base, "decision": "refused", "reason": str(r), "verdict": None, "scores": None,
                         "arena_runs": [], "caps": caps, "counts": counts})
@@ -175,6 +200,10 @@ def judge(
         scores[arm.role][str(seed)] = result.score
         infra[0] += sum(r.failure_kind == "infra" for r in result.results)
         infra[1] += len(result.results)
+        silent = [r for r in result.results if r.error in NO_REPLY_ERRORS]
+        if silent:
+            raise NoModelReply(f"{len(silent)} of {len(result.results)} attempts for the {arm.role} at seed {seed} "
+                               f"got no reply from the model server ({silent[0].error}): no verdict")
         return result.score
 
     verdict = causal.verify_gain(run_fn, arms[0], arms[1], seed_list)
@@ -196,13 +225,15 @@ def _config(path: str | os.PathLike, role: str) -> tuple[str | None, CandidateCo
     """(sha256 of the file's bytes, parsed config, problem). The sha is known whenever the file could be read."""
     try:
         data = Path(path).read_bytes()
-    except (OSError, TypeError, ValueError) as e:
+    except Exception as e:  # noqa: BLE001 - any failure is this attempt's recorded problem, never unrecorded
         return None, None, f"{role} config cannot be read ({type(e).__name__})"
     sha = hashlib.sha256(data).hexdigest()
     try:
         return sha, parse_config(data), None
     except ConfigError as e:
         return sha, None, f"{role} config is not a candidate config: {e}"
+    except Exception as e:  # noqa: BLE001 - e.g. RecursionError on deeply nested JSON
+        return sha, None, f"{role} config is not a candidate config ({type(e).__name__})"
 
 
 def _seeds(seeds: Sequence[int] | str | None) -> tuple[list[int], str | None]:
@@ -218,6 +249,9 @@ def _seeds(seeds: Sequence[int] | str | None) -> tuple[list[int], str | None]:
         values = list(seeds)
         if any(isinstance(s, bool) or not isinstance(s, int) for s in values):
             return [], "every seed must be a plain int"
+    if any(not 0 <= s < SEED_LIMIT for s in values):
+        return values, (f"every seed must be a whole number from 0 to {SEED_LIMIT - 1}: Ollama reads a negative seed "
+                        "as no seed (a random run nobody can reproduce)")
     if len(set(values)) != len(values):
         return values, "a seed is repeated: every seed must be distinct, or one run counts twice"
     if len(values) < causal.MIN_SEEDS:
@@ -227,10 +261,17 @@ def _seeds(seeds: Sequence[int] | str | None) -> tuple[list[int], str | None]:
 
 
 def _tasks(tasks_dir: str | os.PathLike) -> tuple[list[Task], str | None]:
-    """(the tasks as loaded, problem). Only held-out tasks outside this checkout are judged on."""
+    """(the tasks as loaded, problem). Only held-out tasks outside this checkout are judged on. Never raises."""
+    try:
+        return _load_tasks(tasks_dir)
+    except Exception as e:  # noqa: BLE001 - a folder or file that breaks loading is refused, and still recorded
+        return [], f"the tasks cannot be loaded ({type(e).__name__})"
+
+
+def _load_tasks(tasks_dir: str | os.PathLike) -> tuple[list[Task], str | None]:
     try:
         folder = Path(tasks_dir).resolve(strict=True)
-    except (OSError, TypeError, ValueError):
+    except (OSError, TypeError, ValueError, RuntimeError):
         return [], "the tasks folder does not exist, so there are no held-out tasks"
     if not folder.is_dir():
         return [], "--tasks must be a folder of held-out task files"
@@ -241,19 +282,38 @@ def _tasks(tasks_dir: str | os.PathLike) -> tuple[list[Task], str | None]:
     for f in files:
         try:
             tasks.append(load_task(f))
-        except (OSError, TypeError, ValueError) as e:
-            return [], f"task file {f.name} cannot be loaded ({type(e).__name__})"
+        except Exception as e:  # noqa: BLE001 - e.g. RecursionError on a deeply nested file
+            return [], f"task file {f.name} cannot be loaded ({type(e).__name__}), so it is not a held-out task"
     ids = [t.id for t in tasks]
     if len(set(ids)) != len(ids):
         return tasks, "two task files share an id"
     checkout = Path(tanishi.__file__).resolve().parents[1]
-    if folder.is_relative_to(checkout) or any(f.resolve().is_relative_to(checkout) for f in files):
+    if _inside(folder, checkout) or any(_inside(f.resolve(), checkout) for f in files):
         return tasks, (f"the tasks are inside this checkout ({checkout}), so the code under judgement could have "
                        "seen them: they are not held-out")
     public = [t.id for t in tasks if t.tier != HELDOUT_TIER]
     if public:
         return tasks, f"tasks {public} are not held-out (tier is not {HELDOUT_TIER!r})"
     return tasks, None
+
+
+def _inside(path: Path, root: Path) -> bool:
+    """True when `path` is `root` or under it, by file identity, not by text: on a case-insensitive file system
+    (macOS) the same folder named with other capitals resolves to other text but is the same directory."""
+    if path.is_relative_to(root):
+        return True
+    try:
+        want = root.stat()
+    except OSError:
+        return False
+    for p in (path, *path.parents):
+        try:
+            st = p.stat()
+        except OSError:
+            continue
+        if (st.st_dev, st.st_ino) == (want.st_dev, want.st_ino):
+            return True
+    return False
 
 
 def _caps(environ: Mapping[str, str]) -> dict[str, int]:

@@ -9,14 +9,18 @@ the config's system text, user = the task's prompt, both verbatim) and the confi
 `seed` = the attempt's seed. Nothing else reaches the model, and its reply text (surrounding whitespace stripped)
 is the attempt's output, graded by the task's own verifier. No model is ever pulled, pushed, created or deleted.
 
-Only a local Ollama: the endpoint must be http on the loopback address. The runner's sandbox gives the executor TCP
-to that one port and nothing else (`OllamaExecutor.loopback_ports`). At most one retry per attempt, and only for a
-connection that failed or a server error (5xx), within the task's own time limit.
+Only a local Ollama and a local model: the endpoint must be http on the loopback address, and the model must not be
+one of Ollama's cloud models (a `cloud` tag or a tag ending in `-cloud`, any letter case), which a signed-in Ollama
+forwards to ollama.com without a pull. The runner's sandbox gives the executor TCP to that one port and nothing else
+(`OllamaExecutor.loopback_ports`). At most one retry per attempt, and only for a connection that failed or a server
+error (5xx), within the task's own time limit. An attempt that got no reply from the model server raises
+`ModelUnreachable` (no HTTP answer) or `ModelError` (an answer that is not a reply): the judge gives no verdict on it.
 """
 from __future__ import annotations
 
 import http.client
 import json
+import socket
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -31,6 +35,7 @@ LOOPBACK_HOSTS = {"127.0.0.1": "127.0.0.1", "localhost": "127.0.0.1", "::1": "::
 CONFIG_KEYS = frozenset({"name", "model", "system", "options"})
 MAX_REPLY_BYTES = 4 * 1024 * 1024
 MIN_TRY_S = 0.5  # a retry with less time than this left is not started
+PROBE_TIMEOUT_S = 3.0
 
 
 class ConfigError(ValueError):
@@ -43,6 +48,25 @@ class EndpointError(ValueError):
 
 class ModelError(RuntimeError):
     """The model server answered, but not with a reply (an error, or a malformed body)."""
+
+
+class ModelUnreachable(ConnectionError):
+    """No HTTP answer from the model server for an attempt, after the one retry."""
+
+
+# Arena attempt errors (class names, as the runner records them) that mean no model replied to that attempt.
+NO_REPLY_ERRORS = frozenset({"ModelUnreachable", "ModelError"})
+
+
+def is_cloud_model(model: str) -> bool:
+    """True for a model name Ollama sends to ollama.com: its tag is `cloud` or ends in `-cloud`, in any case
+    (`gemma4:cloud`, `kimi-k2.5:Cloud`, `gpt-oss:120b-cloud`). The tag is the text after the last `:` of the last
+    path part, as Ollama parses a name."""
+    last = model.strip().rsplit("/", 1)[-1]
+    if ":" not in last:
+        return False
+    tag = last.rsplit(":", 1)[1].strip().lower()
+    return tag == "cloud" or tag.endswith("-cloud")
 
 
 @dataclass(frozen=True)
@@ -79,6 +103,16 @@ def parse_endpoint(base_url: str | None) -> Endpoint:
     return Endpoint(LOOPBACK_HOSTS[host], port or 11434)
 
 
+def probe(endpoint: Endpoint, timeout_s: float = PROBE_TIMEOUT_S) -> None:
+    """Raise ModelUnreachable unless something accepts a TCP connection at `endpoint`. Sends no bytes: no request
+    reaches the model server, so a judge can refuse a server that is down before it runs (or counts) anything."""
+    try:
+        with socket.create_connection((endpoint.host, endpoint.port), timeout=timeout_s):
+            pass
+    except OSError as e:
+        raise ModelUnreachable(f"nothing answers at {endpoint.url} ({type(e).__name__})") from None
+
+
 @dataclass(frozen=True)
 class CandidateConfig:
     name: str
@@ -104,6 +138,9 @@ def parse_config(data: bytes) -> CandidateConfig:
         raise ConfigError("name must be a string")
     if not isinstance(model, str) or not model.strip():
         raise ConfigError("model must be a non-blank string naming a local model")
+    if is_cloud_model(model):
+        raise ConfigError(f"model {model.strip()[:80]!r} is an Ollama cloud model, which Ollama forwards to ollama.com: "
+                          "the judge uses a local model only")
     if not isinstance(system, str):
         raise ConfigError("system must be a string")
     if not isinstance(options, dict):
@@ -142,10 +179,13 @@ class OllamaExecutor:
         deadline = time.monotonic() + max(float(brief.timeout_s) - 1.0, MIN_TRY_S)
         try:
             return Attempt(_chat(self.endpoint, body, deadline - time.monotonic()).strip())
-        except _Transient:
+        except _Transient as e:
             if deadline - time.monotonic() < MIN_TRY_S:
-                raise
-        return Attempt(_chat(self.endpoint, body, deadline - time.monotonic()).strip())  # the one retry
+                raise ModelUnreachable(str(e)) from None
+        try:
+            return Attempt(_chat(self.endpoint, body, deadline - time.monotonic()).strip())  # the one retry
+        except _Transient as e:
+            raise ModelUnreachable(str(e)) from None
 
 
 class _Transient(ConnectionError):
@@ -196,5 +236,6 @@ def reply_text(raw: bytes) -> str:
     return "".join(parts)
 
 
-__all__ = ["CandidateConfig", "ConfigError", "Endpoint", "EndpointError", "ModelError", "OllamaExecutor",
-           "parse_config", "parse_endpoint", "reply_text"]
+__all__ = ["NO_REPLY_ERRORS", "CandidateConfig", "ConfigError", "Endpoint", "EndpointError", "ModelError",
+           "ModelUnreachable", "OllamaExecutor", "is_cloud_model", "parse_config", "parse_endpoint", "probe",
+           "reply_text"]

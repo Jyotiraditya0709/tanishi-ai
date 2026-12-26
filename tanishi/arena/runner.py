@@ -94,6 +94,7 @@ class SeedResult:
     reason: str
     experiment_id: str
     failure_kind: str | None = None  # None, "candidate", "verifier" or "infra"
+    error: str | None = None  # the class name of the exception that failed the attempt, if one did
 
 
 @dataclass(frozen=True)
@@ -179,7 +180,8 @@ def run(
                 row_id = uuid.uuid4().hex
                 rows.append((row_id, datetime.now(UTC).isoformat(), candidate, set_id, seed, verdict.score, cost,
                              json.dumps(meta)))
-                results.append(SeedResult(task.id, seed, verdict.score, cost, reason, row_id, kind))
+                results.append(SeedResult(task.id, seed, verdict.score, cost, reason, row_id, kind,
+                                          meta["error"]))
         with conn:  # one transaction: every row of the run, or none
             conn.executemany(
                 "INSERT INTO experiments (id, ts, candidate, baseline, task_set, seed, score, cost, meta) "
