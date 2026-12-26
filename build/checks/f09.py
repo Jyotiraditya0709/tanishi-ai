@@ -1817,9 +1817,12 @@ def run_all(lab: Lab, tool_py: Path, modules: list[str], owner: dict, receipt_mo
 
     # ---- mutants: verdicts ------------------------------------------------------------------------------------
     entries, ledger_why = load_ledger()
-    report("ledger", entries is not None, f"{LEDGER_REL}: {ledger_why}")
-    entries = entries or {}
     survivors = {mid: m for mid, m in mutants.items() if m.get("b") == "survived" and m.get("e") == "survived"}
+    if changed is not None and entries is None and not survivors and not (ROOT / LEDGER_REL).exists():
+        report("ledger", True, f"{LEDGER_REL} does not exist, and no mutant on the changed lines survives")
+    else:
+        report("ledger", entries is not None, f"{LEDGER_REL}: {ledger_why}")
+    entries = entries or {}
     templates = template_counts({k: v for k, v in entries.items() if k in survivors}, survivors)
     not_run = [m for m in mutants.values() if m.get("b") in (None, "not-run")]
     full_report = []
