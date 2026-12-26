@@ -243,6 +243,7 @@ def test_seccomp_program_refuses_exactly_path_chmod_chown_and_unix_sockets(machi
     if x32:
         assert _run_bpf(prog, x32 | 0, arch) == RET_EPERM  # the x32 ABI on x86_64
         assert _run_bpf(prog, x32 | 2, arch) == RET_EPERM
+        assert _run_bpf(prog, x32 - 1, arch) == RET_ALLOW  # the highest number below the x32 bit is not x32
 
 
 def test_seccomp_program_refuses_a_machine_it_has_no_filter_for():

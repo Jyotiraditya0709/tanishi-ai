@@ -74,6 +74,15 @@
       "reason": "the kernel's classic BPF interpreter reads jt and jf only on jump instructions; on this BPF_LD or BPF_RET entry of the _seccomp_program list a 1 there is ignored, so the filter loads and returns exactly the same"
     },
     {
+      "id": "55b225622c41",
+      "module": "tanishi/sandbox/_launch.py",
+      "function": "<module>",
+      "before": "_SECCOMP_ALLOW, _SECCOMP_EPERM = 0x7FFF0000, 0x00050000 | 1",
+      "after": "_SECCOMP_ALLOW, _SECCOMP_EPERM = 0x7FFF0000, 327681 | 1",
+      "verdict": "equivalent",
+      "reason": "327681 is 0x50001, and 0x50001 | 1 is 0x50001 again: _SECCOMP_EPERM keeps the value of 0x00050000 | 1 (SECCOMP_RET_ERRNO with EPERM), so every filter returns the same"
+    },
+    {
       "id": "64dfe4dd87eb",
       "module": "tanishi/sandbox/_launch.py",
       "function": "_landlock",
@@ -191,13 +200,22 @@
       "reason": "_carved(p, []) returns [[p, 'ro']], the else branch's rule, and a non-empty `below` only comes from refused_under walking into p, which os.walk does only for a real folder that is not a link; so `below or ...` grants the same rules"
     },
     {
+      "id": "6357cc332bd7",
+      "module": "tanishi/sandbox/backends.py",
+      "function": "docker_available",
+      "before": "done = subprocess.run([exe, \"info\", \"--format\", \"{{.ServerVersion}}\"], capture_output=True, timeout=15,",
+      "after": "done = subprocess.run([exe, \"info\", \"--format\", \"{{.ServerVersion}}\"], capture_output=True, timeout= 16,",
+      "verdict": "accepted",
+      "reason": "docker_available gives an unresponsive `docker info` 14 or 16 s instead of 15 before it answers False; either way no daemon means no Docker backend, so code a model wrote fails closed on macOS"
+    },
+    {
       "id": "6d05eb78c478",
       "module": "tanishi/sandbox/backends.py",
       "function": "docker_available",
       "before": "done = subprocess.run([exe, \"info\", \"--format\", \"{{.ServerVersion}}\"], capture_output=True, timeout=15,",
       "after": "done = subprocess.run([exe, \"info\", \"--format\", \"{{.ServerVersion}}\"], capture_output=True, timeout= 14,",
       "verdict": "accepted",
-      "reason": "docker_available gives an unresponsive `docker info` 14 s instead of 15 before it answers False; either way no daemon means no Docker backend and untrusted code fails closed"
+      "reason": "docker_available gives an unresponsive `docker info` 14 or 16 s instead of 15 before it answers False; either way no daemon means no Docker backend, so code a model wrote fails closed on macOS"
     },
     {
       "id": "ea9cec1581d3",

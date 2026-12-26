@@ -22,6 +22,14 @@ import pytest
 
 LAUNCH = importlib.util.find_spec("tanishi.sandbox._launch").origin
 REPO = str(Path(LAUNCH).resolve().parents[2])
+
+
+def _launcher() -> str:
+    """The launcher exactly as the sandbox starts it (core._LAUNCH), read when a test runs."""
+    from tanishi.sandbox import core
+
+    assert Path(core._LAUNCH).resolve() == Path(LAUNCH).resolve()
+    return core._LAUNCH
 INF = resource.RLIM_INFINITY
 
 
@@ -33,7 +41,7 @@ def _env() -> dict:
 
 def _launch_run(cfg, argv, preexec=None, timeout=30) -> subprocess.CompletedProcess:
     cfg = cfg if isinstance(cfg, str) else json.dumps(cfg)
-    return subprocess.run([sys.executable, "-I", "-S", LAUNCH, cfg, *argv], capture_output=True, text=True,
+    return subprocess.run([sys.executable, "-I", "-S", _launcher(), cfg, *argv], capture_output=True, text=True,
                           timeout=timeout, preexec_fn=preexec, check=False)
 
 

@@ -4,13 +4,14 @@ a mutant gets the same verdict on every run."""
 from __future__ import annotations
 
 import os
+import re
 import tempfile
 from pathlib import Path
 
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
-from tanishi.sandbox import checked_read_path
+from tanishi.sandbox import backends, checked_read_path
 from tanishi.sandbox.backends import (
     GUARDED_DIRS,
     is_guarded_name,
@@ -120,3 +121,27 @@ def test_refused_under_finds_every_refused_entry_and_nothing_else(refused, plain
         assert set(refused_under(d)) == want
         assert len(want) >= len(refused)
 
+
+
+_PROFILE_REGEXES = re.findall(r'\(regex #"(.*?)"\)', " ".join(backends._DARWIN_REFUSED))
+
+
+@PINNED
+@given(name=st.one_of(refused_names, plain_names, st.text(alphabet=_CHARS + ".", min_size=1, max_size=16)))
+@example(name=".env.db")
+@example(name=".ENV")
+@example(name="X.SQLite-wal")
+@example(name="Vault")
+@example(name=".envrc")
+@example(name="notes.DBX")
+def test_the_macos_profile_refuses_exactly_the_refused_names(name):
+    """The sandbox-exec profile's deny rules (regexes, case-insensitive by construction) agree with is_refused_name
+    for an entry at any depth, file or folder."""
+    assert len(_PROFILE_REGEXES) == 4
+    for path in (f"/r/{name}", f"/r/deep/{name}", f"/r/{name}/inner.txt"):
+        denied = any(re.search(rx, path) for rx in _PROFILE_REGEXES)
+        n = name.lower()
+        # `.env` and `.env.*` are refused as entries; below a folder only its guarded, *.db or *.sqlite* name counts
+        folder_form = n in GUARDED_DIRS or n.endswith(".db") or ".sqlite" in n
+        want = folder_form if path.endswith("/inner.txt") else is_refused_name(name)
+        assert denied == want, (path, denied)

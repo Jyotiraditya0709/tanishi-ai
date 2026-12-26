@@ -207,6 +207,25 @@ def test_docker_is_available_only_when_its_daemon_names_a_version(fake_docker, r
     assert kw["env"]["DOCKER_CONFIG"] == backends.docker_config_dir()
 
 
+@pytest.mark.parametrize("out, rc, ok", [("27.3.1", 0, True), ("", 0, False), ("27.3.1", 1, False)])
+def test_docker_probe_against_a_real_docker_program(monkeypatch, tmp_path, out, rc, ok):
+    """A `docker` on PATH that prints `out` and exits `rc`, run for real (stand-in for the CLI)."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    exe = bin_dir / "docker"
+    exe.write_text(f"#!/bin/sh\nprintf '%s' '{out}'\necho 'Error response from daemon' >&2\nexit {rc}\n")
+    exe.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+    monkeypatch.setattr(backends, "_DOCKER_OK", {})
+    assert backends.docker_available() is ok
+
+
+def test_pick_backend_annotations_resolve():
+    import typing
+
+    assert typing.get_type_hints(backends.pick_backend)["trusted"] == bool | None
+
+
 def test_docker_is_unavailable_without_a_docker_on_path(monkeypatch):
     monkeypatch.setattr(shutil, "which", lambda name, *a, **k: None)
     assert backends.docker_available() is False
