@@ -1,4 +1,4 @@
-From 86341b9ea07bb6aa2aeacbc9f2662f081bbfa2da Mon Sep 17 00:00:00 2001
+From ef83775f3cdbd6657027a5c4d12575d7f47996bd Mon Sep 17 00:00:00 2001
 From: Jyotiraditya Mishra <mishrajyotiraditya49@gmail.com>
 Date: Thu, 24 Dec 2026 04:54:18 +0530
 Subject: [PATCH] F03 (owner): run the protected-path and exam check from the
@@ -23,14 +23,14 @@ Subject: [PATCH] F03 (owner): run the protected-path and exam check from the
 
 Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthropic.com>
 ---
- .github/workflows/ci.yml         |  60 +++++++-
+ .github/workflows/ci.yml         |  62 +++++++-
  .github/workflows/exam-guard.yml |  42 +++++
  scripts/check_protected_paths.py | 254 +++++++++++++++++++++++++++----
- 3 files changed, 325 insertions(+), 31 deletions(-)
+ 3 files changed, 327 insertions(+), 31 deletions(-)
  create mode 100644 .github/workflows/exam-guard.yml
 
 diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
-index 052a6da..a9af19d 100644
+index 052a6da..c1dc96f 100644
 --- a/.github/workflows/ci.yml
 +++ b/.github/workflows/ci.yml
 @@ -22,9 +22,18 @@ jobs:
@@ -53,7 +53,7 @@ index 052a6da..a9af19d 100644
  
        - name: Build graph is valid
          run: python build/orchestrator.py validate
-@@ -39,8 +48,55 @@ jobs:
+@@ -39,8 +48,57 @@ jobs:
          run: |
            ruff check build scripts tests $(ls -d tanishi/core_state tanishi/substrate tanishi/arena tanishi/observability tanishi/mirror 2>/dev/null)
  
@@ -65,8 +65,9 @@ index 052a6da..a9af19d 100644
 +      # xml/ ...) the PR adds cannot stand in for pytest or for what this helper imports. pyproject's pytest
 +      # `pythonpath` still puts the checkout on the path, after pytest has loaded; the checker refuses new top-level
 +      # modules that shadow the stdlib, pytest or an installed distribution.
++      # Both test steps run even when an earlier step (the checker) failed, so each defence reports on its own.
 +      - name: Tests the base already had
-+        if: github.event_name == 'pull_request'
++        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
 +        env:
 +          BASE_REF: ${{ github.base_ref }}
 +          TANISHI_HOME: ${{ runner.temp }}/tanishi-home-base
@@ -104,6 +105,7 @@ index 052a6da..a9af19d 100644
 +          PY
 +
        - name: Tests
++        if: ${{ !cancelled() }}
          env:
            TANISHI_HOME: ${{ runner.temp }}/tanishi-home
            TANISHI_CORE_STATE_DB: ${{ runner.temp }}/core_state.db

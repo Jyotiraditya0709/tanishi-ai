@@ -49,7 +49,9 @@ Patch: `build/owner-patches/F03-ci-exam-guard.patch` (one `git format-patch` com
   `python -P` (Python 3.11+; CI uses 3.12), so the checkout is not first on `sys.path`: a top-level `pytest.py` the PR
   adds is never what `-m pytest` runs, and a `subprocess.py` or `xml/` cannot replace what the helper imports. The
   product is still found: pyproject's `pythonpath = ["."]` adds the root once pytest has loaded, and `pip install -e .`
-  installs it in CI.
+  installs it in CI. Both test steps also run when an earlier step failed (`if: ${{ !cancelled() ... }}`), so a
+  PR the checker refuses still gets its base tests run, and each defence reports on its own (the exam's f3 wants the
+  red from a pytest step).
 
 ## Why
 
@@ -74,7 +76,11 @@ an edited base test fails the step; a base test that imports a new helper callin
 2026-12-27 (fixer-f03b, D25): the F03 r3 exam's f3 put a top-level `pytest.py` in the PR that writes a passing JUnit
 report and exits 0; with `python -m pytest` both pytest steps were green with the base test broken. Regression tests:
 `tests/needs/test_ci_patch_shadowing.py` (the patched ci.yml's pytest steps run for real on a toy repo, install
-steps never; and the patched checker on 14 shadowing paths and 3 controls). Results are in PR #62's body.
+steps never; and the patched checker on 14 shadowing paths and 3 controls). On a scratch clone of `agent/intake/f03`
+merged with `agent/exam/f03-r3` (389ad97) with this patch applied by `git am`, `python build/checks/run.py F03` prints
+`F03: 68 passed, 1 failed`; the only failure is b10 (the second OS user). f1, f2, f3, fc1, fc2 and fs pass, as do
+the controls dc1 to dc6. Before the `!cancelled()` change, f3 failed with "red, but not from a pytest step": the
+checker refused the pytest.py and GitHub skipped the later steps.
 
 ## How to apply
 
