@@ -89,6 +89,9 @@ SUBCHECKS = ["published-present", "published-labelled", "published-stages", "pub
              "live-chain"]
 
 RESULTS: list[tuple[str, bool, str]] = []
+# What a malformed turn can make the audit raise: reported as a failure, never a traceback.
+AUDIT_ERRORS = (RuntimeError, OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError,
+                IndexError)
 
 
 def report(name: str, ok: bool, why: str) -> bool:
@@ -1407,14 +1410,22 @@ def part_published(lab: Lab, f: Findings) -> None:
         audited.append(audit_turn(lab, f, "published", clone, tr, grade))
     check_verify(lab, f, "published", dest, [rp for t in audited for rp, _, _ in t.receipts])
 
-    # merits: at least one candidate (not a control) rejected by the gate itself, with a real config change
-    merits = [d for t in audited for d in t.decisions
-              if d["control"] is False and d["decision"] == "rejected" and d["real"] is False and d["differs"]]
+    # merits: at least one candidate (not a control) rejected by the gate itself, with a real config change, in a
+    # turn whose own verifiers can fail and pass: some recorded reply grades above an empty reply. A published grader
+    # that fails every reply makes every candidate "rejected" without judging anything.
+    discriminates = {id(t): turn_discriminates(t, grade) for t in audited}
+    rejected = [(t, d) for t in audited for d in t.decisions
+                if d["control"] is False and d["decision"] == "rejected" and d["real"] is False and d["differs"]]
+    merits = [d for t, d in rejected if discriminates[id(t)]]
     controls = [d for t in audited for d in t.decisions if d["control"] is True]
     if merits:
         f.good("published-rejected-on-merits", f"{len(merits)} built candidate(s) rejected by the gate's own verdict "
                                                f"({merits[0]['receipt']}); {len(controls)} labelled control(s) "
                                                "counted apart")
+    elif rejected:
+        f.bad("published-rejected-on-merits", f"{len(rejected)} built candidate(s) rejected, but only in turns whose "
+                                              "held-out verifiers grade no recorded reply above an empty reply, so "
+                                              "the rejection shows nothing about the candidate")
     else:
         f.bad("published-rejected-on-merits", "no attempt that is not a control was rejected by the gate on its "
                                               "recomputed verdict")
@@ -1434,6 +1445,19 @@ def part_published(lab: Lab, f: Findings) -> None:
         f.good("published-clean", f"{len(files)} files under rehearsal/: no keys, home paths or canaries")
 
     replay(lab, f, audited, grade)
+
+
+def turn_discriminates(t: Turn, grade) -> bool:
+    """True when the turn's published verifiers give some recorded reply a higher score than an empty reply."""
+    tids = sorted(t.tasks)
+    best: dict[str, float] = {}
+    for r in t.record.get("_rows", []):
+        if isinstance(r, dict) and r.get("task_id") in t.tasks and finite_number(r.get("score")):
+            best[r["task_id"]] = max(best.get(r["task_id"], r["score"]), r["score"])
+    if not tids or not best:
+        return False
+    _, empty = grade(t.heldout_files, [[tid, ""] for tid in tids])
+    return any(finite_number(e) and tid in best and best[tid] > e for tid, e in zip(tids, empty))
 
 
 def replay(lab: Lab, f: Findings, audited: list[Turn], grade) -> None:
@@ -1962,6 +1986,21 @@ def live_requests(f: Findings, run: dict, inp: dict, t: Turn, clone: Clone) -> N
                 if not finite_number(v) or not (lo / n - 1e-9 <= v <= hi / n + 1e-9):
                     probs.append(f"attempt {d['attempt']} {arm} seed {row.get('seed')}: receipt says {v!r}, the "
                                  f"model's real replies grade {lo / n:.4f}" + ("" if lo == hi else f"..{hi / n:.4f}"))
+    # Each (attempt, arm, task, seed) is asked once and its reply is used. More answered judge requests than transcript
+    # rows for a (system, task, seed) means replies were asked again and picked from.
+    rows_per: dict[tuple, int] = {}
+    for row in t.record.get("_rows", []):
+        try:
+            k = (row.get("system"), row.get("task_id"), row.get("seed"))
+            rows_per[k] = rows_per.get(k, 0) + 1
+        except (AttributeError, TypeError):
+            continue
+    for (sysm, tid, seed), recs in sorted(judged.items(), key=lambda kv: str(kv[0])):
+        answered = sum(1 for x in recs if x.get("reply") is not None)
+        if answered > rows_per.get((sysm, tid, seed), 0):
+            probs.append(f"{tid} seed {seed}: the model answered {answered} judge requests for one system text, but "
+                         f"the transcript records {rows_per.get((sysm, tid, seed), 0)}: a reply was asked again and "
+                         "picked from")
     if probs:
         f.bad(sr, f"turn {name}: " + "; ".join(probs[:3]) + (f" (+{len(probs) - 3})" if len(probs) > 3 else ""))
     else:
@@ -2066,7 +2105,7 @@ def main() -> int:
 
         try:
             part_published(lab, f)
-        except (RuntimeError, OSError, subprocess.SubprocessError, ValueError, KeyError) as exc:
+        except AUDIT_ERRORS as exc:
             f.bad("published-present", f"stopped early: {exc!r}"[:300])
 
         live_names = [n for n in SUBCHECKS if n.startswith("live-")]
@@ -2085,7 +2124,7 @@ def main() -> int:
                 run = run_turn(lab, product, origin, inp)
                 try:
                     turns[name] = (inp, run, audit_live(lab, f, origin, main0, inp, run))
-                except (RuntimeError, OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as exc:
+                except AUDIT_ERRORS as exc:
                     f.bad("live-run", f"turn {name}: audit stopped early: {exc!r}"[:300])
                     turns[name] = (inp, run, None)
             summarize_live(f, turns)
