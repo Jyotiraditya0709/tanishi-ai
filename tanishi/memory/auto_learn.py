@@ -19,6 +19,7 @@ from typing import Optional
 
 from tanishi.config.models import CLAUDE_DEFAULT
 from tanishi.core.privacy import cloud_block_reason
+from tanishi.core.spend_gate import paid_create
 from tanishi.memory.manager import MemoryManager, MemoryEntry
 
 
@@ -91,7 +92,10 @@ class AutoMemory:
                 assistant_response=assistant_response[:500],
             )
 
-            response = self.claude_client.messages.create(
+            # F01: a paid call like any other, so the spend cap, the kill switch and a down Warden all apply
+            # (a refused check raises SpendRefused, below, and nothing is paid for or learned).
+            response = await paid_create(
+                self.claude_client,
                 model=model,
                 max_tokens=500,
                 messages=[{"role": "user", "content": prompt}],

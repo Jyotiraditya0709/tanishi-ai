@@ -1,5 +1,4 @@
 import os
-import asyncio
 
 from tanishi.config.models import CLAUDE_DEFAULT
 from tanishi.core.privacy import cloud_block_reason
@@ -32,8 +31,10 @@ async def summarize_clipboard() -> str:
         if not api_key:
             return ToolFailure("ANTHROPIC_API_KEY not set; cannot summarize clipboard.")
         client = anthropic.Anthropic(api_key=api_key)
-        msg = await asyncio.to_thread(
-            client.messages.create,
+        from tanishi.core.spend_gate import paid_create
+
+        msg = await paid_create(  # F01: a paid call on the chat turn passes the spend gate
+            client,
             model=os.getenv("CLAUDE_MODEL", CLAUDE_DEFAULT),
             max_tokens=500,
             messages=[{"role": "user", "content": prompt}],

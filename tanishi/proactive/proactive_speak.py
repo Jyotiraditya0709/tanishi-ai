@@ -30,14 +30,13 @@ from pathlib import Path
 # ================================================================
 # STEP 1: Load .env so OPENAI_API_KEY is visible
 # ================================================================
+# F01: the working directory's .env, then the repo's (never one further up the tree); if that turns the Warden
+# guard off, say so loudly, since the daemon runs TanishiBrain.
+from tanishi import safety_switch
+
 try:
-    from dotenv import load_dotenv
-    _env_path = Path(__file__).resolve().parents[2] / ".env"
-    if _env_path.exists():
-        load_dotenv(_env_path)
-        print(f"[proactive_speak] loaded .env from {_env_path}")
-    else:
-        load_dotenv()
+    for _loaded in safety_switch.load_env_files():
+        print(f"[proactive_speak] loaded .env from {_loaded}")
 except ImportError:
     _env_path = Path(__file__).resolve().parents[2] / ".env"
     if _env_path.exists():
@@ -48,6 +47,7 @@ except ImportError:
             k, _, v = line.partition("=")
             os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
         print(f"[proactive_speak] hand-parsed .env from {_env_path}")
+safety_switch.warn_if_off()
 
 OPENAI_KEY = os.getenv("OPENAI_API_KEY", "").strip()
 print(f"[proactive_speak] OPENAI_API_KEY present: {bool(OPENAI_KEY)}")

@@ -65,7 +65,10 @@ async def _analyze_with_vision(img_b64: str, question: str) -> str:
         import anthropic
         client = anthropic.Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY", ""))
 
-        response = client.messages.create(
+        from tanishi.core.spend_gate import paid_create
+
+        response = await paid_create(  # F01: a paid call on the chat turn passes the spend gate
+            client,
             model=os.getenv("CLAUDE_MODEL", CLAUDE_DEFAULT),
             max_tokens=300,
             messages=[{
