@@ -12,5 +12,12 @@
 - **In-flight attempts count.** An earlier attempt with no decision yet counts against the caps (it may be running,
   or it died). If it is about to be refused for another reason, a later attempt started in that window of
   milliseconds can be refused at the cap. Errs towards fewer looks at the held-out tasks.
-- **Infra failures still decide.** If the sandbox or the model server fails, attempts score 0 (runner rule) and the gate
-  decides on those zeros, usually "rejected". Nothing else decides; the reason text shows the infra count.
+- **Infra failures still decide (sandbox only).** If the sandbox fails, attempts score 0 (runner rule) and the gate
+  decides on those zeros, usually "rejected"; the reason text shows the infra count. Since the 2026-12-26 fix a
+  model server that does not answer no longer decides: nothing listening at the endpoint is a refusal (bare TCP
+  probe, not counted), and an attempt with no reply (ModelUnreachable, ModelError) stops the judgement with an
+  error (counted). Left open: a server that dies between the probe and the first attempt costs a counted look, and
+  a server that accepts connections but never answers makes attempts time out, which still score 0.
+- **Cloud models by name only (fixer, 2026-12-26).** A `cloud` or `*-cloud` tag is refused. A local alias of a
+  cloud model (`ollama cp gemma4:cloud mine`) is not: telling it apart needs /api/tags or /api/show, a request
+  that belongs to no attempt (see the digest item above).
