@@ -1,7 +1,7 @@
 # F03 owner patch: the protected-path and exam check runs from the base branch
 
 Patch: `build/owner-patches/F03-ci-exam-guard.patch` (one `git format-patch` commit) against `tanishi-ai` main at
-`5580055`. It touches only owner paths: `scripts/check_protected_paths.py`, `.github/workflows/ci.yml`, and a new
+`55c523b` (regenerated 2026-12-26 for the F03 breaks and D17). It touches only owner paths: `scripts/check_protected_paths.py`, `.github/workflows/ci.yml`, and a new
 `.github/workflows/exam-guard.yml`.
 
 ## What it does
@@ -11,9 +11,13 @@ Patch: `build/owner-patches/F03-ci-exam-guard.patch` (one `git format-patch` com
     (`agent/lead/*`), builder (every other `agent/*`).
   - Every `agent/*` branch: no add, edit, move or delete under a protected path.
   - Builders also may not: edit, delete, rename or change the mode of a file under `tests/` that exists on the
-    base (a new test file is allowed, D2); add a symlink under `tests/`; add or change any `conftest.py`, `pytest.ini`,
-    `tox.ini`, `setup.cfg`; touch `build/checks/` (new files too), `build/HELDOUT_COMMITMENTS.json`,
-    `build/FEATURES.json`, `tanishi/observability/causal.py`, `tanishi/observability/attribution.py` or `.github/`.
+    base (a new test_*.py file is allowed, D2 and D17); add a symlink under `tests/`; add, change or delete any
+    `conftest.py`, `__init__.py`, `pytest.ini`, `.pytest.ini`, `pytest.toml`, `.pytest.toml`, `tox.ini` or
+    `setup.cfg`, anywhere; change the `[tool.pytest*]` tables of any `pyproject.toml` (the rest of pyproject stays
+    open, so dependencies can still be added); touch `build/checks/` (new files too), `build/HELDOUT_COMMITMENTS.json`,
+    `build/FEATURES.json`, `tanishi/observability/causal.py`, `tanishi/observability/attribution.py`, the held-out
+    gate `tanishi/needs/` or `.github/`.
+  - Every git call passes `--no-replace-objects`.
   - The protected list is `build/graph.yaml`'s `protected_paths` as committed on the base (`git show`, never the
     working tree), joined with the fixed list in the script. An emptied or replaced list in a PR changes nothing.
   - The diff is `git diff --raw --no-renames base...head`, so a rename counts as a delete plus an add, and mode
@@ -27,6 +31,11 @@ Patch: `build/owner-patches/F03-ci-exam-guard.patch` (one `git format-patch` com
 - `.github/workflows/ci.yml`: the existing `Protected paths` step now runs `git show origin/<base>:scripts/
   check_protected_paths.py`, the base's copy, not the PR's. A PR that removes this step is still caught by
   exam-guard.
+- `.github/workflows/ci.yml` (D17): a new step, `Tests the base already had`, runs before `Tests`. It lists the
+  base's own test files (`git ls-tree origin/<base> -- tests`, names `test_*.py` or `*_test.py`) and runs them in
+  a pytest invocation of their own, by name, so a test file the PR adds is never collected there and cannot end or
+  skip that run. It fails when pytest fails, when the JUnit report is missing (pytest ended early with exit 0) or
+  when the report counts no test. Then the full suite runs as before.
 
 ## Why
 
@@ -65,7 +74,12 @@ be merged by hand.
   from the PR to this workflow.
 - Roles come from branch names, so a builder that names its branch `agent/exam/...` gets examiner rights. Branch
   names are the role model the contract defines; real separation would need a separate bot account per role.
-- `pyproject.toml` is not refused, because builders add dependencies there. Its `[tool.pytest.ini_options]`
-  (`addopts`, `testpaths`) can still change how the suite runs. If you want that closed too, add `pyproject.toml` to
-  `SUITE_CONFIG` and let the lead make dependency changes.
+- `pyproject.toml` is not refused as a whole, because builders add dependencies there; only its `[tool.pytest*]`
+  tables are compared (base against head, parsed with `tomllib`; an unparseable file counts as changed).
+- `__init__.py` is refused anywhere (D17), so a builder cannot add a regular package; new code goes in an existing
+  package or a namespace package, or the lead adds the `__init__.py`. Apply this patch **after** PR #62 merges:
+  #62 is a builder branch that adds `tanishi/needs/` (with its `__init__.py`), which this checker refuses.
+- Residual: base tests import product code, and product code a builder changes can still end the process. The
+  report check catches an early `os._exit(0)`; code that also writes a fake report is not caught by CI. Only
+  review (or the held-out runner as its own OS user) closes that.
 - Until the patch merges, `agent/*` PRs still run the old check, which can be switched off from inside the PR.
