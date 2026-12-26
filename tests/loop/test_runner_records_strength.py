@@ -676,3 +676,38 @@ def test_a_seed_without_paired_scores_is_refused():
     t.verdict_scores = {"parent": {**full, 22: {}}, "candidate": full}
     with pytest.raises(R._Rejected, match="seed 22 lacks"):
         r._decide(t, Conn(), {}, {"parent": {}, "candidate": {}})
+
+
+def test_a_candidate_that_cannot_be_committed_is_a_rejection_with_no_branch(repo, monkeypatch):
+    def refuse(*a, **kw):
+        raise R.git_land.GitError("git update-ref failed (128): locked")
+
+    monkeypatch.setattr(R.git_land, "land", refuse)
+    res = make(repo).run(dict(FAILURE))
+    assert not res.accepted and res.stage == "land"
+    assert res.reason == ("rejected: the accepted candidate could not be committed: GitError: git update-ref failed "
+                          "(128): locked")
+    assert res.branch is None and res.commit is None and res.evidence_path is None
+    m = summary_row(res.run_id)["meta"]
+    assert m["decision"] == "rejected" and m["branch"] is None and m["evidence_path"] is None
+    assert m["changes"][0]["text"] == "LEVEL = 2\n"  # a rejection keeps the change itself
+
+
+def test_the_run_is_traced_under_its_run_id_with_its_outcome(repo):
+    from tanishi.observability import trace
+
+    res = make(repo).run(dict(FAILURE))
+    spans = trace.load(res.run_id)
+    names = [s.get("name") for s in spans]
+    for name in ("loop.run", "loop.analyse", "loop.propose", "loop.unit_tests", "loop.regression", "loop.score",
+                 "loop.sealed", "loop.land"):
+        assert name in names, names
+    root = next(s for s in spans if s.get("name") == "loop.run")
+    attrs = root.get("attrs", root)
+    assert attrs["accepted"] is True and attrs["stage"] == "landed" and attrs["run_id"] == res.run_id
+    assert attrs["task"] == "p-1" and attrs["candidate_sha"] == res.candidate_sha
+    assert attrs["cost"] == pytest.approx(res.cost)
+    rejected = make(repo, proposer=writes()).run(dict(FAILURE))
+    root = next(s for s in trace.load(rejected.run_id) if s.get("name") == "loop.run")
+    attrs = root.get("attrs", root)
+    assert attrs["accepted"] is False and attrs["stage"] == "candidate"
