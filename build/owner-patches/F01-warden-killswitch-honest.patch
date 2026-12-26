@@ -1,0 +1,289 @@
+From 00f0627c746bc094ed017874c15e8df0095560a0 Mon Sep 17 00:00:00 2001
+From: Jyotiraditya Mishra <mishrajyotiraditya49@gmail.com>
+Date: Thu, 24 Dec 2026 03:14:14 +0530
+Subject: [PATCH] F01: the /kill reply says only what was done, and reports
+ failed writes
+
+The reply said "everything is stopped", which was not true: running tool and model calls and
+processes that never ask the Warden keep going. kill() now tries the kill file and the swarm
+pause separately and returns what failed; the reply is built from that, names what was set and
+what is not stopped, and says plainly when a write could not be made (a kill file that cannot
+be written used to crash the switch with no reply). /resume reports what it removed. The main
+loop replies on any command error instead of dying. The Warden's kill-file deny reason no longer
+claims everything is stopped either.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ tests/test_f01_killswitch.py | 106 +++++++++++++++++++++++++++++++++++
+ warden/killswitch.py         | 104 ++++++++++++++++++++++++++--------
+ warden/server.py             |   2 +-
+ 3 files changed, 187 insertions(+), 25 deletions(-)
+ create mode 100644 tests/test_f01_killswitch.py
+
+diff --git a/tests/test_f01_killswitch.py b/tests/test_f01_killswitch.py
+new file mode 100644
+index 0000000..caea0e0
+--- /dev/null
++++ b/tests/test_f01_killswitch.py
+@@ -0,0 +1,106 @@
++"""F01: the /kill reply says only what was done, and says so when a write failed."""
++
++from __future__ import annotations
++
++import re
++
++import pytest
++
++from warden import killswitch
++
++OVERCLAIMS = re.compile(r"\b(everything|all work|all activity|every)\b", re.IGNORECASE)
++FAILURE_WORDS = ("fail", "could not", "not paused", "not set", "not written")
++
++
++@pytest.fixture
++def files(tmp_path, monkeypatch):
++    kill, paused = tmp_path / "KILL", tmp_path / "build" / ".paused"
++    monkeypatch.setattr(killswitch, "KILL", kill)
++    monkeypatch.setattr(killswitch, "PAUSED", paused)
++    sent = []
++    monkeypatch.setattr(killswitch, "_send", lambda cid, text: sent.append(text))
++    return kill, paused, sent
++
++
++def test_kill_reply_names_what_was_set_and_what_is_not_stopped(files):
++    kill, paused, sent = files
++    reply = killswitch.handle("/kill", 1)
++    assert kill.exists() and paused.exists()
++    assert "KILLED" in reply and "kill file set" in reply and "Swarm paused" in reply
++    assert "Not stopped" in reply and "already running" in reply
++    assert not OVERCLAIMS.search(reply), reply
++    assert not any(w in reply.lower() for w in ("fail", "could not")), reply
++    assert sent == [reply]
++
++
++def test_a_pause_that_cannot_be_written_is_reported(files, tmp_path, monkeypatch):
++    kill, _, _ = files
++    blocker = tmp_path / "not-a-dir"
++    blocker.write_text("a file where a folder should be")
++    monkeypatch.setattr(killswitch, "PAUSED", blocker / ".paused")
++    reply = killswitch.handle("/kill", 1)
++    assert kill.exists(), "the kill file is still written when the pause fails"
++    assert "not paused" in reply.lower() and "could not" in reply
++    assert not OVERCLAIMS.search(reply), reply
++
++
++def test_a_kill_file_that_cannot_be_written_is_reported_and_the_pause_still_set(files, tmp_path, monkeypatch):
++    _, paused, sent = files
++    blocker = tmp_path / "not-a-dir"
++    blocker.write_text("a file where a folder should be")
++    monkeypatch.setattr(killswitch, "KILL", blocker / "KILL")
++    reply = killswitch.handle("/kill", 1)
++    assert sent == [reply], "the owner still gets a reply"
++    assert "KILL FAILED" in reply and "could not write the kill file" in reply and "NOT denying" in reply
++    assert "KILLED" not in reply
++    assert paused.exists()
++
++
++def test_resume_reports_what_it_removed(files):
++    kill, paused, _ = files
++    killswitch.handle("/kill", 1)
++    reply = killswitch.handle("/resume", 1)
++    assert not kill.exists() and not paused.exists()
++    assert reply.startswith("Resumed")
++    assert killswitch.handle("/resume", 1).startswith("Resumed"), "nothing to remove is not a failure"
++
++
++def test_resume_says_so_when_it_cannot_remove_the_kill_file(files, tmp_path, monkeypatch):
++    stuck = tmp_path / "stuck"
++    stuck.mkdir()
++    (stuck / "inside").write_text("x")
++    monkeypatch.setattr(killswitch, "KILL", stuck)  # a non-empty folder: unlink fails
++    reply = killswitch.handle("/resume", 1)
++    assert reply.startswith("Resume incomplete") and "could not remove the kill file" in reply
++
++
++def test_main_loop_survives_a_failing_command_and_replies(monkeypatch):
++    monkeypatch.setattr(killswitch, "TOKEN", "t")
++    monkeypatch.setattr(killswitch, "OWNER", "7")
++    monkeypatch.setattr(killswitch, "_skip_backlog", lambda: None)
++    sent = []
++    monkeypatch.setattr(killswitch, "_send", lambda cid, text: sent.append((cid, text)))
++    updates = [{"result": [{"update_id": 1, "message": {"from": {"id": 7}, "chat": {"id": 7}, "text": "/kill"}}]}]
++
++    def fake_api(method, params):
++        if updates:
++            return updates.pop()
++        raise KeyboardInterrupt  # end the loop
++
++    def broken(text, chat_id):
++        raise RuntimeError("disk on fire")
++
++    monkeypatch.setattr(killswitch, "_api", fake_api)
++    monkeypatch.setattr(killswitch, "handle", broken)
++    with pytest.raises(KeyboardInterrupt):
++        killswitch.main()
++    assert sent and sent[0][0] == 7 and "failed" in sent[0][1]
++
++
++def test_failure_words_cover_the_failed_replies(files, tmp_path, monkeypatch):
++    blocker = tmp_path / "not-a-dir"
++    blocker.write_text("x")
++    monkeypatch.setattr(killswitch, "KILL", blocker / "KILL")
++    monkeypatch.setattr(killswitch, "PAUSED", blocker / ".paused")
++    reply = killswitch.handle("/kill", 1).lower()
++    assert any(w in reply for w in FAILURE_WORDS)
+diff --git a/warden/killswitch.py b/warden/killswitch.py
+index 50f74e7..4438d84 100644
+--- a/warden/killswitch.py
++++ b/warden/killswitch.py
+@@ -1,9 +1,14 @@
+-"""Telegram off-switch: /kill from the owner stops everything, within seconds.
++"""Telegram off-switch: /kill from the owner sets the dead-man file and pauses the swarm, within seconds.
+ 
+ A tiny separate process — NOT the brain. It long-polls Telegram for commands and obeys only
+-ONE chat id (you). On /kill it writes the dead-man file (~/.tanishi/KILL), which the Warden
+-already turns into deny-everything, and writes the swarm's build/.paused far into the future,
+-which every launcher already honours. /resume lifts both. Anyone who is not the owner is ignored.
++ONE chat id (you). On /kill it writes the dead-man file (~/.tanishi/KILL), which makes the Warden
++deny every request it is asked while the file exists (tool calls through the registry, spend checks
++before paid model calls), and writes the swarm's build/.paused far into the future, which the
++launchers honour. /resume lifts both. Anyone who is not the owner is ignored.
++
++What /kill does not do, and its reply says so: it does not stop a tool call or a model call that is
++already running, and it does not stop processes that never ask the Warden. The reply reports only
++what was actually written, and says plainly when a write failed.
+ 
+ This lives in the warden repo on purpose: the off switch is outside Tanishi's reach.
+ 
+@@ -55,36 +60,81 @@ def _send(chat_id, text: str) -> None:
+         pass
+ 
+ 
+-def kill() -> None:
+-    """Set the dead-man file and pause the swarm. Safe to call repeatedly."""
+-    KILL.parent.mkdir(parents=True, exist_ok=True)
+-    KILL.write_text(f"killed via Telegram at {datetime.now(timezone.utc).isoformat()}\n")
++def _write(path: Path, text: str) -> str | None:
++    """Write `text` to `path` (making its folder). None on success, else the error's type name."""
+     try:
+-        PAUSED.parent.mkdir(parents=True, exist_ok=True)
+-        PAUSED.write_text((datetime.now(timezone.utc) + timedelta(days=3650)).isoformat())
+-    except OSError:
+-        pass
++        path.parent.mkdir(parents=True, exist_ok=True)
++        path.write_text(text)
++    except OSError as e:
++        return type(e).__name__
++    return None
+ 
+ 
+-def resume() -> None:
+-    for f in (KILL, PAUSED):
+-        try:
+-            f.unlink()
+-        except OSError:
+-            pass
++def _remove(path: Path) -> str | None:
++    """Remove `path`. None if it is gone (or was never there), else the error's type name."""
++    try:
++        path.unlink()
++    except FileNotFoundError:
++        return None
++    except OSError as e:
++        return type(e).__name__
++    return None
++
++
++def kill() -> dict[str, str | None]:
++    """Set the dead-man file and pause the swarm. Safe to call repeatedly.
++
++    Each write is tried on its own, so a failed one never stops the other. Returns {"kill": error, "pause": error},
++    each None if that file was written."""
++    now = datetime.now(timezone.utc)
++    return {
++        "kill": _write(KILL, f"killed via Telegram at {now.isoformat()}\n"),
++        "pause": _write(PAUSED, (now + timedelta(days=3650)).isoformat()),
++    }
++
++
++def resume() -> dict[str, str | None]:
++    """Remove the dead-man file and the pause. Returns {"kill": error, "pause": error}, each None if removed."""
++    return {"kill": _remove(KILL), "pause": _remove(PAUSED)}
++
++
++def kill_reply(done: dict[str, str | None]) -> str:
++    """The /kill reply, built from what kill() actually did. It never claims more than that."""
++    parts = []
++    if done.get("kill") is None:
++        parts.append(f"KILLED: kill file set ({KILL}). While it exists the Warden denies the tool calls and "
++                     "paid-model spend checks it is asked about.")
++    else:
++        parts.append(f"KILL FAILED: could not write the kill file ({KILL}: {done['kill']}). "
++                     "The Warden is NOT denying anything because of this /kill.")
++    if done.get("pause") is None:
++        parts.append(f"Swarm paused ({PAUSED}): launchers that read it start no new runs.")
++    else:
++        parts.append(f"Swarm NOT paused: could not write the pause file ({PAUSED}: {done['pause']}).")
++    parts.append("Not stopped: tool or model calls already running, and processes that never ask the Warden.")
++    parts.append("Send /resume to lift." if done.get("kill") is None else "Fix the path and send /kill again.")
++    return " ".join(parts)
++
++
++def resume_reply(done: dict[str, str | None]) -> str:
++    kill_part = "kill file removed" if done.get("kill") is None else \
++        f"could not remove the kill file ({KILL}: {done['kill']}), so the Warden still denies requests"
++    pause_part = "swarm un-paused" if done.get("pause") is None else \
++        f"could not remove the pause file ({PAUSED}: {done['pause']})"
++    head = "Resumed" if done.get("kill") is None and done.get("pause") is None else "Resume incomplete"
++    return f"{head}: {kill_part}; {pause_part}."
+ 
+ 
+ def handle(text: str, chat_id) -> str:
+     """Act on one command; returns the reply text (also sent to Telegram)."""
+     cmd = (text or "").strip().split(" ", 1)[0].lower()
+     if cmd in ("/kill", "/stop"):
+-        kill()
+-        reply = "KILLED. Dead-man file set and the swarm paused — everything is stopped. Send /resume to lift."
++        reply = kill_reply(kill())
+     elif cmd == "/resume":
+-        resume()
+-        reply = "Resumed. Dead-man file removed and the swarm un-paused."
++        reply = resume_reply(resume())
+     elif cmd == "/status":
+-        reply = "KILL file: " + ("PRESENT (stopped)" if KILL.exists() else "absent (running)")
++        reply = "KILL file: " + ("PRESENT (the Warden denies what it is asked)" if KILL.exists()
++                                 else "absent (the Warden decides by policy)")
+     else:
+         reply = "Commands: /kill  /resume  /status"
+     _send(chat_id, reply)
+@@ -121,7 +171,13 @@ def main() -> None:
+             frm = msg.get("from", {})
+             if str(frm.get("id")) != str(OWNER):
+                 continue  # obey the owner only
+-            handle(msg.get("text", ""), msg.get("chat", {}).get("id"))
++            chat = msg.get("chat", {}).get("id")
++            try:
++                handle(msg.get("text", ""), chat)
++            except Exception as e:  # noqa: BLE001 - the off switch must keep running and must say it failed
++                print(f"killswitch: command failed ({type(e).__name__})", flush=True)
++                _send(chat, f"Command failed with an error ({type(e).__name__}); nothing is confirmed. "
++                            "Send /status to see the kill file.")
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/warden/server.py b/warden/server.py
+index 66bf1ab..f54717d 100644
+--- a/warden/server.py
++++ b/warden/server.py
+@@ -94,7 +94,7 @@ class _Handler(socketserver.StreamRequestHandler):
+ 
+         # The dead-man file wins over everything.
+         if KILL_FILE.exists():
+-            return Decision("deny", "kill file present — everything is stopped", 0)
++            return Decision("deny", "kill file present: the Warden denies this request until /resume", 0)
+ 
+         policy: Policy = self.server.policy_cache.current  # type: ignore[attr-defined]
+         if self._last_tool == "paid_model":
+-- 
+2.50.1 (Apple Git-155)
+

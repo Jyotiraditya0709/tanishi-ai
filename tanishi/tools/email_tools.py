@@ -18,7 +18,11 @@ from email.mime.multipart import MIMEMultipart
 from email.header import decode_header
 from datetime import datetime, timedelta
 
+from tanishi.core.privacy import web_block_reason
 from tanishi.tools.registry import ToolDefinition, ToolFailure
+
+# Every Gmail tool talks to Google's servers, and search and send carry the model's words there, so in privacy or
+# offline mode none of them opens a connection (tanishi/core/privacy.py).
 
 
 def _get_creds():
@@ -29,6 +33,8 @@ def _get_creds():
 
 async def read_emails(count: int = 5, folder: str = "INBOX", unread_only: bool = True) -> str:
     """Read recent emails from Gmail."""
+    if blocked := web_block_reason("Reading Gmail"):
+        return ToolFailure(blocked)
     addr, pwd = _get_creds()
     if not addr or not pwd:
         return ToolFailure("Gmail not configured. Add GMAIL_ADDRESS and GMAIL_APP_PASSWORD to your .env file. Get an app password at https://myaccount.google.com/apppasswords")
@@ -111,6 +117,8 @@ async def read_emails(count: int = 5, folder: str = "INBOX", unread_only: bool =
 
 async def send_email(to: str, subject: str, body: str) -> str:
     """Send an email via Gmail SMTP."""
+    if blocked := web_block_reason("Sending email"):
+        return ToolFailure(blocked)
     addr, pwd = _get_creds()
     if not addr or not pwd:
         return ToolFailure("Gmail not configured. Add GMAIL_ADDRESS and GMAIL_APP_PASSWORD to .env")
@@ -134,6 +142,8 @@ async def send_email(to: str, subject: str, body: str) -> str:
 
 async def search_emails(query: str, count: int = 5) -> str:
     """Search emails by keyword in subject or body."""
+    if blocked := web_block_reason("Gmail search"):
+        return ToolFailure(blocked)
     addr, pwd = _get_creds()
     if not addr or not pwd:
         return ToolFailure("Gmail not configured.")

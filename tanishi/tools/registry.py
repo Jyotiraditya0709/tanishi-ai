@@ -15,15 +15,15 @@ import asyncio
 import json
 import inspect
 import logging
-import os
 import time
 import uuid
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Self
 from dataclasses import dataclass, field
 
 from tanishi.config import tool_params as tool_cfg
 from tanishi.core_state import predictions
 from tanishi.core_state.events import current_task, emit, redact
+from tanishi import safety_switch
 from tanishi.guard import check as guard_check
 
 logger = logging.getLogger(__name__)
@@ -31,9 +31,14 @@ logger = logging.getLogger(__name__)
 # What the caller gets when a tool is refused because its tool_call event could not be written.
 EVENT_LOG_UNAVAILABLE = "Event log unavailable: the tool was not run."
 
-# The Warden gate (node W1), read once at import. Off unless TANISHI_GUARD is set, so tests and
-# dev runs need no Warden; production launchers set TANISHI_GUARD=1.
-_GUARD_ON = os.environ.get("TANISHI_GUARD", "").strip().lower() in ("1", "true", "on", "yes")
+# The Warden gate (node W1, on by default since F01). None: follow TANISHI_GUARD, read at each call
+# (tanishi/safety_switch.py: on unless explicitly 0/false/off/no). True or False forces it, for tests.
+_GUARD_ON: bool | None = None
+
+
+def guard_on() -> bool:
+    """Is the Warden gate on for this call? Off only when TANISHI_GUARD explicitly says so (or a test forces it)."""
+    return safety_switch.guard_enabled() if _GUARD_ON is None else bool(_GUARD_ON)
 
 
 def _record(kind: str, payload: dict, session_id: str | None) -> None:
@@ -84,6 +89,16 @@ class ToolResult:
     tool_name: str
     execution_time_ms: float = 0
     error: str = ""
+    failure_kind: str = ""  # on a failure, what kind it was when known (see FAILURE_KINDS), else ""
+
+
+# What kind of failure a call was, when the code that saw it knows. Recorded as `failure_kind` in the call's
+# tool_result event, so readers never have to guess the kind from a message that holds model-supplied text.
+# "refused" and "cancelled" mean the tool did not get to try: the call was declined (by the user, or because
+# no one could be asked) or was cancelled. They say nothing about whether the tool can do the job.
+FAILURE_KINDS = ("timeout", "denied", "bad_status", "not_found", "nonzero_exit", "invalid_args", "other")
+REFUSED = "refused"
+CANCELLED = "cancelled"
 
 
 class ToolFailure(str):
@@ -91,7 +106,28 @@ class ToolFailure(str):
 
     It is still a str, so a handler called directly reads the same as before. Unlike an exception it is not
     retried, since the tool may already have acted. The registry never guesses failure from the text.
+    `kind`, when given, is one of FAILURE_KINDS and is recorded with the call.
     """
+
+    kind: str | None
+
+    def __new__(cls, message: object = "", kind: str | None = None) -> Self:
+        self = super().__new__(cls, message)
+        self.kind = kind if kind in FAILURE_KINDS else None
+        return self
+
+
+def _exception_kind(exc: BaseException) -> str:
+    """The failure kind of an exception a handler raised, from its type (never its message)."""
+    if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
+        return "timeout"
+    if isinstance(exc, (FileNotFoundError, ProcessLookupError)):
+        return "not_found"
+    if isinstance(exc, PermissionError):
+        return "denied"
+    if isinstance(exc, (TypeError, ValueError, KeyError, NotADirectoryError, IsADirectoryError)):
+        return "invalid_args"
+    return "other"
 
 
 @dataclass
@@ -183,11 +219,12 @@ class ToolRegistry:
         cancelled says nothing about the tool. An unknown name, or a tool that needs approval when there is
         no approval callback, is not predicted at all; the other refused calls leave the prediction unscored.
 
-        When the gate is on (TANISHI_GUARD=1) the Warden is asked first, before all of the above. A deny
+        When the gate is on (the default; TANISHI_GUARD=0 turns it off) the Warden is asked first, before all of the
+        above. An unreachable Warden is a deny (the guard client fails closed). A deny
         returns at once: no prediction, no events. An ask makes the call need approval, exactly like a
         requires_approval tool. actor and session_id go to the Warden only; events keep the task's session.
         """
-        if _GUARD_ON:
+        if guard_on():
             if session_id is None:
                 session_id = current_task()[1]
             # Off the event loop: a slow or hung Warden must not freeze the runtime (it times out and denies).
@@ -222,15 +259,19 @@ class ToolRegistry:
             return result
         finally:
             if result is None:  # cancelled, or the approval callback raised
-                _record("tool_result", {**ids, "success": False, "error": "did not finish"}, session_id)
+                _record("tool_result", {**ids, "success": False, "error": "did not finish",
+                                        "failure_kind": CANCELLED}, session_id)
             else:
-                _record("tool_result", {
+                payload = {
                     **ids,
                     "success": result.success,
                     "output": result.output,
                     "error": result.error,
                     "ms": round(result.execution_time_ms, 1),
-                }, session_id)
+                }
+                if not result.success and result.failure_kind:
+                    payload["failure_kind"] = result.failure_kind
+                _record("tool_result", payload, session_id)
 
     async def _refuse(self, tool_name: str, tool: ToolDefinition | None, tool_input: dict,
                       start: float, need_approval: bool) -> ToolResult | None:
@@ -256,6 +297,7 @@ class ToolRegistry:
                         f"'{tool_name}' requires approval, but no approval mechanism is "
                         "available in this context. Denied."
                     ),
+                    failure_kind=REFUSED,
                 )
 
             approved = self._approval_callback(tool_name, tool_input)
@@ -269,6 +311,7 @@ class ToolRegistry:
                     tool_name=tool_name,
                     execution_time_ms=elapsed,
                     error=f"'{tool_name}' was denied.",
+                    failure_kind=REFUSED,
                 )
         return None
 
@@ -276,7 +319,7 @@ class ToolRegistry:
         """Run the handler, with the registry's timeout and retries. The call has passed _refuse()."""
         tool_name = tool.name
         max_attempts = 1 + tool_cfg.TOOL_RETRIES
-        last_error = ""
+        last_error, last_kind = "", ""
         timeout_s = _registry_timeout_seconds(tool)
         for _attempt in range(max_attempts):
             try:
@@ -293,7 +336,8 @@ class ToolRegistry:
 
                 if isinstance(result, ToolFailure):
                     return ToolResult(success=False, output="", tool_name=tool_name,
-                                      execution_time_ms=elapsed, error=str(result))
+                                      execution_time_ms=elapsed, error=str(result),
+                                      failure_kind=result.kind or "")
 
                 return ToolResult(
                     success=True,
@@ -303,9 +347,9 @@ class ToolRegistry:
                 )
             except asyncio.TimeoutError:
                 cap = timeout_s if timeout_s is not None else tool_cfg.DEFAULT_TOOL_TIMEOUT
-                last_error = f"Timeout after {cap}s"
+                last_error, last_kind = f"Timeout after {cap}s", "timeout"
             except Exception as e:
-                last_error = f"{type(e).__name__}: {str(e)}"
+                last_error, last_kind = f"{type(e).__name__}: {str(e)}", _exception_kind(e)
 
         elapsed = (time.time() - start) * 1000
         return ToolResult(
@@ -314,6 +358,7 @@ class ToolRegistry:
             tool_name=tool_name,
             execution_time_ms=elapsed,
             error=last_error,
+            failure_kind=last_kind,
         )
 
     def list_tools(self) -> list[dict]:
