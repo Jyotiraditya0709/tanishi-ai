@@ -2,16 +2,18 @@
 
 Rewritten, not appended. Last update: 2026-12-26, lead (run_swarm round 2).
 
-## Where things stand (2026-12-27, 01:00 IST)
+## Where things stand (2026-12-27, 02:00 IST)
 - Merging needs the owner: one required approval on main (D20). Approve-ready PRs are listed under "Needs the owner".
 - On main: run setup and infra, exams F01-F08 (r2 for F01, F02, F05, F08), builds F01 (#51), F02 (#46), F05 (#48),
   F08 (#45). No entry is flipped yet.
-- Exams open: F10 #58, F09 #65, F03 r3 #70, F04 r3 #71, F06 r3 #69, F05 r3 #72, F07 r2 #74. All examiner-proved.
-- Builds, pre-merge cross-checked by agents that built none of them (exam branch merged into a fresh clone):
-  F04 #59 18/18 on r3; F06 #53 60/60 on r3. F05 fix #66 11/11 on r2, r3 cross-check running. F03 #62 67/69 on r3 with
-  its owner patch (b10 owner-only, f3 being fixed: D25). F07 #67 19/19 on r1, being fixed for r2 (five sub-checks).
-- Also open: D23 home isolation #73 (product fix only; the conftest half was dropped, see D23).
-- Running: F09 build (integrator next), F10 build (on top of #62, #59, #66, #53), F11 exam, rule-3 tests for F02, F08.
+- Exams open, examiner-proved: F10 #58, F09 #65, F03 r3 #70, F04 r3 #71, F06 r3 #69, F05 r3 #72, F07 r2 #74, F11 #76.
+- Builds, pre-merge cross-checked (exam branch merged into a fresh clone, by agents that built none of them):
+  F04 #59 18/18 (r3); F06 #53 60/60 (r3); F05 fix #66 11/11 (r3, all 10 parent-arm attacks rejected).
+  F03 #62 68/69 on r3 with its owner patch (only b10, owner-only); F07 #67 24/24 on r2 (fixer's run; cross-check next).
+- Rule 3 (F09 --changed, examiner's tool from #65): F02 PASS with #77 (105 survivors closed, 3 ledger entries);
+  F08 PASS with #75 (1 ledger entry). F01 and F05 not yet run.
+- Also open: #73 D23 home isolation, #78 D27 owner database isolation (urgent).
+- Running: F09 integrator (full run), F10 builder (on top of #62, #59, #66, #53).
 
 ## Evidence so far (round 1, 2026-12-26, verifier who built none of these, fresh clone of origin/main at 55c523b)
 - F02: `python build/checks/run.py F02` exit 0, 21 passed, 0 failed.
@@ -120,6 +122,10 @@ Rewritten, not appended. Last update: 2026-12-26, lead (run_swarm round 2).
 - D26 (extends D24): all personal memory stays on local models: /remember facts, core memory, dream-cycle context, AutoMemory
   extraction. A cloud model, including a cloud-tagged Ollama model, gets none of it.
 - Merge note: #53/#69 and #59/#71 add duplicate GATE_BREAKS.md rows for the same exam gaps; keep one row per gap when merging.
+- D27 (2026-12-27): the suite clears DB_PATH and TANISHI_DB_PATH (tests/conftest.py, lead PR #78). Until it is on main every
+  agent runs tests with `env -u DB_PATH -u TANISHI_DB_PATH`.
+- D26 follow-up: the lead replaced two existing tests that expected personal memory in cloud prompts (0258601 on #67).
+- F02 rule-3 correction: the range had 105 unexplained survivors (not 7); #77 closes all of them.
 
 ## Incidents
 - 2026-12-24: PR #38 was merged while its CI check was still pending (`gh pr checks --watch` returned early). The run then
@@ -136,12 +142,23 @@ Rewritten, not appended. Last update: 2026-12-26, lead (run_swarm round 2).
   anything to main. Its agents' work survived because each pushed its own branch (#65, #66, #67, break/f03, break/f04,
   break/f06, exam/f10) and left logs in their scratch folders; round 2 recovered it from there. Lesson: the lead writes
   PROGRESS.md as soon as a wave's results exist, before starting the next.
+- 2026-12-27 01:00-01:06: **owner data incident.** The owner's shell exports DB_PATH (their real memory database,
+  /Users/jmishra/tanishi-private/db.sqlite). TanishiConfig reads it even when a test gives it a temp home, and the conftest
+  did not clear it, so agents' local test runs wrote test rows there (since at least 2026-12-26). The F07 fixer deleted the
+  rows it wrote and overwrote one core_memory row (user_location). Fix: D27, PR #78. Agents may not open that database.
+- 2026-12-27 00:57: an F03 regression test ran CI's install step locally and upgraded pip in the shared .venv to 26.3.1
+  (it reached PyPI). The test no longer runs install steps.
 
 ## Needs the owner
+- **Check your memory database** (/Users/jmishra/tanishi-private/db.sqlite): restore core_memory user_location from a backup
+  if it held a real value before 2026-12-27 01:05:34, and remove test rows from agents' runs (for example 'User has a bank
+  password' memories from 2026-12-26). What the F07 fixer removed is listed in
+  /private/tmp/claude-501/s/806252130016/scratchpad/fixer-f07b/removed_test_rows.json. Then approve #78 first.
 - **Approve PRs.** Main requires one approving review and you are the only one who can give it (D20). Each ready PR has
   the evidence in its body or comments; approving lets build/merge_pr.sh merge it. Nothing reaches main otherwise, and
-  the run cannot finish. Ready now, in this order: #68 (lead record), #58 (F10 exam), #65 (F09 exam), #69 (F06 exam r3),
-  #71 (F04 exam r3), #72 (F05 exam r3), then the builds #53 (F06), #59 (F04), #73 (home isolation). Each build PR has the
+  the run cannot finish. Ready now, in this order: #78 (owner database isolation, urgent), #68 (lead record), #58 (F10
+  exam), #65 (F09 exam), #69 (F06 r3), #71 (F04 r3), #72 (F05 r3), #70 (F03 r3), #74 (F07 r2), #76 (F11 exam), then
+  #73 (home isolation), #53 (F06), #59 (F04), #66 (F05 fix), #77 (F02 rule 3), #75 (F08 rule 3), #62 (F03), #67 (F07). Each build PR has the
   cross-check evidence in a lead comment. After each merge the lead merges main into the next PR, which re-runs CI.
 - Docker Desktop on this machine reports "Docker Desktop is unable to start". Tests that run model-written code in Docker fail
   locally (tests/arena/practice/test_code_verifiers.py, test_redteam_ar2.py, tests/sandbox/test_redteam_sb1.py rt8).
