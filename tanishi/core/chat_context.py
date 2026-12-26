@@ -43,14 +43,13 @@ def saved_facts_context(memory: MemoryManager | None, query: str, limit: int = S
 
 
 def chat_extra_context(memory: Optional["MemoryManager"], tool_registry: Optional["ToolRegistry"]) -> str:
-    """Core memory + tool nudge (same string the CLI has always used).
+    """The tool nudge for every chat turn (CLI, HTTP /chat, /ws).
 
-    The saved facts relevant to each message are added by the brain itself (`TanishiBrain._system_prompt`, with
-    `saved_facts_context`), so every way into think() gets them, not only the callers of this function."""
-    core = memory.build_core_context() if memory else ""
+    Personal memory is not in it (D24, D26): core memory, the dream-cycle memories and the saved facts relevant to
+    each message are added by the brain itself (`TanishiBrain._system_prompt`), and only to a prompt for a model on
+    this machine. `memory` is kept for the old signature."""
     n = len(tool_registry.tools) if tool_registry else 0
-    tool_context = (
+    return (
         f"\n\nYou have {n} tools available. Use them proactively when they'd help answer the question — "
         "especially web_search for current information and scan_github_trending for finding new tools."
     )
-    return core + tool_context

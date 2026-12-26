@@ -304,11 +304,12 @@ class MemoryManager:
         conn = sqlite3.connect(self.db_path)
         cursor = conn.cursor()
         cursor.execute("""
-            SELECT role, content, timestamp FROM conversations
+            SELECT role, content, timestamp, model_used FROM conversations
             WHERE session_id = ?
             ORDER BY timestamp ASC
         """, (session_id,))
-        results = [{"role": r[0], "content": r[1], "timestamp": r[2]} for r in cursor.fetchall()]
+        results = [{"role": r[0], "content": r[1], "timestamp": r[2], "model_used": r[3] or ""}
+                   for r in cursor.fetchall()]
         conn.close()
         if limit is not None and limit > 0:
             results = results[-limit:]

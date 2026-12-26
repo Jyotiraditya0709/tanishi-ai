@@ -49,6 +49,10 @@ def _ollama_json(prompt: str) -> Optional[str]:
         cfg = get_config()
         base = os.getenv("OLLAMA_BASE_URL", cfg.ollama_base_url).rstrip("/")
         model = os.getenv("OLLAMA_MODEL", cfg.ollama_model)
+        from tanishi.core.privacy import is_local_model
+
+        if not is_local_model(model):  # D26: a turn of the user's goes to a local model only, never a cloud tag
+            return None
         with httpx.Client(timeout=90.0) as client:
             r = client.post(
                 f"{base}/api/chat",

@@ -304,7 +304,8 @@ async def chat(request: ChatRequest):
     try:
         if not response.failed:
             from tanishi.memory.auto_learn import AutoMemory
-            auto = AutoMemory(memory, brain.claude_client)
+            # D26: extraction runs on the local model, or not at all; never on a cloud model.
+            auto = AutoMemory(memory, local_chat=brain.local_model_reply)
             await auto.extract_and_store(request.message, response.content)
     except Exception:
         pass

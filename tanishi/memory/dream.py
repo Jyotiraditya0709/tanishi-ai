@@ -79,6 +79,10 @@ class DreamCycle:
 
             base = os.getenv("OLLAMA_BASE_URL", self.config.ollama_base_url).rstrip("/")
             model = os.getenv("OLLAMA_MODEL", self.config.ollama_model)
+            from tanishi.core.privacy import is_local_model
+
+            if not is_local_model(model):  # D26: past conversations are personal; a cloud-tagged model gets none
+                return None
             r = requests.post(
                 f"{base}/api/chat",
                 json={

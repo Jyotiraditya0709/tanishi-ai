@@ -28,7 +28,7 @@ from tanishi.core import get_config
 from tanishi.core.chat_context import saved_facts_context
 from tanishi.core_state.events import emit, task_scope
 from tanishi.core.personality import get_system_prompt
-from tanishi.core.privacy import cloud_block_reason, ensure_cloud_allowed
+from tanishi.core.privacy import CloudBlockedError, cloud_block_reason, ensure_cloud_allowed, is_local_model
 # F01: the spend gate for every paid call (check before, real cost after), shared with auto-learn and the tools
 # that call the paid model themselves.
 from tanishi.core.spend_gate import SPEND_REFUSED
@@ -118,6 +118,10 @@ class BrainResponse:
     @property
     def failed(self) -> bool:
         return bool(self.error) or (self.model_used or "").endswith("(error)")
+
+
+# What a cloud model sees in place of an earlier answer it did not give (`TanishiBrain._history_for_cloud`).
+LOCAL_ANSWER_STANDIN = "(An earlier answer, given on this machine, is not shared with the cloud model.)"
 
 
 CANVAS_BLOCK_RE = re.compile(
@@ -216,18 +220,42 @@ class TanishiBrain:
             "tools": tool_count,
         }
 
+    def _local_model_up(self) -> bool:
+        """The local model can be asked: Ollama answers and the configured model really runs here. A cloud-tagged
+        Ollama model (`...:cloud`, `...-cloud`) is relayed to ollama.com, so it is a cloud model (D26)."""
+        return bool(getattr(self, "ollama_available", False)) and is_local_model(getattr(self.config, "ollama_model", ""))
+
+    async def local_model_reply(self, prompt: str) -> str | None:
+        """The local model's reply to one prompt, or None when there is no local model to ask (down, or the
+        configured Ollama model is cloud-tagged). For background work on personal memory, such as AutoMemory (D26)."""
+        if not self._local_model_up():
+            return None
+        resp = await self._think_ollama("", [{"role": "user", "content": prompt}])
+        return None if resp.failed else resp.content
+
+    def _refuse_cloud_tagged_model(self) -> None:
+        """In offline or privacy mode only a model on this machine may answer, and a cloud-tagged one is not."""
+        if not is_local_model(self.config.ollama_model):
+            raise CloudBlockedError(
+                f"{cloud_block_reason(self.config) or 'privacy mode is on'}, and OLLAMA_MODEL "
+                f"({self.config.ollama_model or 'unset'}) is an Ollama cloud model, not a local one. "
+                "Set OLLAMA_MODEL to a model that runs on this machine."
+            )
+
     def _select_model(self, user_input: str) -> str:
         if self.config.offline_mode:
             if not self.ollama_available:
                 raise NoModelAvailableError(
                     "Offline mode is enabled but Ollama is not running. Start Ollama first."
                 )
+            self._refuse_cloud_tagged_model()
             return "ollama"
         if self.config.privacy_mode:
             if not self.ollama_available:
                 raise NoModelAvailableError(
                     "Privacy mode is on but Ollama is not running. Start Ollama, or turn privacy mode off."
                 )
+            self._refuse_cloud_tagged_model()
             return "ollama"
         if self._needs_realtime_tools(user_input) and self.claude_client:
             return "claude"
@@ -277,14 +305,28 @@ class TanishiBrain:
             return routing_cfg.COMPLEX_QUERY_MODEL
         return routing_cfg.SIMPLE_QUERY_MODEL
 
-    def _build_messages(self, user_input: str) -> list[dict]:
+    def _build_messages(self, user_input: str, for_cloud: bool = False) -> list[dict]:
+        """The history and this message. `for_cloud`: the history a cloud model may see (`_history_for_cloud`)."""
         messages = []
         max_history = self.config.max_conversation_history
         for msg in self.conversation_history[-max_history:]:
             if msg.role in ("user", "assistant"):
-                messages.append({"role": msg.role, "content": msg.content})
+                content = self._history_for_cloud(msg) if for_cloud else msg.content
+                messages.append({"role": msg.role, "content": content})
         messages.append({"role": "user", "content": user_input})
         return messages
+
+    @staticmethod
+    def _history_for_cloud(msg: Message) -> str:
+        """What a cloud model may see of one earlier message (D24, D26). The user's own words, and answers a cloud
+        model gave, as they are. An answer from any other model (the local one, or one not recorded) may quote the
+        saved facts, core memory or dream memories only the local model is given, so a cloud model sees a stand-in."""
+        if msg.role != "assistant":
+            return msg.content
+        model_used = str((msg.metadata or {}).get("model_used") or "")
+        if model_used.startswith("claude") and "(error)" not in model_used:
+            return msg.content
+        return LOCAL_ANSWER_STANDIN
 
     async def think(
         self,
@@ -340,10 +382,12 @@ class TanishiBrain:
         facts_block = self._saved_facts(user_input)
         if facts_block and model == "claude" and self._saved_facts_keep_turn_local(user_input):
             model = "ollama"
-        # D24: saved facts are personal data, so they go only into a prompt for the local model.
+        # D24, D26: saved facts, core memory and dream memories are personal, so they go only into a prompt for a
+        # model on this machine. A cloud-tagged Ollama model is not one.
+        personal = model == "ollama" and self._local_model_up()
         system_prompt = self._system_prompt(user_input, mood, style, extra_context,
-                                            saved_facts=facts_block if model == "ollama" else "")
-        messages = self._build_messages(user_input)
+                                            saved_facts=facts_block if personal else "", personal=personal)
+        messages = self._build_messages(user_input, for_cloud=not personal)
 
         if model == "claude":
             response = await self._think_claude_with_tools(
@@ -353,7 +397,8 @@ class TanishiBrain:
             response = await self._think_ollama(system_prompt, messages)
 
         self.conversation_history.append(Message(role="user", content=user_input))
-        self.conversation_history.append(Message(role="assistant", content=response.content))
+        self.conversation_history.append(Message(role="assistant", content=response.content,
+                                                 metadata={"model_used": response.model_used}))
 
         if self._response_ok_for_skill_learning(response):
             self._schedule_skill_extraction(response)
@@ -370,15 +415,18 @@ class TanishiBrain:
         """A turn routed to the cloud whose message bears on saved facts goes to the local model instead, when it is
         up: the facts can only be offered there (D24), and without them the model would guess. A turn that needs the
         live tools (time, system, weather) stays on the model that has tools, and gets no saved facts."""
-        if not getattr(self, "ollama_available", False):
+        if not self._local_model_up():
             return False
         return not (self._needs_realtime_tools(user_input) and getattr(self, "claude_client", None))
 
     def _system_prompt(self, user_input: str, mood: str, style: str, extra_context: str,
-                       saved_facts: str = "") -> str:
-        """The persona with matching skills and the dream-cycle memories. Both think paths build it here.
+                       saved_facts: str = "", personal: bool = False) -> str:
+        """The persona with matching skills; for a local model also the core memory and dream-cycle memories. Both
+        think paths build it here.
 
-        `saved_facts` (from `_saved_facts`) is given only when the prompt is for the local model (D24)."""
+        `personal` is True only when the prompt is for a model on this machine. Personal memory (core memory, the
+        dream-cycle memories and `saved_facts`, from `_saved_facts`) goes into that prompt only (D24, D26); for any
+        other model the core memory block is taken out of `extra_context` too, if a caller put it there."""
         skill_block = ""
         try:
             from tanishi.skills.skill_store import find_matching_skills, format_skills_for_context
@@ -390,9 +438,13 @@ class TanishiBrain:
         except Exception:
             pass
 
-        merged_extra = extra_context.strip()
+        merged_extra = self._without_core_memory(extra_context or "").strip()
+        if personal:
+            core_block = self._core_memory_block()
+            if core_block:
+                merged_extra = (core_block + "\n\n" + merged_extra).strip() if merged_extra else core_block
         # F07: the facts the user saved that bear on this message. Without them the model invents an answer.
-        facts_block = (saved_facts or "").strip()
+        facts_block = (saved_facts or "").strip() if personal else ""
         if facts_block:
             merged_extra = (merged_extra + "\n\n" + facts_block).strip() if merged_extra else facts_block
         if skill_block:
@@ -403,8 +455,10 @@ class TanishiBrain:
         try:
             from tanishi.memory.dream import DreamCycle
 
-            dream = DreamCycle(self.memory_manager, self.config)
-            dream_ctx = dream.get_dream_context(max_tokens=500)
+            dream_ctx = ""
+            if personal:
+                dream = DreamCycle(self.memory_manager, self.config)
+                dream_ctx = dream.get_dream_context(max_tokens=500)
             if dream_ctx:
                 n_mem = sum(1 for ln in dream_ctx.splitlines() if ln.strip().startswith("- "))
                 print(f"[dream] injected {n_mem} memories into context")
@@ -420,6 +474,25 @@ class TanishiBrain:
             extra_context=merged_extra,
         )
 
+    def _core_memory_block(self) -> str:
+        """Core memory as a prompt block ("" when there is none or it cannot be read). Personal: local prompts only."""
+        memory = getattr(self, "memory_manager", None)
+        if memory is None:
+            return ""
+        try:
+            return (memory.build_core_context() or "").strip()
+        except Exception as e:  # noqa: BLE001 - never log what it holds
+            logger.warning("could not read core memory: %s", type(e).__name__)
+            return ""
+
+    def _without_core_memory(self, extra_context: str) -> str:
+        """`extra_context` with the core memory block removed. Callers used to put it there for every model; the
+        brain now adds it itself, only to prompts for a local model."""
+        block = self._core_memory_block()
+        if block and block in extra_context:
+            extra_context = extra_context.replace(block, "")
+        return extra_context
+
     async def _think_substrate(self, user_input: str, mood: str, style: str, extra_context: str) -> BrainResponse:
         """The SUB2 reasoning loop, used instead of `_think` when TANISHI_SUBSTRATE=1.
 
@@ -429,15 +502,18 @@ class TanishiBrain:
         session_id = getattr(self, "_active_session_id", None)
         session_id = session_id if isinstance(session_id, str) else None
         system_prompt = self._system_prompt(user_input, mood, style, extra_context)
-        # D24: the saved facts go only into the prompt the local model gets; a cloud step never sees them.
-        facts_block = self._saved_facts(user_input)
+        # D24, D26: personal memory (saved facts, core memory, dream memories) goes only into the prompt a model on
+        # this machine gets; a cloud step never sees it.
+        local_up = self._local_model_up()
         generate_kwargs = {}
-        if facts_block:
-            generate_kwargs["local_system_prompt"] = self._system_prompt(user_input, mood, style, extra_context,
-                                                                         saved_facts=facts_block)
+        if local_up:
+            generate_kwargs["local_system_prompt"] = self._system_prompt(
+                user_input, mood, style, extra_context, saved_facts=self._saved_facts(user_input), personal=True)
         tools = _ToolOutcomes(self.tool_registry)
         recent = self.conversation_history[-self.config.max_conversation_history:]
-        history = "\n".join(f"{m.role}: {m.content}" for m in recent if m.role in ("user", "assistant"))
+        # Any step may go to the cloud, so the history is the one a cloud model may see.
+        history = "\n".join(f"{m.role}: {self._history_for_cloud(m)}" for m in recent
+                             if m.role in ("user", "assistant"))
         personal = bool(cloud_block_reason(self.config)) or classify_sensitivity(user_input) == "high"
         try:
             from tanishi.substrate import loop as substrate_loop
@@ -448,7 +524,7 @@ class TanishiBrain:
                 substrate_loop.StepBudget(max_steps=self.max_tool_loops),
                 generate=self._substrate_generate(system_prompt, **generate_kwargs),
                 context=f"Conversation so far:\n{history}" if history else "",
-                personal=personal, local_up=bool(getattr(self, "ollama_available", False)),
+                personal=personal, local_up=local_up,
             )
         except Exception as e:  # noqa: BLE001 - nothing ran yet, so the legacy path can take this call
             _record("loop_fallback", {"reason": f"{type(e).__name__}: {e}"[:300]}, session_id)
@@ -465,7 +541,8 @@ class TanishiBrain:
         response = BrainResponse(content=result.content, model_used=f"substrate ({result.model_used or 'none'})",
                                  tools_used=list(result.tools_used), error=error, tools_failed=list(tools.failed))
         self.conversation_history.append(Message(role="user", content=user_input))
-        self.conversation_history.append(Message(role="assistant", content=response.content))
+        self.conversation_history.append(Message(role="assistant", content=response.content,
+                                                 metadata={"model_used": response.model_used}))
         if result.success and self._response_ok_for_skill_learning(response):
             self._schedule_skill_extraction(response)
         return response
@@ -793,6 +870,7 @@ class TanishiBrain:
                         role=role,
                         content=row.get("content") or "",
                         timestamp=row.get("timestamp") or "",
+                        metadata={"model_used": row.get("model_used") or ""},
                     )
                 )
             self.conversation_history = loaded[-cap:]

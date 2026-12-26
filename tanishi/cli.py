@@ -806,7 +806,8 @@ class TanishiCLI:
             # (and never from a failed or refused turn: its text is an apology, not a conversation)
             if not response.failed and len(user_input) > 50 and len(response.content) > 100:
                 from tanishi.memory.auto_learn import AutoMemory
-                auto = AutoMemory(self.memory, self.brain.claude_client)
+                # D26: extraction runs on the local model, or not at all; never on a cloud model.
+                auto = AutoMemory(self.memory, local_chat=self.brain.local_model_reply)
                 learned = await auto.extract_and_store(user_input, response.content)
                 if learned:
                     facts_preview = ", ".join(m.content[:40] for m in learned[:2])
@@ -854,14 +855,13 @@ class TanishiCLI:
                 voice_name=voice_preset,
             )
 
-            # Build context for voice mode
-            core_context = self.memory.build_core_context()
+            # Build context for voice mode (core memory is added by the brain, for a local model only: D26)
             tool_context = f"\n\nYou have {len(self.tool_registry.tools)} tools available. Use them when needed."
 
             pipeline = VoicePipeline(
                 brain=self.brain,
                 config=pipeline_config,
-                extra_context=core_context + tool_context,
+                extra_context=tool_context,
             )
 
             try:

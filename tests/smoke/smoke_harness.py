@@ -46,7 +46,7 @@ CLI_TIMEOUT_S = 120.0
 # Settings that must not leak into the product from the developer's shell or a .env: keys (no paid calls) and
 # switches that would change which path runs. Set to "" rather than removed, so a .env cannot fill them in.
 _BLANKED = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "PICOVOICE_ACCESS_KEY", "TELEGRAM_BOT_TOKEN", "GMAIL_APP_PASSWORD")
-_REMOVED = ("TANISHI_SUBSTRATE", "TANISHI_OFFLINE", "PRIVACY_MODE", "DB_PATH", "TANISHI_DB", "TANISHI_HOST",
+_REMOVED = ("TANISHI_SUBSTRATE", "TANISHI_OFFLINE", "PRIVACY_MODE", "DB_PATH", "TANISHI_DB_PATH", "TANISHI_DB", "TANISHI_HOST",
             "TANISHI_PORT", "TANISHI_API_TOKEN", "TANISHI_WARDEN_TIMEOUT", "TANISHI_NEW_FRONTEND")
 
 

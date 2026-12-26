@@ -72,7 +72,11 @@ def _brain(monkeypatch, tmp_path, model: str, api_key: str = "") -> TanishiBrain
     monkeypatch.setenv("OLLAMA_MODEL", model)
     if api_key:
         monkeypatch.setenv("ANTHROPIC_API_KEY", api_key)
+    # DB_PATH / TANISHI_DB_PATH from a developer's shell would point the config at a real memory database.
+    monkeypatch.delenv("DB_PATH", raising=False)
+    monkeypatch.delenv("TANISHI_DB_PATH", raising=False)
     cfg = TanishiConfig(_env_file=None, tanishi_home=tmp_path / "tanishi")
+    assert tmp_path in cfg.db_path.parents, "the test database must be under the test's temp dir"
     monkeypatch.setattr(core, "_config", cfg)
     memory = MemoryManager(cfg.db_path)
     memory.remember(MemoryEntry(id="fact-1", content=FACT, category="fact", importance=0.7, source="api"))
