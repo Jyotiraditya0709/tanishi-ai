@@ -246,7 +246,9 @@ def docker_available() -> bool:
         try:
             done = subprocess.run([exe, "info", "--format", "{{.ServerVersion}}"], capture_output=True, timeout=15,
                                   check=False, env=env)
-            _DOCKER_OK[exe] = done.returncode == 0
+            # `docker info` exits 0 even when no daemon answers ("Docker Desktop is unable to start" on stderr):
+            # only a server version on stdout means there is a daemon to run the container.
+            _DOCKER_OK[exe] = done.returncode == 0 and bool(done.stdout.strip())
         except (OSError, subprocess.TimeoutExpired):
             _DOCKER_OK[exe] = False
     return _DOCKER_OK[exe]
