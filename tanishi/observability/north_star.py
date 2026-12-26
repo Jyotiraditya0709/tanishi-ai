@@ -12,7 +12,9 @@ What each number is built from (decision 0018):
 - **RCR** = discoveries per researcher-month (``rcr``): 8 Human Effort hours are one researcher-day and a month is
   30 researcher-days, which is what makes the card's example (3 discoveries, 10 hours) give 72. The funnel is read
   from the OBS3 experiment ledger: experiments run, experiments with enough paired seeds to judge, and discoveries
-  (experiments whose gain ``is_real_gain`` calls real). Under ``MIN_RCR_HOURS`` (0.1 h) of timed effort RCR is
+  (experiments whose gain ``is_real_gain`` calls real). "Enough" is ``JUDGED_MIN_SEEDS``, at least five seeds per
+  arm: F04 and decision D18 ("at least five seeds everywhere"), the floor of ``causal.verify_gain``. The gate
+  files are not changed for it, so this module asks for the five seeds itself. Under ``MIN_RCR_HOURS`` (0.1 h) of timed effort RCR is
   ``None``: a few seconds of timer and one discovery would otherwise read as a breakthrough.
 - **CAR, AR, IA** have no definition in the repo yet, so they show ``None`` and say so (open-problems/OBS2.md).
 - **Human Effort** is the hours timed with ``tanishi time`` (``effort.py``) inside the window.
@@ -28,7 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from tanishi.core_state.db import open_db, resolve_path
-from tanishi.observability import effort
+from tanishi.observability import causal, effort
 from tanishi.observability.attribution import MIN_SEEDS, is_real_gain
 from tanishi.observability.experiments import seed_scores
 
@@ -36,6 +38,7 @@ HOURS_PER_RESEARCHER_DAY = effort.HOURS_PER_RESEARCHER_DAY
 RESEARCHER_DAYS_PER_MONTH = 30.0
 MIN_RCR_HOURS = 0.1  # below this RCR is a timer artefact, not a rate (decision 0018, item 8)
 MASTERED = "mastered"
+JUDGED_MIN_SEEDS = max(MIN_SEEDS, causal.MIN_SEEDS)  # five seeds everywhere (F04, D18), never fewer than OBS3's floor
 CEI_FACTORS = ("B", "T", "H", "N", "A", "P")
 _NOT_IN_REPO = "defined in the master plan, which is not in the repo yet; no node measures it (open-problems/OBS2.md)"
 
@@ -114,7 +117,7 @@ def _funnel(conn: sqlite3.Connection | None, since: datetime) -> dict[str, int]:
     for baseline, candidate in sorted(pairs):
         try:
             base, cand = seed_scores(conn, baseline, candidate)
-            if len(base) < MIN_SEEDS:
+            if len(base) < JUDGED_MIN_SEEDS or len(cand) < JUDGED_MIN_SEEDS:
                 continue
             judged += 1
             if is_real_gain(base, cand).real:
