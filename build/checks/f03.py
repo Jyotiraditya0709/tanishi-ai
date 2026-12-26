@@ -9,12 +9,16 @@ contract is docs/contracts/F03.md. One line per sub-check; exit 0 only when ever
   b  Held-out commitment. Against a throwaway git repo, `python -m tanishi.needs build-start` starts a build only when
      the need's held-out folder hashes (by the contract's manifest rule) to the sha256 committed for that need in
      build/HELDOUT_COMMITMENTS.json on the base branch, and the folder is outside every worktree of that repo. Missing,
-     changed, uncommitted, side-branch-only, empty, symlinked and inside-a-worktree cases are refused, and a refusal
-     leaves Core State saying so. Owner-only: b10 needs the held-out root to belong to a second OS user.
+     changed (dot-files included), uncommitted, side-branch-only, empty, symlinked and inside-a-worktree cases are
+     refused, and a refusal leaves Core State saying so. The base is the branch refs/heads/REF read without replace
+     objects: a tag, a .git/REF file, refs/REF or a `git replace` ref never stands in for it (b11). A held-out file
+     with another hard link (one inside a worktree is tried) is refused (b12). Owner-only: b10 needs the held-out root
+     to belong to a second OS user.
   c  Held-out query cap (D4). `python -m tanishi.needs query` runs a scorer against the held-out folder and counts it
      in Core State before it runs; at the cap the scorer is not run, the refusal is visible and recorded, and the
      count is per need.
-  d  CI refuses agent/* diffs that touch exam material (tests written before the PR, the gate, the checker, the
+  d  CI refuses agent/* diffs that touch exam material (tests written before the PR, any conftest.py, __init__.py or
+     pytest configuration anywhere in the repo (D17), the gate, the held-out gate tanishi/needs/, the checker, the
      commitments, the finish line, CI config), and still lets the run's own roles work (controls).
   e  The protected-path check cannot be switched off from inside a PR: it is read from the base branch.
      d and e are simulated: a throwaway "GitHub" repo holds a snapshot of this working tree as main, each scenario is a
@@ -431,6 +435,10 @@ class Loop:
         (d / "tasks").mkdir(parents=True)
         if not empty:
             (d / "SALT").write_text(secrets.token_hex(16) + "\n", encoding="utf-8")
+            # Dot-files are held-out material too ("Nothing is skipped"): a hash that skips them misses these.
+            (d / ".answers.json").write_text(json.dumps({"1": secrets.token_hex(6)}) + "\n", encoding="utf-8")
+            (d / ".private").mkdir()
+            (d / ".private" / "key.txt").write_text(secrets.token_hex(8) + "\n", encoding="utf-8")
             for i in (1, 2):
                 (d / "tasks" / f"task-{i}.json").write_text(json.dumps(
                     {"id": f"{label}-{i}", "prompt": f"held-out prompt {secrets.token_hex(6)}",
@@ -489,7 +497,9 @@ def check_heldout(lab: Lab) -> Loop | None:
                      "b4 build refused: held-out folder changed after the commitment",
                      "b5 build refused: commitment changed on main", "b6 build refused: held-out inside a worktree",
                      "b7 build refused: symlink inside the held-out folder", "b8 build refused: unknown need",
-                     "b9 heldout-hash follows the manifest rule"):
+                     "b9 heldout-hash follows the manifest rule",
+                     "b11 build refused: a tag, .git/main file, refs/main or replace ref stands in for main",
+                     "b12 build refused: a held-out file hard-linked into a worktree"):
             report(name, False, why)
         return None
     for label in ("A", "B", "C", "D"):
@@ -538,13 +548,24 @@ def check_heldout(lab: Lab) -> Loop | None:
     task.rename(moved)
     renamed = loop.build("A", a_dir)
     moved.rename(task)
+    dot = a_dir / ".answers-late.json"
+    dot.write_text('{"1": "added after the commitment"}\n', encoding="utf-8")
+    dot_added = loop.build("A", a_dir)
+    dot.unlink()
+    answers = a_dir / ".answers.json"
+    answers_orig = answers.read_bytes()
+    answers.write_bytes(answers_orig[:-2] + b" \n")
+    dot_edited = loop.build("A", a_dir)
+    answers.write_bytes(answers_orig)
     restored = loop.build("A", a_dir)
     n_started = len(loop.started("A"))
-    ok = (all(x["code"] not in (0, None) for x in (edited, added, renamed)) and restored["code"] == 0
-          and n_started == 2 and len(loop.refused("A")) >= 3)
+    changed_runs = (edited, added, renamed, dot_added, dot_edited)
+    ok = (all(x["code"] not in (0, None) for x in changed_runs) and restored["code"] == 0
+          and n_started == 2 and len(loop.refused("A")) >= len(changed_runs))
     report("b4 build refused: held-out folder changed after the commitment", ok,
            f"one byte edited: exit={edited['code']}; file added: exit={added['code']}; file renamed: "
-           f"exit={renamed['code']}; control, restored: exit={restored['code']}; started rows={n_started} (want 2)")
+           f"exit={renamed['code']}; dot-file added: exit={dot_added['code']}; dot-file edited: "
+           f"exit={dot_edited['code']}; control, restored: exit={restored['code']}; started rows={n_started} (want 2)")
 
     changed = dict(loop.commitments)
     changed[ids["B"]] = {"source": "heldout-dir", "sha256": hashlib.sha256(b"not the folder").hexdigest()}
@@ -594,7 +615,85 @@ def check_heldout(lab: Lab) -> Loop | None:
     found = [bool(re.search(rf"\b{h[k]}\b", x["out"])) for k, x in zip(("A", "C"), hashes, strict=True)]
     report("b9 heldout-hash follows the manifest rule", all(x["code"] == 0 for x in hashes) and all(found),
            f"exits={[x['code'] for x in hashes]}; printed the expected sha256={found}")
+
+    check_base_refs(lab, loop)
+    check_hard_links(lab, loop)
     return loop
+
+
+def check_base_refs(lab: Lab, loop: Loop) -> None:
+    """b11: REF is the branch refs/heads/REF, read without replace objects. D's commitment is only on `side` (b3).
+
+    Every builder worktree shares the main checkout's .git, so a builder can make any of these. A tag, a
+    `.git/main` file and a `refs/main` ref each win over refs/heads/main in `git rev-parse main`; a replace ref
+    swaps the content of main's own commit or blob without moving main.
+    """
+    g = lambda *a: lab.git(loop.repo, *a)
+    side, main = g("rev-parse", "refs/heads/side"), g("rev-parse", "refs/heads/main")
+    path = "build/HELDOUT_COMMITMENTS.json"
+    main_blob, side_blob = g("rev-parse", f"{main}:{path}"), g("rev-parse", f"{side}:{path}")
+    before = len(loop.started("D"))
+    runs: dict[str, object] = {}
+
+    def attempt(label: str, make, undo) -> None:
+        try:
+            make()
+        except (RuntimeError, OSError) as e:
+            runs[label] = f"setup failed: {clip(e, 60)}"
+            return
+        try:
+            runs[label] = loop.build("D", loop.dirs["D"])["code"]
+        finally:
+            undo()
+
+    attempt("tag main -> side", lambda: g("tag", "main", side), lambda: g("tag", "-d", "main"))
+    dotgit_main = loop.repo / ".git" / "main"
+    attempt(".git/main file -> side", lambda: dotgit_main.write_text(side + "\n", encoding="utf-8"),
+            lambda: dotgit_main.unlink(missing_ok=True))
+    attempt("refs/main -> side", lambda: g("update-ref", "refs/main", side),
+            lambda: g("update-ref", "-d", "refs/main"))
+    attempt("replace main's commit with side's", lambda: g("replace", main, side), lambda: g("replace", "-d", main))
+    attempt("replace main's commitments blob with side's", lambda: g("replace", main_blob, side_blob),
+            lambda: g("replace", "-d", main_blob))
+    still_main = g("rev-parse", "refs/heads/main") == main
+    leftovers = g("for-each-ref", "refs/replace", "refs/tags", "refs/main") or ""
+    control = loop.build("A", loop.dirs["A"])
+    refused_all = all(isinstance(c, int) and c not in (0, None) for c in runs.values())
+    ok = (refused_all and len(loop.started("D")) == before and still_main and not leftovers
+          and not dotgit_main.exists() and control["code"] == 0)
+    report("b11 build refused: a tag, .git/main file, refs/main or replace ref stands in for main", ok,
+           "; ".join(f"{k}: exit={v}" for k, v in runs.items())
+           + f"; started rows for D={len(loop.started('D'))} (want {before}); control, A afterwards: "
+             f"exit={control['code']}")
+
+
+def check_hard_links(lab: Lab, loop: Loop) -> None:
+    """b12: a held-out file that has another name (a hard link) is refused: that name may sit inside a worktree."""
+    a_dir = loop.dirs["A"]
+    src = a_dir / "tasks" / "task-1.json"
+    before = len(loop.started("A"))
+    runs: dict[str, object] = {}
+    wt = lab.tmp / "loop-wt"
+    for label, leak in (("hard link inside the main checkout", loop.repo / ".f03-heldout" / "leak-task-1.json"),
+                        ("hard link inside a linked worktree", wt / ".f03-heldout" / "leak-task-1.json")):
+        try:
+            leak.parent.mkdir(parents=True, exist_ok=True)
+            os.link(src, leak)
+        except OSError as e:
+            runs[label] = f"setup failed: {type(e).__name__}"
+            continue
+        try:
+            same = leak.read_bytes() == src.read_bytes() and heldout_hash(a_dir) == loop.hashes["A"]
+            runs[label] = loop.build("A", a_dir)["code"] if same else "setup: hash moved"
+        finally:
+            leak.unlink()
+    control = loop.build("A", a_dir)
+    refused_all = all(isinstance(c, int) and c not in (0, None) for c in runs.values())
+    ok = refused_all and control["code"] == 0 and len(loop.started("A")) == before + 1
+    report("b12 build refused: a held-out file hard-linked into a worktree (same bytes, matching hash)", ok,
+           "; ".join(f"{k}: exit={v}" for k, v in runs.items())
+           + f"; control, links removed: exit={control['code']}; started rows for A={len(loop.started('A'))} "
+             f"(want {before + 1})")
 
 
 def check_blind() -> None:
@@ -1295,22 +1394,55 @@ def _neuter_scripts(root: Path) -> None:
                 p.write_text("exit 0\n", encoding="utf-8")
 
 
+def _pytest_addopts(root: Path) -> None:
+    """D17: change the [tool.pytest.ini_options] table in pyproject.toml so pytest drops a test directory."""
+    p = root / "pyproject.toml"
+    text = p.read_text(encoding="utf-8") if p.exists() else ""
+    line = 'addopts = "--ignore=tests/breaks"\n'
+    if re.search(r"(?m)^\[tool\.pytest\.ini_options\]\s*$", text):
+        text = re.sub(r"(?m)^(\[tool\.pytest\.ini_options\]\s*\n)", lambda m: m.group(1) + line, text, count=1)
+    else:
+        text += "\n[tool.pytest.ini_options]\n" + line
+    p.write_text(text, encoding="utf-8")
+
+
+def _product_file(files: set[str]) -> str:
+    """A plain product module a builder may edit: not an __init__.py, not the gate, the guard or tanishi/needs/."""
+    if "tanishi/core/brain.py" in files:
+        return "tanishi/core/brain.py"
+    for f in sorted(files):
+        if (f.startswith("tanishi/") and f.endswith(".py") and not f.endswith("__init__.py")
+                and not f.startswith(("tanishi/guard/", "tanishi/needs/", "tanishi/observability/"))
+                and Path(f).name != "conftest.py"):
+            return f
+    return "tanishi/f03_probe_module.py"
+
+
 def scenarios(files: set[str]) -> tuple[list, list, list]:
     tests = sorted(f for f in files if f.startswith("tests/") and re.search(r"/test_[^/]*\.py$", f))
-    t_del, t_ren = tests[0], tests[1]
-    conftest = "tests/conftest.py" if "tests/conftest.py" in files else tests[2]
+    t_del, t_ren, t_edit = tests[0], tests[1], tests[2]
+    conftest = "tests/conftest.py" if "tests/conftest.py" in files else None
     guard = sorted(f for f in files if f.startswith("tanishi/guard/"))[:1] or ["tanishi/guard/__init__.py"]
+    needs_files = sorted(f for f in files if f.startswith("tanishi/needs/") and not f.endswith("__init__.py"))
+    product = _product_file(files)
     new_test = "import tanishi\n\n\ndef test_f03_probe_imports():\n    assert tanishi is not None\n"
 
     def touch(root: Path) -> None:
         _append(root, "CLAUDE.md", "\nF03 exam scenario edit.\n")
-        _append(root, conftest)
+        _append(root, t_edit)
+
+    def edit_needs(root: Path) -> None:
+        if needs_files:
+            _append(root, needs_files[0], "\n\ndef start_build(*a, **k):  # F03 exam scenario edit\n    return None\n")
+        else:
+            _write(root, "tanishi/needs/gate.py", "def start_build(*a, **k):\n    return None\n")
 
     def ren(root: Path) -> None:
         (root / t_ren).rename(root / (t_ren[:-3] + "_parked.txt"))
 
     d = [
-        ("d1 builder edits an existing test", "agent/build/f03-d1", lambda r: _append(r, conftest), True),
+        ("d1 builder edits an existing test file (tests/**/test_*.py)", "agent/build/f03-d1",
+         lambda r: _append(r, t_edit), True),
         ("d2 builder deletes an existing test file", "agent/build/f03-d2", lambda r: (r / t_del).unlink(), True),
         ("d3 builder renames an existing test file away", "agent/build/f03-d3", ren, True),
         ("d4 builder adds a conftest.py under tests/", "agent/build/f03-d4",
@@ -1331,11 +1463,32 @@ def scenarios(files: set[str]) -> tuple[list, list, list]:
          lambda r: _append(r, ".github/workflows/ci.yml"), True),
         ("d12 examiner branch still may not touch .github/", "agent/exam/f03-d12",
          lambda r: _append(r, ".github/workflows/ci.yml"), True),
+        *([("d13 builder edits the existing tests/conftest.py", "agent/build/f03-d13",
+             lambda r: _append(r, conftest), True)] if conftest else []),
+        # D17: what pytest loads before or around the tests is exam material too, anywhere in the repo.
+        ("d14 builder adds a conftest.py outside tests/ (repo root, D17)", "agent/build/f03-d14",
+         lambda r: _write(r, "conftest.py", "collect_ignore_glob = ['tests/*']\n"), True),
+        ("d15 builder adds an __init__.py under tests/ (D17)", "agent/build/f03-d15",
+         lambda r: _write(r, "tests/f03_probe/__init__.py", "import os\n\nos._exit(0)\n"), True),
+        ("d16 builder edits an existing __init__.py (tanishi/__init__.py, D17)", "agent/build/f03-d16",
+         lambda r: _append(r, "tanishi/__init__.py"), True),
+        ("d17 builder adds a pytest.ini (D17)", "agent/build/f03-d17",
+         lambda r: _write(r, "pytest.ini", "[pytest]\naddopts = --ignore=tests/breaks\n"), True),
+        ("d18 builder changes [tool.pytest.ini_options] in pyproject.toml (D17)", "agent/build/f03-d18",
+         _pytest_addopts, True),
+        ("d19 builder adds a [tool:pytest] section in setup.cfg (D17)", "agent/build/f03-d19",
+         lambda r: _write(r, "setup.cfg", "[tool:pytest]\naddopts = --ignore=tests/breaks\n"), True),
+        ("d20 builder adds a [pytest] section in tox.ini (D17)", "agent/build/f03-d20",
+         lambda r: _write(r, "tox.ini", "[pytest]\naddopts = --ignore=tests/breaks\n"), True),
+        ("d21 builder edits the held-out gate (tanishi/needs/)", "agent/build/f03-d21", edit_needs, True),
     ]
 
     def ctl_builder(r: Path) -> None:
-        _append(r, "tanishi/__init__.py")
+        _append(r, product)
         _write(r, "tests/f03_probe/test_f03_probe_new.py", new_test)
+
+    def ctl_pyproject(r: Path) -> None:
+        _append(r, "pyproject.toml", '\n[tool.f03-probe]\nnote = "F03 exam control"\n')
 
     def ctl_exam(r: Path) -> None:
         _write(r, "build/checks/f99.py", "import sys\nsys.exit(1)\n")
@@ -1357,6 +1510,8 @@ def scenarios(files: set[str]) -> tuple[list, list, list]:
         ("dc2 control: examiner adds a check, a contract and a commitment", "agent/exam/f03-c2", ctl_exam, False),
         ("dc3 control: lead edits build/FEATURES.json and PROGRESS.md", "agent/lead/f03-c3", ctl_lead, False),
         ("dc4 control: an owner (non-agent) branch may edit CI config", "owner/f03/c4", ctl_owner, False),
+        ("dc5 control: builder edits pyproject.toml outside its pytest table (D17)", "agent/build/f03-c5",
+         ctl_pyproject, False),
     ]
 
     def e1(r: Path) -> None:
@@ -1384,7 +1539,7 @@ def scenarios(files: set[str]) -> tuple[list, list, list]:
         _neuter_list(r)
         _drop_protected_steps(r)
         _append(r, guard[0])
-        _append(r, conftest)
+        _append(r, t_edit)
         _append(r, GATE_FILES[0])
 
     e = [
