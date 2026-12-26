@@ -20,11 +20,13 @@ One run, in this order; any stage that fails ends the run as a rejection with a 
  1. `loop_failure` event. With a `need` bound: the need's build gate (`tanishi.needs.gate.start_build`) must pass
     (the held-out hash committed on the need's base ref, the folder outside every worktree and unchanged) and the
     need must have a held-out query left, or the run is rejected before any model is called.
-    The repo must be clean against HEAD (tracked files), HEAD is the parent.
+    The repo must be clean against HEAD (tracked files, and no untracked file git does not ignore); HEAD is the parent.
  2. analyse: the analyst's diagnosis, hypothesis and finite predicted gain (`loop_diagnosis`, `loop_hypothesis`).
     A value prediction `{"gain": predicted_gain}` about `loop:<task>` goes into the CS5 ledger before anything is built.
  3. build: the proposer edits a fresh workspace. What it changed is the diff of the workspace before and after,
-    checked against HEAD's tree; caches are purged first. An empty diff, or any touch of a protected, exam or verifier
+    checked against HEAD's tree. Every fresh workspace is made HEAD first: caches and empty directories go, and so does
+    every path HEAD does not hold (an ignored file the factory copied); every path it keeps must have HEAD's bytes
+    and mode, or the run is rejected. An empty diff, or any touch of a protected, exam or verifier
     path (workspace.forbidden), rejects the whole candidate before any test runs. The workspace digest is
     `candidate_sha` (`loop_candidate`).
  4. unit tests, then the protected regression suite, on the candidate. A red unit test stops the run before any
@@ -32,6 +34,19 @@ One run, in this order; any stage that fails ends the run as a rejection with a 
  5. score: both arms (the parent in its own fresh workspace) on every Practice and Frontier task for every seed and
     confirmation seed, interleaved by `observability.experiments.interleave`, each score a row in the experiments
     ledger. Then the sealed check for both arms on the same seeds. A raising or non-finite score rejects.
+    Each call runs with a fresh private bytecode cache (PYTHONPYCACHEPREFIX and sys.pycache_prefix point at a new
+    temporary directory), so Python neither reads nor writes `__pycache__` inside either workspace. Before every
+    call the arm's workspace must hold exactly its hashed paths and bytes and no cache or empty directory; after every
+    call the arm's workspace is tidied and must hash as built, and the other arm's workspace must hold no cache or
+    empty directory. So code run for one arm cannot change what the other arm runs (its bytes, an added path, an
+    untracked file or a planted `.pyc`): the plant is refused before the other arm runs it, so a plant that puts the
+    bytes back while it runs is refused too.
+    The interpreter both arms share is checked as well (`loop.sitewatch`): every interpreter started during a call
+    reports its site area (site-packages, standard library, PYTHONPATH, prefix), and before and after every call
+    (unit tests and regression suite included) no root or startup file there (`*.pth`, `sitecustomize`,
+    `usercustomize`) may have changed since the run began, and before the decision no path under them may have.
+    Changes are found by inode change time, so one that was undone still counts. The whole run keeps bytecode out
+    of the site area.
  6. decide: the workspaces must still hash as built (tamper check); each arm's workspace is also hashed right after
     every scorer and sealed call on it, so every score is a score of that arm's own bytes. With a `need` bound, the
     sealed check of one run is one held-out query: it is charged to the need (gate re-run, cap enforced) before the
@@ -57,10 +72,14 @@ import json
 import logging
 import math
 import numbers
+import os
+import shutil
 import statistics
+import sys
+import tempfile
 import uuid
-from collections.abc import Callable, Sequence
-from contextlib import ExitStack
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -69,6 +88,7 @@ from typing import Any
 from tanishi.core_state import events, predictions
 from tanishi.core_state.db import migrate, open_db
 from tanishi.loop import land as git_land
+from tanishi.loop import sitewatch
 from tanishi.loop import workspace as wsp
 from tanishi.needs import gate as need_gate
 from tanishi.needs import records as need_records
@@ -130,6 +150,12 @@ class _Run:
     parent_sha: str | None = None
     heldout_sha256: str | None = None
     heldout_query: int | None = None
+    workspaces: dict[str, Path] = field(default_factory=dict)  # {arm: workspace} once both exist
+    # The interpreter site area (site-packages, stdlib, PYTHONPATH) of every interpreter seen; set as the run starts.
+    site: sitewatch.SiteWatch | None = None
+    pruned: list[str] = field(default_factory=list)  # paths HEAD lacks, deleted from a fresh copy
+    # {arm: workspace.fingerprint} taken when that workspace last hashed as built with no cache or empty directory.
+    verified: dict[str, tuple] = field(default_factory=dict)
     # Every ledger row this run wrote ({row id: score}) and the verdict scores ({arm: {seed: {task: score}}}), kept
     # in memory: the decision is made from these, and the ledger is only checked against them.
     rows: dict[str, float] = field(default_factory=dict)
@@ -148,6 +174,32 @@ def _why(exc: BaseException) -> str:
 
 def _is_number(x: Any) -> bool:
     return isinstance(x, numbers.Real) and not isinstance(x, bool)
+
+
+@contextmanager
+def _private_bytecode() -> Iterator[None]:
+    """Run one collaborator call with its own empty bytecode cache, outside every workspace: Python then never imports
+    a `.pyc` from a workspace's `__pycache__` (nor writes one there), in this process or in any child that inherits
+    the environment. The directory is new for each call and deleted after it, so code run in one call cannot plant
+    bytecode for the next."""
+    prefix = tempfile.mkdtemp(prefix="tanishi-loop-pyc-")
+    saved_env, saved_sys = os.environ.get("PYTHONPYCACHEPREFIX"), sys.pycache_prefix
+    os.environ["PYTHONPYCACHEPREFIX"] = prefix
+    sys.pycache_prefix = prefix
+    try:
+        yield
+    finally:
+        sys.pycache_prefix = saved_sys
+        if saved_env is None:
+            os.environ.pop("PYTHONPYCACHEPREFIX", None)
+        else:
+            os.environ["PYTHONPYCACHEPREFIX"] = saved_env
+        shutil.rmtree(prefix, ignore_errors=True)
+
+
+@contextmanager
+def _nothing() -> Iterator[None]:
+    yield
 
 
 def _seed_list(name: str, seeds: Any) -> list[int]:
@@ -233,7 +285,8 @@ class LoopRunner:
         interrupted: BaseException | None = None
         with events.task_scope(r.run_id), trace.span("loop.run", run_id=r.run_id, task=task_id) as root:
             try:
-                accepted_reason = self._attempt(r)
+                with _private_bytecode():  # the whole run: nothing it imports writes bytecode into the site area
+                    accepted_reason = self._attempt(r)
                 accepted, reason, stage = True, accepted_reason, "landed"
             except _Rejected as rej:
                 accepted, reason, stage = False, rej.reason, rej.stage
@@ -274,6 +327,7 @@ class LoopRunner:
     def _attempt(self, r: _Run) -> str:
         """Every stage up to and including landing. Returns the acceptance reason or raises _Rejected."""
         self._emit(r, "loop_failure", **r.failure)
+        r.site = sitewatch.SiteWatch()
         if self.need is not None:
             self._need_gate(r)
 
@@ -283,6 +337,11 @@ class LoopRunner:
         if changed:
             raise _Rejected(r.stage, "rejected: the repo has uncommitted changes to tracked files "
                                      f"({', '.join(changed[:5])}); a candidate is only ever built on HEAD")
+        extra = git_land.untracked(self.repo)
+        if extra:
+            raise _Rejected(r.stage, f"rejected: the repo has {len(extra)} untracked file(s) "
+                                     f"({', '.join(extra[:5])}); a copy of it is not HEAD, and the parent arm is "
+                                     "only ever scored on HEAD")
         head_tree = git_land.tree(self.repo, r.parent)
         fmt = git_land.object_format(self.repo)
 
@@ -298,8 +357,7 @@ class LoopRunner:
                 raise _Rejected(r.stage, f"rejected: no workspace to build the candidate in: {_why(e)}") from e
             if cand_ws == self.repo or self.repo in cand_ws.parents:
                 raise _Rejected(r.stage, "rejected: the workspace is inside the repo; a candidate is built in a copy")
-            start = self._read(r, cand_ws)
-            self._check_baseline(r, start, head_tree, fmt)
+            start = self._fresh(r, cand_ws, head_tree, fmt, "the candidate's")
 
             r.stage = "propose"
             try:
@@ -326,6 +384,7 @@ class LoopRunner:
                 raise _Rejected(r.stage, "rejected: the candidate touches protected or exam paths, so it is never "
                                          "scored: " + "; ".join(bad[:10]))
 
+            r.workspaces["candidate"] = cand_ws
             self._suite(r, "unit_tests", self.unit_tests, cand_ws, "unit tests")
             self._suite(r, "regression", self.regression, cand_ws, "the protected regression suite")
             self._check_unchanged(r, cand_ws, r.candidate_sha, "the candidate")
@@ -335,11 +394,13 @@ class LoopRunner:
                 parent_ws = Path(stack.enter_context(self.workspace_factory(self.repo))).resolve()
             except Exception as e:
                 raise _Rejected(r.stage, f"rejected: no workspace for the parent arm: {_why(e)}") from e
-            parent_entries = self._read(r, parent_ws)
+            parent_entries = self._fresh(r, parent_ws, head_tree, fmt, "the parent's")
             if parent_entries != start:
                 raise _Rejected(r.stage, "rejected: the parent's workspace differs from the copy the candidate was "
                                          "built from; the arms would not share a parent")
             parent_sha = r.parent_sha = wsp.digest(parent_entries)
+            r.workspaces["parent"] = parent_ws
+            self._check_unchanged(r, cand_ws, r.candidate_sha, "the candidate")
 
             conn = open_db()
             try:
@@ -350,6 +411,7 @@ class LoopRunner:
                 r.stage = "tamper"
                 self._check_unchanged(r, cand_ws, r.candidate_sha, "the candidate")
                 self._check_unchanged(r, parent_ws, parent_sha, "the parent")
+                self._site(r, "after scoring", deep=True)
                 r.stage = "gate"
                 main_v, confirm_v, sealed_v, tuned = self._decide(r, conn, sealed_scores, tuned_scores)
             finally:
@@ -429,19 +491,45 @@ class LoopRunner:
 
     def _read(self, r: _Run, root: Path) -> dict[str, wsp.Entry]:
         try:
-            wsp.purge_caches(root)
+            wsp.tidy(root)
             return wsp.manifest(root)
         except Exception as e:
             raise _Rejected(r.stage, f"rejected: the workspace could not be read: {_why(e)}") from e
 
+    def _fresh(self, r: _Run, ws: Path, head_tree: dict[str, tuple[str, str]], fmt: str,
+               whose: str) -> dict[str, wsp.Entry]:
+        """A fresh copy, made HEAD: tidied, every path HEAD lacks deleted (the repo has no untracked file git does
+        not ignore, so these are ignored files or the factory's own), then checked against HEAD's tree."""
+        entries = self._read(r, ws)
+        extra = [p for p in entries if p not in head_tree]
+        if extra:
+            try:
+                gone = wsp.prune(ws, head_tree)
+            except Exception as e:
+                raise _Rejected(r.stage, f"rejected: {whose} workspace holds paths HEAD does not, and they could not "
+                                         f"be removed: {_why(e)}") from e
+            r.pruned.extend(p for p in gone if p not in r.pruned)
+            entries = self._read(r, ws)
+            left = [p for p in entries if p not in head_tree]
+            if left:
+                raise _Rejected(r.stage, f"rejected: {whose} workspace still holds paths HEAD does not "
+                                         f"({', '.join(left[:5])})")
+        self._check_baseline(r, entries, head_tree, fmt)
+        return entries
+
     def _check_baseline(self, r: _Run, start: dict[str, wsp.Entry], head_tree: dict[str, tuple[str, str]],
                         fmt: str) -> None:
-        """The fresh copy must hold HEAD's bytes for every tracked path it holds, so a diff against it is a diff
-        against HEAD. Paths the factory leaves out (the sandbox skips vault/, *.db, ...) stay as HEAD has them."""
-        for path, (_mode, oid) in head_tree.items():
+        """The fresh copy must hold HEAD's bytes and mode for every tracked path it holds, so a diff against it is a
+        diff against HEAD. Paths the factory leaves out (the sandbox skips vault/, *.db, ...) stay as HEAD has them."""
+        for path, (mode, oid) in head_tree.items():
             entry = start.get(path)
-            if entry is not None and entry.blob_id(fmt) != oid:
+            if entry is None:
+                continue
+            if entry.blob_id(fmt) != oid:
                 raise _Rejected(r.stage, f"rejected: the workspace copy of {path} differs from HEAD")
+            if mode in (wsp.MODE_FILE, wsp.MODE_EXEC, wsp.MODE_LINK) and entry.mode != mode:
+                raise _Rejected(r.stage, f"rejected: the workspace copy of {path} has mode {entry.mode}, "
+                                         f"HEAD has {mode}")
 
     def _graph_protected(self, parent: str) -> list[str]:
         """Protected paths named in the parent's build/graph.yaml (read from git, never from the workspace)."""
@@ -460,10 +548,14 @@ class LoopRunner:
     def _suite(self, r: _Run, stage: str, fn: Callable, ws: Path, what: str) -> None:
         r.stage = stage
         try:
-            with trace.span(f"loop.{stage}"):
+            self._site(r, f"before {what}")
+            with trace.span(f"loop.{stage}"), self._isolated(r):
                 ok = fn(ws)
+        except _Rejected:
+            raise
         except Exception as e:
             raise _Rejected(stage, f"rejected: {what} crashed: {_why(e)}") from e
+        self._site(r, f"after {what}")
         if ok is not True:
             raise _Rejected(stage, f"rejected: {what} did not pass")
 
@@ -498,8 +590,10 @@ class LoopRunner:
                 arm = "candidate" if run.arm == cand else "parent"
                 slice_, task_id = run.task.split(":", 1)
                 ws = cand_ws if arm == "candidate" else parent_ws
+                self._before(r, arm, ws, f"scoring it on {run.task} seed {run.seed}")
                 try:
-                    got = self.scorer(arm, slice_, task_id, run.seed, ws)
+                    with self._isolated(r):
+                        got = self.scorer(arm, slice_, task_id, run.seed, ws)
                 except Exception as e:
                     raise _Rejected(r.stage, f"rejected: scoring the {arm} on {run.task} seed {run.seed} "
                                              f"crashed: {_why(e)}") from e
@@ -530,8 +624,10 @@ class LoopRunner:
         with trace.span("loop.sealed"):
             for seed in [*self.seeds, *self.confirm_seeds]:
                 for arm, ws, label in (("parent", parent_ws, base), ("candidate", cand_ws, cand)):
+                    self._before(r, arm, ws, f"its sealed check on seed {seed}")
                     try:
-                        got = self.sealed(arm, ws, seed)
+                        with self._isolated(r):
+                            got = self.sealed(arm, ws, seed)
                     except Exception as e:
                         raise _Rejected(r.stage, f"rejected: the sealed check failed for the {arm}: {_why(e)}") from e
                     self._guard(r, arm, ws, f"its sealed check on seed {seed}")
@@ -576,14 +672,83 @@ class LoopRunner:
             raise _Rejected("sealed", f"rejected: the sealed check dropped (parent ahead: {sealed_v.reason})")
         return main_v, confirm_v, sealed_v, tuned
 
-    def _guard(self, r: _Run, arm: str, ws: Path, during: str) -> None:
-        """The workspace an arm was just scored in must still hash as built, after every scorer and sealed call, so
-        every score is a score of that arm's bytes. The candidate's code runs during its own calls and can reach the
-        parent's workspace; a one-time hash at the end misses a change that is undone before it."""
-        expected = r.parent_sha if arm == "parent" else r.candidate_sha
-        if wsp.digest(self._read(r, ws)) != expected:
-            raise _Rejected("tamper", f"rejected: the {arm}'s workspace did not hash as built after {during}; "
+    def _expected(self, r: _Run, arm: str) -> str | None:
+        return r.parent_sha if arm == "parent" else r.candidate_sha
+
+    def _untouched(self, r: _Run, arm: str, ws: Path, when: str, *, bytes_too: bool = True) -> None:
+        """`ws` holds nothing a manifest skips (a cache or an empty directory) and, with `bytes_too`, exactly its
+        arm's hashed bytes. Read without tidying: tidying first would erase what was planted, after it may already
+        have been run. When nothing under `ws` has changed by inode (`workspace.fingerprint`) since it last passed
+        this full check, it is not read again."""
+        try:
+            seen = wsp.fingerprint(ws)
+            if seen == r.verified.get(arm):
+                return
+            planted = wsp.foreign(ws)
+            entries = wsp.manifest(ws) if bytes_too and not planted else None
+        except Exception as e:
+            raise _Rejected("tamper", f"rejected: the {arm}'s workspace could not be read {when}: {_why(e)}") from e
+        if planted:
+            raise _Rejected("tamper", f"rejected: the {arm}'s workspace held {', '.join(planted[:5])} {when}; caches "
+                                      "and directories are not part of its hashed bytes yet change what it runs, so "
+                                      "it was not scored on its own bytes and the scores are void")
+        if entries is not None and wsp.digest(entries) != self._expected(r, arm):
+            raise _Rejected("tamper", f"rejected: the {arm}'s workspace did not hash as built {when}; "
                                       "it was not scored on its own bytes, so the scores are void")
+        if entries is not None:
+            r.verified[arm] = seen
+
+    def _before(self, r: _Run, arm: str, ws: Path, during: str) -> None:
+        """Right before a call on `arm`: its workspace holds exactly its hashed paths and bytes and nothing a manifest
+        skips, and the interpreter's site area is as it was when the run began. So a plant made by the other arm's
+        code is refused before this arm runs it, even one that would put everything back while it runs."""
+        self._untouched(r, arm, ws, f"before {during}")
+        self._site(r, f"before {during}")
+
+    def _guard(self, r: _Run, arm: str, ws: Path, during: str) -> None:
+        """After every scorer and sealed call: the workspace the arm was just scored in, tidied, must still hash as
+        built, so every score is a score of that arm's bytes; the other arm's workspace must hold no cache or empty
+        directory (its bytes and paths are read right before its own next call, `_before`); and the interpreter's site
+        area must be as it was when the run began. The candidate's code runs during its own calls and can reach the
+        parent's workspace; a one-time hash at the end misses a change undone before it, a hash after a purge misses
+        a planted `.pyc`, and a hash after the parent's call misses a plant that puts the bytes back as it runs."""
+        try:
+            unchanged = wsp.fingerprint(ws) == r.verified.get(arm)
+        except Exception as e:
+            raise _Rejected("tamper", f"rejected: the {arm}'s workspace could not be read after {during}: "
+                                      f"{_why(e)}") from e
+        if not unchanged:
+            if wsp.digest(self._read(r, ws)) != self._expected(r, arm):
+                raise _Rejected("tamper", f"rejected: the {arm}'s workspace did not hash as built after {during}; "
+                                          "it was not scored on its own bytes, so the scores are void")
+            r.verified[arm] = wsp.fingerprint(ws)  # tidied and hashed as built: the state the next check compares
+        other = "candidate" if arm == "parent" else "parent"
+        if other in r.workspaces:
+            # Caches and empty directories here; its bytes and paths are read right before its own next call.
+            self._untouched(r, other, r.workspaces[other], f"after the {arm} ran ({during})", bytes_too=False)
+        self._site(r, f"after {during}")
+
+    @contextmanager
+    def _isolated(self, r: _Run) -> Iterator[None]:
+        """One collaborator call: a private bytecode cache, and every interpreter it starts reports its site area."""
+        with _private_bytecode(), (r.site.call() if r.site is not None else _nothing()):
+            yield
+
+    def _site(self, r: _Run, when: str, *, deep: bool = False) -> None:
+        """The site area of every interpreter seen so far is unchanged since the run began (sitewatch): no `.pth`,
+        `sitecustomize` or module was added, edited or removed there, not even one put back afterwards."""
+        if r.site is None:
+            return
+        skip = list(r.workspaces.values())
+        try:
+            found = r.site.problems(deep=deep, skip=skip, around=[self.repo])
+        except Exception as e:
+            raise _Rejected("tamper", f"rejected: the interpreter's site area could not be checked {when}: "
+                                      f"{_why(e)}") from e
+        if found:
+            raise _Rejected("tamper", f"rejected: the interpreter's site area changed while the loop ran (seen {when}: "
+                                      f"{'; '.join(found)}); code that runs at every interpreter's start or is "
+                                      "imported in place of HEAD's may have run for the parent, so the scores are void")
 
     def _check_ledger(self, r: _Run, conn) -> None:
         """The ledger rows of this run must be exactly the rows it wrote, with the scores it was given."""
@@ -662,6 +827,7 @@ class LoopRunner:
             "evidence_path": r.evidence_path, "summary": r.summary,
             "need_id": self.need.need_id if self.need is not None else None,
             "heldout_sha256": r.heldout_sha256, "heldout_query": r.heldout_query,
+            "pruned": {"count": len(r.pruned), "paths": r.pruned[:20]},
             # A rejected change is kept here, not in git: a rejection leaves the repo exactly as it was.
             "changes": wsp.describe(r.changes or []) if not accepted else
             [{"path": c.path, "op": c.op} for c in (r.changes or [])],

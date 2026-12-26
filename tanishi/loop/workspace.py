@@ -3,8 +3,10 @@
 A workspace is a copy of the repo without `.git` (made by the runner's `workspace_factory`). `manifest()` reads it
 into {relative path: Entry}, one entry per regular file or symlink, the bytes included, so the bytes that are hashed
 are the bytes that are committed. Interpreter and test-runner caches (`__pycache__`, `.pytest_cache`, ...) are not
-part of a candidate: `purge_caches()` deletes them before a workspace is read, so a planted `.pyc` cannot be scored
-in place of the source it claims to compile.
+part of a candidate: `tidy()` deletes them (and empty directories, which git cannot hold) before a workspace is read.
+Deleting is not enough on its own: a `.pyc` planted between two reads is run in place of the source it claims to
+compile, and the next purge erases the evidence. So `foreign()` lists every cache or empty directory present in a
+workspace without touching it, and the runner requires that list to be empty for a workspace that is not being run.
 
 Protected and exam paths (IL1 assumption 2) are matched on the NFKC case-folded path, so `CONSTITUTION/rules.md`
 is `constitution/rules.md`. Creating, editing, deleting or changing the mode of any of them rejects the candidate.
@@ -122,6 +124,82 @@ def purge_caches(root: Path) -> None:
             else:
                 shutil.rmtree(target)
         dirnames[:] = [d for d in dirnames if d not in CACHE_DIRS]
+
+
+def _empty_dirs(root: Path) -> list[Path]:
+    """Every directory under `root` (not `root` itself, links not followed) that holds no file or link at any depth,
+    deepest first."""
+    out: list[Path] = []
+    holds: set[str] = set()
+    for dirpath, dirnames, filenames in os.walk(root, topdown=False, followlinks=False):
+        here = Path(dirpath)
+        links = [d for d in dirnames if (here / d).is_symlink()]
+        if filenames or links or any(str(here / d) in holds for d in dirnames):
+            holds.add(str(here))
+        elif here != Path(root):
+            out.append(here)
+    return out
+
+
+def tidy(root: Path) -> None:
+    """Delete every cache directory and then every empty directory under `root`: what is left is what a manifest
+    reads, and what git could hold."""
+    purge_caches(root)
+    for d in _empty_dirs(root):
+        d.rmdir()
+
+
+def foreign(root: Path) -> list[str]:
+    """What a tidied workspace must not hold, listed without changing anything: every cache directory (CACHE_DIRS,
+    at any depth) and every empty directory, as slash-separated relative paths. Code run from a workspace reads both
+    (a `.pyc` in `__pycache__` is imported in place of its source; a directory can be a namespace package), yet
+    neither is in its manifest, so a workspace that holds one does not run as its hashed bytes."""
+    root = Path(root)
+    out: list[str] = []
+    for dirpath, dirnames, _ in os.walk(root, followlinks=False):
+        for d in dirnames:
+            if d in CACHE_DIRS:
+                out.append((Path(dirpath) / d).relative_to(root).as_posix())
+        dirnames[:] = [d for d in dirnames if d not in CACHE_DIRS]
+    out.extend(d.relative_to(root).as_posix() for d in _empty_dirs(root)
+               if not (set(d.relative_to(root).parts) & CACHE_DIRS))
+    return sorted(out)
+
+
+def fingerprint(root: Path) -> tuple:
+    """Every path under `root` (and `root`), caches and directories included, by inode: relative path, mode, inode,
+    size, mtime and ctime, without reading any bytes. The kernel moves a path's ctime on every write, chmod and
+    rename, and a directory's when an entry is added to or removed from it, and an unprivileged process cannot set
+    it back. So an equal fingerprint means nothing under `root` was touched, not even a change that was undone; a
+    different one says only that something was, and the full check decides."""
+    root = Path(root)
+    out = []
+    st = os.lstat(root)
+    out.append((".", st.st_mode, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns))
+    stack = [str(root)]
+    base = len(str(root)) + 1
+    while stack:
+        d = stack.pop()
+        with os.scandir(d) as it:
+            for e in it:
+                est = e.stat(follow_symlinks=False)
+                out.append((e.path[base:], est.st_mode, est.st_ino, est.st_size, est.st_mtime_ns, est.st_ctime_ns))
+                if stat.S_ISDIR(est.st_mode):
+                    stack.append(e.path)
+    out.sort()
+    return tuple(out)
+
+
+def prune(root: Path, keep: Iterable[str]) -> list[str]:
+    """Delete every file and link under `root` whose relative path is not in `keep`, then tidy. Returns what was
+    deleted. The runner keeps exactly HEAD's paths, so an ignored or factory-added file never reaches an arm."""
+    root = Path(root)
+    keep = set(keep)
+    gone = [p for p in manifest(root) if p not in keep]
+    for rel in gone:
+        os.unlink(root / rel)
+    tidy(root)
+    return gone
 
 
 def manifest(root: Path) -> dict[str, Entry]:
