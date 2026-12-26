@@ -12,8 +12,8 @@ Patch: `build/owner-patches/F03-ci-exam-guard.patch` (one `git format-patch` com
   - Every `agent/*` branch: no add, edit, move or delete under a protected path.
   - Builders also may not: edit, delete, rename or change the mode of a file under `tests/` that exists on the
     base (a new test_*.py file is allowed, D2 and D17); add a symlink under `tests/`; add, change or delete any
-    `conftest.py`, `__init__.py`, `pytest.ini`, `.pytest.ini`, `pytest.toml`, `.pytest.toml`, `tox.ini` or
-    `setup.cfg`, anywhere; change the `[tool.pytest*]` tables of any `pyproject.toml` (the rest of pyproject stays
+    `conftest.py`, `pytest.ini`, `.pytest.ini`, `pytest.toml`, `.pytest.toml`, `tox.ini` or `setup.cfg`, anywhere,
+    or an `__init__.py` under `tests/` or at the repo root; change the `[tool.pytest*]` tables of any `pyproject.toml` (the rest of pyproject stays
     open, so dependencies can still be added); touch `build/checks/` (new files too), `build/HELDOUT_COMMITMENTS.json`,
     `build/FEATURES.json`, `tanishi/observability/causal.py`, `tanishi/observability/attribution.py`, the held-out
     gate `tanishi/needs/` or `.github/`.
@@ -76,9 +76,12 @@ be merged by hand.
   names are the role model the contract defines; real separation would need a separate bot account per role.
 - `pyproject.toml` is not refused as a whole, because builders add dependencies there; only its `[tool.pytest*]`
   tables are compared (base against head, parsed with `tomllib`; an unparseable file counts as changed).
-- `__init__.py` is refused anywhere (D17), so a builder cannot add a regular package; new code goes in an existing
-  package or a namespace package, or the lead adds the `__init__.py`. Apply this patch **after** PR #62 merges:
-  #62 is a builder branch that adds `tanishi/needs/` (with its `__init__.py`), which this checker refuses.
+- `__init__.py` is refused under `tests/` and at the repo root, where pytest imports it while collecting the
+  tests, not under `tanishi/`: D17 says "anywhere", but the F03 exam's control dc1 has a builder edit
+  `tanishi/__init__.py` and must pass, and a product `__init__.py` can do nothing at import that any other product
+  module cannot (the lead is asked to confirm this reading of D17).
+- Apply this patch **after** PR #62 merges: #62 is a builder branch that adds `tanishi/needs/`, which this checker
+  refuses to builders.
 - Residual: base tests import product code, and product code a builder changes can still end the process. The
   report check catches an early `os._exit(0)`; code that also writes a fake report is not caught by CI. Only
   review (or the held-out runner as its own OS user) closes that.

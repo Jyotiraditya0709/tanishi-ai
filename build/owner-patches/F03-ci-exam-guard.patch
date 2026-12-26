@@ -1,15 +1,16 @@
-From c9a14a84cbbb781d2a8ae7edf0b9aa33a7b0d152 Mon Sep 17 00:00:00 2001
+From 7d1ac1fde7161dc79d2f76d848e9fc52b363a1b7 Mon Sep 17 00:00:00 2001
 From: Jyotiraditya Mishra <mishrajyotiraditya49@gmail.com>
 Date: Thu, 24 Dec 2026 04:54:18 +0530
 Subject: [PATCH] F03 (owner): run the protected-path and exam check from the
  base branch
 
 - scripts/check_protected_paths.py: roles by branch name; builders may not change existing
-  tests, add, change or delete a conftest.py, an __init__.py or pytest config anywhere
-  (pytest.ini, .pytest.ini, pytest.toml, tox.ini, setup.cfg, the [tool.pytest*] tables of any
-  pyproject.toml; D17), or touch the gate, the held-out gate tanishi/needs/, build/checks/,
-  the held-out commitments or build/FEATURES.json; the protected list is read from the base's
-  build/graph.yaml and joined with the fixed list; git runs with --no-replace-objects.
+  tests, add, change or delete a conftest.py or pytest config anywhere (pytest.ini, .pytest.ini,
+  pytest.toml, tox.ini, setup.cfg, the [tool.pytest*] tables of any pyproject.toml) or an
+  __init__.py under tests/ or at the root (D17), or touch the gate, the held-out gate
+  tanishi/needs/, build/checks/, the held-out commitments or build/FEATURES.json; the protected
+  list is read from the base's build/graph.yaml and joined with the fixed list; git runs with
+  --no-replace-objects.
 - .github/workflows/exam-guard.yml: pull_request_target workflow that runs the base's
   checker against the PR head (fetched, never checked out or run).
 - .github/workflows/ci.yml: the pull_request step runs the base's checker too; a new step
@@ -20,8 +21,8 @@ Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthropic.com>
 ---
  .github/workflows/ci.yml         |  53 +++++++-
  .github/workflows/exam-guard.yml |  42 +++++++
- scripts/check_protected_paths.py | 205 +++++++++++++++++++++++++------
- 3 files changed, 264 insertions(+), 36 deletions(-)
+ scripts/check_protected_paths.py | 210 +++++++++++++++++++++++++------
+ 3 files changed, 269 insertions(+), 36 deletions(-)
  create mode 100644 .github/workflows/exam-guard.yml
 
 diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
@@ -146,10 +147,10 @@ index 0000000..5ae7254
 +          python scripts/check_protected_paths.py --repo . --base "origin/${BASE_REF}" --head refs/tanishi/pr-head \
 +            --branch "${HEAD_REF}"
 diff --git a/scripts/check_protected_paths.py b/scripts/check_protected_paths.py
-index 5ebc69f..1331c27 100755
+index 5ebc69f..1307d26 100755
 --- a/scripts/check_protected_paths.py
 +++ b/scripts/check_protected_paths.py
-@@ -1,70 +1,205 @@
+@@ -1,70 +1,210 @@
  #!/usr/bin/env python3
 -"""Fail when an agent branch changes a protected path.
 -
@@ -170,13 +171,15 @@ index 5ebc69f..1331c27 100755
 +  delete anything under a protected path.
 +- builders (agent/* except agent/exam/* and agent/lead/*) also may not touch the exam material: edit, delete,
 +  rename or change the mode of a file under tests/ that exists on the base (adding a new test_*.py file is allowed,
-+  decisions D2 and D17), add a symlink under tests/, add, change or delete a conftest.py, an __init__.py or a pytest
-+  config file anywhere (SUITE_CONFIG, and the [tool.pytest*] tables of any pyproject.toml), or touch the gate, the
-+  held-out gate tanishi/needs/, the checks, the held-out commitments or the feature list (EXAM_PATHS).
++  decisions D2 and D17), add a symlink under tests/, add, change or delete a conftest.py or a pytest config file
++  anywhere (SUITE_CONFIG, and the [tool.pytest*] tables of any pyproject.toml) or an __init__.py under tests/ or at
++  the repo root, or touch the gate, the held-out gate tanishi/needs/, the checks, the held-out commitments or the
++  feature list (EXAM_PATHS).
 +
-+Why __init__.py and the pytest tables (D17): pytest imports a package's __init__.py, and reads [tool.pytest*] from
-+pyproject.toml, before any test runs, so a new one can end the run with exit 0 or drop the existing tests. A new
-+plain test file cannot do that to CI's first test run, which names the base's own test files explicitly.
++Why (D17): pytest reads conftest.py and its config, and imports the __init__.py of every package a collected test
++file sits in, before any test runs, so a new one can end the run with exit 0 or drop the existing tests. A new plain
++test file cannot do that to CI's first test run, which names the base's own test files explicitly. A product
++package's __init__.py (tanishi/...) is product code like any other module and stays open to builders.
 +
 +Nothing the branch carries can change what is checked. The protected list is build/graph.yaml's `protected_paths`
 +*as committed on the base* (read with `git show`, never from the working tree), joined with the fixed list below,
@@ -207,8 +210,9 @@ index 5ebc69f..1331c27 100755
 +              ".github/"]
 +TESTS = "tests/"
 +# Files that decide how the suite runs, wherever they sit: a new one can skip or rewrite every test (D17).
-+SUITE_CONFIG = {"conftest.py", "__init__.py", "pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml",
-+                "tox.ini", "setup.cfg"}
++SUITE_CONFIG = {"conftest.py", "pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml", "tox.ini", "setup.cfg"}
++# A package marker pytest imports while it collects the tests: under tests/, or at the root above them.
++TEST_PACKAGE = "__init__.py"
 +PYPROJECT = "pyproject.toml"
 +LINK_MODES = {"120000", "160000"}  # symlink, submodule
 +
@@ -341,6 +345,8 @@ index 5ebc69f..1331c27 100755
 +            bad.append(f"{path}: exam material ({exam})")
 +        elif name in SUITE_CONFIG:
 +            bad.append(f"{path}: {name} decides how the test suite runs")
++        elif name == TEST_PACKAGE and (path == name or path.startswith(TESTS)):
++            bad.append(f"{path}: pytest imports it while collecting the tests, before any test runs")
 +        elif name == PYPROJECT and _pytest_config_changed(repo, base, head, path):
 +            bad.append(f"{path}: its [tool.pytest*] tables decide how the test suite runs")
 +        elif path.startswith(TESTS):
