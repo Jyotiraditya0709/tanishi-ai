@@ -390,3 +390,24 @@ def test_a_hung_clipboard_program_gets_ten_seconds_then_is_a_failure(only_fake_x
                     os.kill(proc.pid, 9)
                 except ProcessLookupError:
                     pass
+
+
+@pytest.mark.parametrize("system, expected", [
+    ("Windows", ("exec", ("prog", "a b", "$(x)"))),
+    ("Linux", ("shell", ("exec prog 'a b' '$(x)'",))),
+    ("Darwin", ("shell", ("exec prog 'a b' '$(x)'",))),
+])
+def test_run_program_execs_directly_on_windows_and_through_exec_elsewhere(monkeypatch, system, expected):
+    seen = []
+
+    def creator(how):
+        async def create(*args, **kwargs):
+            seen.append((how, args))
+            return FakeProc(0, BrokenPipeError())
+        return create
+
+    monkeypatch.setattr(windows_auto.platform, "system", lambda: system)
+    monkeypatch.setattr(windows_auto, "asyncio", AsyncioShim(create_subprocess_shell=creator("shell"),
+                                                             create_subprocess_exec=creator("exec")))
+    assert asyncio.run(windows_auto._run_program(["prog", "a b", "$(x)"])) == (0, "")
+    assert seen == [expected]
