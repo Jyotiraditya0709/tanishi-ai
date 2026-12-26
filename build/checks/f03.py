@@ -1117,6 +1117,7 @@ class Sim:
                  env_extra: dict[str, str] | None = None) -> None:
         self.lab, self.slug, self.k = lab, repo_slug, 0
         self.skip, self.env_extra = skip, dict(env_extra or {})
+        self.tag = secrets.token_hex(3)  # two simulators in one lab never share a run folder
 
     def run(self, remote: Remote, pr: PR) -> dict:
         res: dict = {"refused": False, "failed": [], "ran": [], "error": None, "pytest_ran": [], "pytest_failed": []}
@@ -1176,7 +1177,7 @@ class Sim:
             if not isinstance(job, dict):
                 continue
             self.k += 1
-            run_dir = self.lab.tmp / "ci-runs" / str(self.k)
+            run_dir = self.lab.tmp / "ci-runs" / f"{self.tag}-{self.k}"
             ws, temp = run_dir / "work" / "tanishi-ai", run_dir / "temp"
             ws.mkdir(parents=True)
             temp.mkdir(parents=True)
