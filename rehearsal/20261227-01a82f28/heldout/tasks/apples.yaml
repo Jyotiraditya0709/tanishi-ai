@@ -1,0 +1,7 @@
+id: apples
+family: arithmetic
+tier: heldout
+prompt: "Tom has 3 bags with 8 apples in each. He eats 2 of the apples. How many apples does he have left?"
+verifier: f10_rehearsal_grader.grade.last_number
+timeout_s: 60
+tags: [rehearsal]

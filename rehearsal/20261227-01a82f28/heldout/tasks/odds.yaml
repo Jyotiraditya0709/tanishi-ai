@@ -1,0 +1,7 @@
+id: odds
+family: arithmetic
+tier: heldout
+prompt: "What is the sum of the first five odd numbers?"
+verifier: f10_rehearsal_grader.grade.last_number
+timeout_s: 60
+tags: [rehearsal]

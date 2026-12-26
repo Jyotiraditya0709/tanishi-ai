@@ -1,0 +1,7 @@
+id: train
+family: arithmetic
+tier: heldout
+prompt: "A train leaves at 14:00 and arrives at 17:30 the same day. How many minutes does the trip take?"
+verifier: f10_rehearsal_grader.grade.last_number
+timeout_s: 60
+tags: [rehearsal]
