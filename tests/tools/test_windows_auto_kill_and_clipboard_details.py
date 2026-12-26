@@ -403,7 +403,10 @@ def test_run_program_execs_directly_on_windows_and_through_exec_elsewhere(monkey
     def creator(how):
         async def create(*args, **kwargs):
             seen.append((how, args))
-            return FakeProc(0, BrokenPipeError())
+            proc = FakeProc(0, BrokenPipeError())
+            if kwargs.get("stdin") is not asyncio.subprocess.PIPE:
+                proc.stdin = None  # as asyncio does: a stdin pipe only when one was asked for
+            return proc
         return create
 
     monkeypatch.setattr(windows_auto.platform, "system", lambda: system)

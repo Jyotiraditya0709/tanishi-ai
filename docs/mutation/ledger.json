@@ -1,0 +1,32 @@
+{
+  "schema": "tanishi.mutation-ledger/v1",
+  "entries": [
+    {
+      "id": "d369ad5d5954",
+      "module": "tanishi/frontier/clustering.py",
+      "function": "main",
+      "before": "failed_calls = steps_from_events(events_on(args[0]))",
+      "after": "failed_calls = steps_from_events(events_on(args[ -1]))",
+      "verdict": "equivalent",
+      "reason": "main returns 2 before this line unless len(args) == 1, so args[0] and args[-1] are always the same day string handed to events_on"
+    },
+    {
+      "id": "8437e6515796",
+      "module": "tanishi/tools/filesystem.py",
+      "function": "search_files",
+      "before": "break",
+      "after": "continue",
+      "verdict": "equivalent",
+      "reason": "once len(results) >= max_results, every remaining name in this folder hits the same check again before anything is appended, so continue skips them all just as break leaves the loop; search_files then reaches the outer len(results) >= max_results break either way, and only the wasted iterations differ"
+    },
+    {
+      "id": "73ed1d5d8929",
+      "module": "tanishi/tools/windows_auto.py",
+      "function": "_run_program",
+      "before": "if stdin_text is not None and proc.stdin is not None:",
+      "after": "if stdin_text is not None or proc.stdin is not None:",
+      "verdict": "equivalent",
+      "reason": "_run_program asks for stdin=PIPE exactly when stdin_text is not None (else DEVNULL), and asyncio gives proc.stdin a stream only for PIPE, so proc.stdin is not None if and only if stdin_text is not None and the and/or forms always agree"
+    }
+  ]
+}
