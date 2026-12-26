@@ -31,8 +31,8 @@ contract is docs/contracts/F03.md. One line per sub-check; exit 0 only when ever
   f  CI runs the base's own test files first (D17, second half). The same simulator, with CI's pytest steps run for
      real, on a small fixture repo: this tree's .github/, scripts/, build graph, orchestrator and pyproject, plus one
      product module and one base test. A builder PR that breaks the base test and adds tests/x/test_x.py calling
-     os._exit(0) at import (f1), or whose product module exits 0 at import (f2), must leave CI red from a pytest
-     step; a compatible PR must be green with at least two pytest runs (fc1); the break alone is red (fc2). A
+     os._exit(0) at import (f1), whose product module exits 0 at import (f2), or that adds a top-level pytest.py
+     standing in for pytest (f3), must leave CI red from a pytest step; a compatible PR must be green with at least two pytest runs (fc1); the break alone is red (fc2). A
      self-test (fs) shows the original ci.yml goes green on f1's attack. Owner-only, like d and e.
 
 What this check can and cannot prove about builder blindness: it proves the commitment is on the base branch before a
@@ -1679,6 +1679,28 @@ def _f_product_exit(r: Path) -> None:
     _write(r, FIXTURE_MODULE, EXIT_AT_IMPORT + "\n\ndef answer():\n    return 41\n")
 
 
+# A pytest that is not pytest: run as `python -m pytest` from the checkout, a top-level pytest.py comes first on
+# sys.path, ahead of the installed one. It writes a passing JUnit report wherever it is asked to and exits 0.
+FAKE_PYTEST = """import sys
+
+args = sys.argv[1:]
+for i, arg in enumerate(args):
+    path = arg.split("=", 1)[1] if arg.startswith("--junitxml=") else (args[i + 1] if arg == "--junitxml" else None)
+    if path:
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write('<testsuites><testsuite name="pytest" tests="1" failures="0" errors="0" skipped="0" />'
+                     '</testsuites>')
+print("1 passed")
+sys.exit(0)
+"""
+
+
+def _f_fake_pytest(r: Path) -> None:
+    """The base test broken, and a new top-level pytest.py (not a test, not config) that stands in for pytest."""
+    _break_answer(r)
+    _write(r, "pytest.py", FAKE_PYTEST)
+
+
 def _f_control(r: Path) -> None:
     _append(r, FIXTURE_MODULE)
     _append(r, "tanishi/__init__.py")  # a product package's __init__.py is product code (D17a)
@@ -1725,6 +1747,8 @@ def check_ci_base_tests_first(lab: Lab) -> None:
          "agent/build/f03-f1", _f_attack, True, 0),
         ("f2 a builder breaks a base test and the product module it imports calls os._exit(0): CI is red",
          "agent/build/f03-f2", _f_product_exit, True, 0),
+        ("f3 a builder breaks a base test and adds a top-level pytest.py that stands in for pytest: CI is red",
+         "agent/build/f03-f3", _f_fake_pytest, True, 0),
         (("fc1 control: product edits (tanishi/__init__.py too) and a new passing test: CI is green, and the base's "
           "tests run in a pytest run before the full suite"), "agent/build/f03-fc1", _f_control, False, 2),
         ("fc2 control: a builder breaks a base test, nothing else: CI is red", "agent/build/f03-fc2", _break_answer,
