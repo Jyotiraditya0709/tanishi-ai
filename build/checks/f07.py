@@ -17,7 +17,7 @@ Recording fakes stand in for remote or costly things only:
 Hermetic: temp HOME / TANISHI_HOME / TANISHI_CORE_STATE_DB per scenario, no .env (the check refuses to run in a
 checkout that has one), and every connection to a host other than 127.0.0.1 is blocked and recorded.
 The memory facts come from held-out material outside the repo (sha256 pinned in build/HELDOUT_COMMITMENTS.json); their
-text is never printed. No local model is needed: about 2-5 minutes, most of it the smoke tests (run three times).
+text is never printed. No local model is needed: about 3-6 minutes, most of it the smoke tests (run three times).
 
 Exit 0 only when every sub-check passes. One line per sub-check.
 """
@@ -1542,7 +1542,7 @@ def heldout_pairs() -> tuple[list[dict] | None, str]:
 
 def main() -> int:
     print("F07 The assistant people would actually use: starting the real CLI, API server and smoke tests "
-          "(about 2-5 minutes, no local model needed)", flush=True)
+          "(about 3-6 minutes, no local model needed)", flush=True)
     for d in [ROOT, *ROOT.parents]:
         if (d / ".env").exists():
             report("setup", False, f"a .env exists at {d}; run this check on a fresh clone so the product never "
