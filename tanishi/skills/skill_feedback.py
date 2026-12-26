@@ -6,8 +6,12 @@ skill only when the user's very next message confirms it, and never when that me
 
 `verdict(message)` reads that next message:
 
-- CORRECTED when it says the answer was wrong ("That's wrong", "No, I told you it is ...", "incorrect"). A message
-  that both thanks and corrects ("thanks, but that's wrong") is a correction.
+- CORRECTED when it says the answer was wrong ("That's wrong", "No, I told you it is ...", "incorrect"), asks for
+  it to be put right ("Please correct that: ...", "Correct your records"), or puts something in its place ("It is
+  X, not Y", "Perfect, except ...", "Actually it is ..."). A message that both thanks and corrects ("thanks, but
+  that's wrong") is a correction. "Correct" as a verb is a correction; only "correct" as a verdict confirms.
+- NONE, never CONFIRMED, when praise comes with a reservation ("perfect, but ...", "almost right"): only an
+  unqualified verdict can make a skill.
 - CONFIRMED when it plainly says the answer was right ("that was exactly right", "perfect", "correct, thanks",
   "that worked"). A question is never a confirmation: "what is the correct time?" asks, it does not judge.
 - NONE otherwise. Silence, a new question or a bare "thanks" is not evidence that the answer was right.
@@ -33,6 +37,25 @@ _CORRECTION = re.compile(
     | \bthat'?s\s+not\b
     | \b(doesn'?t|didn'?t|does\s+not|did\s+not)\s+work\b
     | ^\s*(no|nope|nah|wrong)\b
+    # "correct" as a verb: asking for the answer to be put right
+    | \bcorrect\s+(that|this|it|them|those|these|yourself|your|the|its|their|my|me|his|her|our|what)\b
+    | \b(please|pls|kindly|let\s+me|need\s+to|have\s+to|got\s+to|must|should|to|can\s+you|could\s+you)\s+correct\b
+    | \bcorrect(ed|ing|ion|ions)\b
+    # something put in the answer's place
+    | \bexcept\b | \bapart\s+from\b | \bother\s+than\b | \binstead\b | \brather\s+than\b
+    | ,\s*not\b | \bnot\s+(exactly|perfect|accurate|really|so|quite|entirely|all)\b
+    | ^\s*(actually|well,?\s+actually)\b | \bit'?s\s+actually\b | \bactually\s+(it|my|the|his|her|their)\b
+    | \b(should|would)\s+(be|have\s+been)\b | \bmeant\b
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+
+# Praise with a reservation is not a plain verdict. Not a correction either ("perfect, but can you also ..."), so
+# NONE: the turn is dropped either way.
+_RESERVATION = re.compile(
+    r"""
+    \bbut\b | \bhowever\b | \balthough\b | \bthough\b | \byet\b
+    | \b(almost|nearly|mostly|partly|partially|half|sort\s+of|kind\s+of|kinda|close)\b
     """,
     re.IGNORECASE | re.VERBOSE,
 )
@@ -57,7 +80,7 @@ def verdict(message: str) -> str:
         return NONE
     if _CORRECTION.search(text):
         return CORRECTED
-    if len(text) > MAX_VERDICT_CHARS or text.endswith("?"):
+    if len(text) > MAX_VERDICT_CHARS or text.endswith("?") or _RESERVATION.search(text):
         return NONE
     if _CONFIRMATION.search(text):
         return CONFIRMED

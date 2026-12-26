@@ -19,6 +19,7 @@ import uuid
 import warnings
 import httpx
 import anthropic
+from contextvars import ContextVar
 from typing import AsyncGenerator, Callable, Optional
 from dataclasses import dataclass, field
 
@@ -62,6 +63,36 @@ class NoModelAvailableError(RuntimeError):
 
 # How long a turn waits for the user's verdict before it can no longer become a skill.
 SKILL_CANDIDATE_TTL_S = 30 * 60
+
+# The turn think() is answering: (the session it started in, the user's message). A ContextVar, so two turns that
+# overlap on one shared brain (the API server: one brain, many sessions, a tool turn awaits) each keep their own.
+# Without it a slow turn's skill candidate was filed under whichever session was active when the turn ended.
+_CURRENT_TURN: ContextVar[tuple[str, str] | None] = ContextVar("tanishi_brain_turn", default=None)
+
+
+class _ToolOutcomes:
+    """The tool registry as the SUB2 loop sees it, noting every tool call that did not succeed.
+
+    The loop lists a tool in `tools_used` whether or not the call worked, so the brain cannot tell from its Result
+    that every tool call succeeded (the rule for a skill candidate). Everything else passes straight through to the
+    real registry, so the Warden gate in `ToolRegistry.execute()` is the same."""
+
+    def __init__(self, registry):
+        self._registry = registry
+        self.failed: list[str] = []
+
+    def __getattr__(self, name):
+        return getattr(self._registry, name)
+
+    async def execute(self, name, *args, **kwargs):
+        try:
+            result = await self._registry.execute(name, *args, **kwargs)
+        except BaseException:
+            self.failed.append(name)
+            raise
+        if getattr(result, "success", False) is not True:
+            self.failed.append(name)
+        return result
 
 
 @dataclass
@@ -278,6 +309,7 @@ class TanishiBrain:
         session_id = session_id if isinstance(session_id, str) else None
         _record("task_start", {"task_id": task_id, "input": user_input, "mood": mood}, session_id)
         self._settle_skill_candidate(user_input)
+        turn_token = _CURRENT_TURN.set((self._skill_session_key(), user_input))
         response: BrainResponse | None = None
         error = ""
         try:
@@ -291,6 +323,7 @@ class TanishiBrain:
             error = f"{type(e).__name__}: {e}"
             raise
         finally:
+            _CURRENT_TURN.reset(turn_token)
             # _think turns some model errors into a normal-looking reply; those are failures too.
             if response is not None and response.failed and not error:
                 error = response.error or f"model call failed ({response.model_used})"
@@ -304,7 +337,12 @@ class TanishiBrain:
 
     async def _think(self, user_input: str, mood: str, style: str, extra_context: str) -> BrainResponse:
         model = self._select_model(user_input)
-        system_prompt = self._system_prompt(user_input, mood, style, extra_context)
+        facts_block = self._saved_facts(user_input)
+        if facts_block and model == "claude" and self._saved_facts_keep_turn_local(user_input):
+            model = "ollama"
+        # D24: saved facts are personal data, so they go only into a prompt for the local model.
+        system_prompt = self._system_prompt(user_input, mood, style, extra_context,
+                                            saved_facts=facts_block if model == "ollama" else "")
         messages = self._build_messages(user_input)
 
         if model == "claude":
@@ -322,8 +360,25 @@ class TanishiBrain:
 
         return response
 
-    def _system_prompt(self, user_input: str, mood: str, style: str, extra_context: str) -> str:
-        """The persona with matching skills and the dream-cycle memories. Both think paths build it here."""
+    def _saved_facts(self, user_input: str) -> str:
+        """The facts saved with /remember that bear on this message, as a prompt block ("" when none).
+
+        Personal data (D24): only a prompt for the local model may carry it (`_system_prompt(saved_facts=...)`)."""
+        return saved_facts_context(getattr(self, "memory_manager", None), user_input)
+
+    def _saved_facts_keep_turn_local(self, user_input: str) -> bool:
+        """A turn routed to the cloud whose message bears on saved facts goes to the local model instead, when it is
+        up: the facts can only be offered there (D24), and without them the model would guess. A turn that needs the
+        live tools (time, system, weather) stays on the model that has tools, and gets no saved facts."""
+        if not getattr(self, "ollama_available", False):
+            return False
+        return not (self._needs_realtime_tools(user_input) and getattr(self, "claude_client", None))
+
+    def _system_prompt(self, user_input: str, mood: str, style: str, extra_context: str,
+                       saved_facts: str = "") -> str:
+        """The persona with matching skills and the dream-cycle memories. Both think paths build it here.
+
+        `saved_facts` (from `_saved_facts`) is given only when the prompt is for the local model (D24)."""
         skill_block = ""
         try:
             from tanishi.skills.skill_store import find_matching_skills, format_skills_for_context
@@ -337,7 +392,7 @@ class TanishiBrain:
 
         merged_extra = extra_context.strip()
         # F07: the facts the user saved that bear on this message. Without them the model invents an answer.
-        facts_block = saved_facts_context(getattr(self, "memory_manager", None), user_input)
+        facts_block = (saved_facts or "").strip()
         if facts_block:
             merged_extra = (merged_extra + "\n\n" + facts_block).strip() if merged_extra else facts_block
         if skill_block:
@@ -374,6 +429,13 @@ class TanishiBrain:
         session_id = getattr(self, "_active_session_id", None)
         session_id = session_id if isinstance(session_id, str) else None
         system_prompt = self._system_prompt(user_input, mood, style, extra_context)
+        # D24: the saved facts go only into the prompt the local model gets; a cloud step never sees them.
+        facts_block = self._saved_facts(user_input)
+        generate_kwargs = {}
+        if facts_block:
+            generate_kwargs["local_system_prompt"] = self._system_prompt(user_input, mood, style, extra_context,
+                                                                         saved_facts=facts_block)
+        tools = _ToolOutcomes(self.tool_registry)
         recent = self.conversation_history[-self.config.max_conversation_history:]
         history = "\n".join(f"{m.role}: {m.content}" for m in recent if m.role in ("user", "assistant"))
         personal = bool(cloud_block_reason(self.config)) or classify_sensitivity(user_input) == "high"
@@ -382,9 +444,9 @@ class TanishiBrain:
             from tanishi.substrate import router
 
             cognitive = substrate_loop.CognitiveLoop(
-                router, self.memory_manager, self.tool_registry,
+                router, self.memory_manager, tools,
                 substrate_loop.StepBudget(max_steps=self.max_tool_loops),
-                generate=self._substrate_generate(system_prompt),
+                generate=self._substrate_generate(system_prompt, **generate_kwargs),
                 context=f"Conversation so far:\n{history}" if history else "",
                 personal=personal, local_up=bool(getattr(self, "ollama_available", False)),
             )
@@ -401,20 +463,25 @@ class TanishiBrain:
         if not result.success:
             error = f"loop stopped: {result.stop_reason}" + (f" ({result.detail})" if result.detail else "")
         response = BrainResponse(content=result.content, model_used=f"substrate ({result.model_used or 'none'})",
-                                 tools_used=list(result.tools_used), error=error)
+                                 tools_used=list(result.tools_used), error=error, tools_failed=list(tools.failed))
         self.conversation_history.append(Message(role="user", content=user_input))
         self.conversation_history.append(Message(role="assistant", content=response.content))
         if result.success and self._response_ok_for_skill_learning(response):
             self._schedule_skill_extraction(response)
         return response
 
-    def _substrate_generate(self, system_prompt: str) -> Callable:
-        """`generate(decision, prompt)` for the loop: the routed model, with the persona as the system prompt."""
+    def _substrate_generate(self, system_prompt: str, local_system_prompt: str | None = None) -> Callable:
+        """`generate(decision, prompt)` for the loop: the routed model, with the persona as the system prompt.
+
+        `local_system_prompt`, when given, is the prompt for the local model only: it carries the saved facts, which
+        never go to a cloud model (D24)."""
         from tanishi.substrate import router
+
+        local_prompt = system_prompt if local_system_prompt is None else local_system_prompt
 
         async def generate(decision, prompt: str) -> str:
             if decision.provider == router.LOCAL_PROVIDER:
-                resp = await self._think_ollama(system_prompt, [{"role": "user", "content": prompt}])
+                resp = await self._think_ollama(local_prompt, [{"role": "user", "content": prompt}])
                 if resp.failed:
                     raise RuntimeError(resp.error or "local model failed")
                 return resp.content
@@ -450,6 +517,14 @@ class TanishiBrain:
         session_id = getattr(self, "_active_session_id", None)
         return session_id if isinstance(session_id, str) else ""
 
+    def _current_turn(self) -> tuple[str, str | None]:
+        """(session key, user message) of the turn being answered: as think() saw them when the turn started.
+        Outside think() (a direct call), the active session and no message."""
+        turn = _CURRENT_TURN.get()
+        if turn is None:
+            return self._skill_session_key(), None
+        return turn
+
     def _schedule_skill_extraction(self, response: BrainResponse) -> None:
         """Hold this turn as a skill candidate. It becomes a skill only if the user's next message in this session
         says it was right (`_settle_skill_candidate`); a correction, a new request, or nothing at all drops it.
@@ -460,16 +535,20 @@ class TanishiBrain:
         from tanishi.skills.skill_extractor import should_extract_skill
 
         candidates: dict = self.__dict__.setdefault("_skill_candidates", {})
-        key = self._skill_session_key()
+        # The session the turn started in, not the one active now: on a shared brain another session may have
+        # switched in while this turn waited on its tools.
+        key, user_input = self._current_turn()
         candidates.pop(key, None)  # a newer turn replaces an older one: the verdict that follows is about this one
         tools_used = list(response.tools_used or [])
         if response.failed or getattr(response, "tools_failed", None) or not (response.content or "").strip():
             return
-        history = self.conversation_history
-        if len(history) < 2 or history[-1].role != "assistant" or history[-2].role != "user":
-            return
-        turn = [{"role": "user", "content": history[-2].content},
-                {"role": "assistant", "content": history[-1].content}]
+        if user_input is None:
+            history = self.conversation_history
+            if len(history) < 2 or history[-1].role != "assistant" or history[-2].role != "user":
+                return
+            user_input = history[-2].content
+        turn = [{"role": "user", "content": user_input},
+                {"role": "assistant", "content": response.content}]
         if not should_extract_skill(turn, tools_used):
             return
         candidates[key] = {"turn": turn, "tools": tools_used, "at": time.monotonic()}

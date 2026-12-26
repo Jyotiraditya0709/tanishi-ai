@@ -1,4 +1,8 @@
-"""Smoke-test harness (helpers; the fixtures are in conftest.py): start the real product (the CLI, the API server) as separate processes.
+"""Smoke-test harness: start the real product (the CLI, the API server) as separate processes.
+
+No conftest.py (D17: a builder diff may not add one). Each test file declares the few fixtures it uses, as thin
+wrappers over the context managers at the end of this file (`wardens()`, `fake_models()`, `servers()`), which close
+everything they started.
 
 Every product process gets:
 
@@ -27,6 +31,8 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -319,3 +325,64 @@ class Server:
                 self.proc.kill()
                 self.proc.wait(timeout=10)
         self._log.close()
+
+
+# ============================================================
+# What the test files' fixtures wrap
+# ============================================================
+
+def product_home(tmp_path: Path) -> ProductHome:
+    """The private place for one test's product runs, under pytest's tmp_path."""
+    return ProductHome(tmp_path / "product")
+
+
+@contextmanager
+def wardens() -> Iterator[Callable[..., TestWarden]]:
+    """`make(policy=None)` starts a test Warden; every one started is closed on exit."""
+    made: list[TestWarden] = []
+
+    def make(policy: dict[str, str] | None = None) -> TestWarden:
+        warden = TestWarden(policy)
+        made.append(warden)
+        return warden
+
+    try:
+        yield make
+    finally:
+        for warden in made:
+            warden.close()
+
+
+@contextmanager
+def fake_models() -> Iterator[Callable[..., FakeOllama]]:
+    """`make(answers=None)` starts a fake Ollama; every one started is closed on exit."""
+    made: list[FakeOllama] = []
+
+    def make(answers: dict[str, str] | None = None) -> FakeOllama:
+        fake = FakeOllama(answers)
+        made.append(fake)
+        return fake
+
+    try:
+        yield make
+    finally:
+        for fake in made:
+            fake.close()
+
+
+@contextmanager
+def servers() -> Iterator[Callable[[ProductHome, dict[str, str]], Server]]:
+    """`start(place, env)` starts the API server and waits until it is ready; every one started is stopped on exit."""
+    started: list[Server] = []
+
+    def start(place: ProductHome, env: dict[str, str]) -> Server:
+        server = Server(place, env)
+        started.append(server)
+        server.wait_ready()
+        return server
+
+    try:
+        yield start
+    finally:
+        for server in started:
+            server.stop()

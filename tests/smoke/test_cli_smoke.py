@@ -4,13 +4,38 @@ One behaviour per test (decision D7)."""
 
 from __future__ import annotations
 
-from smoke_harness import closed_port_url, product_env, run_cli
+import pytest
+from smoke_harness import (
+    closed_port_url,
+    fake_models,
+    product_env,
+    product_home,
+    run_cli,
+    wardens,
+)
 
 CRASH_MARKERS = ("Traceback (most recent call last)", "No module named", "ModuleNotFoundError",
                  "Even I crash sometimes", "Crew error", "Fatal error")
 
 FACT = "My bicycle lock code word is Brimble"
 QUESTION = "What is the code word for my bicycle lock?"
+
+
+@pytest.fixture
+def place(tmp_path):
+    return product_home(tmp_path)
+
+
+@pytest.fixture
+def make_warden():
+    with wardens() as make:
+        yield make
+
+
+@pytest.fixture
+def make_ollama():
+    with fake_models() as make:
+        yield make
 
 
 def no_crash(text: str) -> list[str]:

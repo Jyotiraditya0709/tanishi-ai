@@ -4,11 +4,41 @@ private test Warden. One behaviour per test (decision D7)."""
 from __future__ import annotations
 
 import pytest
-from smoke_harness import closed_port_url, product_env
+from smoke_harness import (
+    closed_port_url,
+    fake_models,
+    product_env,
+    product_home,
+    servers,
+    wardens,
+)
 
 FACT = "The spare key for my studio is hidden under the Quorrel stone"
 QUESTION = "Where is the spare key for my studio hidden?"
 TRACEBACK = "Traceback (most recent call last)"
+
+
+@pytest.fixture
+def place(tmp_path):
+    return product_home(tmp_path)
+
+
+@pytest.fixture
+def make_warden():
+    with wardens() as make:
+        yield make
+
+
+@pytest.fixture
+def make_ollama():
+    with fake_models() as make:
+        yield make
+
+
+@pytest.fixture
+def start_server():
+    with servers() as start:
+        yield start
 
 
 @pytest.fixture
