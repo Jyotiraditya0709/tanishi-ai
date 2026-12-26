@@ -424,6 +424,8 @@ def _unlock(path: Path) -> None:
     if not path.exists() and not path.is_symlink():
         return
     fix(str(path))
+    if path.is_symlink():
+        return  # os.walk would follow a link given as the top: its target is not the sandbox's to change
     for dirpath, dirnames, filenames in os.walk(path):
         for n in [*dirnames, *filenames]:
             fix(os.path.join(dirpath, n))
@@ -473,12 +475,16 @@ def _process_cap(max_processes: int) -> int | None:
 def _force_rmtree(path: Path) -> None:
     """Delete a tree the candidate may have made hard to delete (immutable flags, chmod 000 folders)."""
 
-    def fix(func, p, _exc):
+    def fix(_func, p, _exc):
+        # Not `func(p)`: rmtree reports a folder it could not open as os.open, which needs flags (a TypeError here).
         try:
             os.chmod(os.path.dirname(p), 0o700)
             if os.path.isdir(p) and not os.path.islink(p):
                 os.chmod(p, 0o700)
-            func(p)
+                _unlock(Path(p))
+                shutil.rmtree(p, ignore_errors=True)
+            else:
+                os.unlink(p)
         except OSError:
             pass
 
