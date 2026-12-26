@@ -212,3 +212,11 @@ def test_the_checker_allows_helpers_that_shadow_nothing(tmp_path: Path, files: d
     """Controls: a new helper under tests/ with a name of its own, and product modules inside the product package."""
     code, out = check(tmp_path, files)
     assert code == 0, out
+
+
+def test_ci_pytest_steps_still_run_when_the_checker_step_failed(tmp_path: Path):
+    """f3 wants the red from a pytest step: with the checker refusing pytest.py first, the pytest steps must still
+    run (GitHub skips later steps after a failure unless their `if:` says otherwise)."""
+    for step in pytest_steps(patched(tmp_path, CI)):
+        cond = str(step.get("if", ""))
+        assert "!cancelled()" in cond or "always()" in cond, f"{step.get('name')}: if: {cond!r}"
