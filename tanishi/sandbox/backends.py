@@ -177,7 +177,7 @@ def landlock_abi() -> int:
     if not sys.platform.startswith("linux"):
         return 0
     try:
-        libc = ctypes.CDLL(None, use_errno=True)
+        libc = ctypes.CDLL(None)  # errno is not read: a failure is just ABI 0
         libc.syscall.restype = ctypes.c_long
         abi = libc.syscall(ctypes.c_long(444), None, ctypes.c_long(0), ctypes.c_long(1))
     except (OSError, AttributeError):

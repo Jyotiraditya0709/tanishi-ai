@@ -480,8 +480,7 @@ def _force_rmtree(path: Path) -> None:
         try:
             os.chmod(os.path.dirname(p), 0o700)
             if os.path.isdir(p) and not os.path.islink(p):
-                os.chmod(p, 0o700)
-                _unlock(Path(p))
+                _unlock(Path(p))  # opens p and every folder below it for its owner
                 shutil.rmtree(p, ignore_errors=True)
             else:
                 os.unlink(p)
