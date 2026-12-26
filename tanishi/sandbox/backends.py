@@ -242,7 +242,10 @@ def docker_config_dir() -> str:
 
 
 def docker_available() -> bool:
-    """True if `docker` is on PATH and its daemon answers. Cached per executable."""
+    """True if `docker` is on PATH and its daemon reports a server version. Cached per executable.
+
+    The exit code alone is not enough: a Docker Desktop that cannot start exits 0 with an empty version (the error
+    goes to stderr), and every container run then fails."""
     exe = shutil.which("docker")
     if not exe:
         return False
@@ -251,7 +254,7 @@ def docker_available() -> bool:
         try:
             done = subprocess.run([exe, "info", "--format", "{{.ServerVersion}}"], capture_output=True, timeout=15,
                                   check=False, env=env)
-            _DOCKER_OK[exe] = done.returncode == 0
+            _DOCKER_OK[exe] = done.returncode == 0 and bool((done.stdout or b"").strip())
         except (OSError, subprocess.TimeoutExpired):
             _DOCKER_OK[exe] = False
     return _DOCKER_OK[exe]
