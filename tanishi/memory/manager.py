@@ -11,6 +11,7 @@ Inspired by Letta/MemGPT's self-managing memory architecture.
 
 import json
 import sqlite3
+import time
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -30,7 +31,7 @@ def new_memory_id(prefix: str = "mem") -> str:
 
     `remember()` replaces a row with the same id (that is how a caller updates a memory on purpose), so ids built
     from the time alone made facts saved in the same second overwrite each other (F07 a0)."""
-    return f"{prefix}_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:12]}"
+    return f"{prefix}_{time.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:12]}"
 
 @dataclass
 class MemoryEntry:

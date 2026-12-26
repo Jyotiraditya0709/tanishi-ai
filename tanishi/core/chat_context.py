@@ -25,7 +25,7 @@ SAVED_FACTS_RULE = (
 )
 
 
-def saved_facts_context(memory: Optional["MemoryManager"], query: str, limit: int = SAVED_FACTS_LIMIT) -> str:
+def saved_facts_context(memory: MemoryManager | None, query: str, limit: int = SAVED_FACTS_LIMIT) -> str:
     """The saved facts that bear on `query`, as a prompt block, or "" when there are none.
 
     Memory is help, not a requirement: a store that cannot be read gives no block, never a failed chat."""

@@ -45,7 +45,7 @@ async def take_screenshot(question: str = "What's on my screen?") -> str:
         # Save to disk, under TANISHI_HOME (a test or a second install never writes into the real ~/.tanishi)
         screenshots_dir = Path(get_config().tanishi_home) / "screenshots"
         screenshots_dir.mkdir(parents=True, exist_ok=True)
-        filename = f"screen_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}.jpg"
+        filename = f"screen_{datetime.now().astimezone().strftime('%Y%m%d_%H%M%S_%f')}.jpg"
         save_path = screenshots_dir / filename
         screenshot.save(save_path, format="JPEG", quality=40, optimize=True)
 

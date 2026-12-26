@@ -475,7 +475,7 @@ DEFAULT_SCREEN_QUESTION = "What's on my screen?"
 
 
 @app.post("/screenshot")
-async def screenshot(body: Optional[dict] = None):
+async def screenshot(body: dict | None = None):
     """Capture the screen and describe it, as the `take_screenshot` tool.
 
     The capture is a tool call like any other, so it goes through ToolRegistry.execute(): the Warden is asked first
