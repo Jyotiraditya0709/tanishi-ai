@@ -1530,6 +1530,9 @@ def main() -> int:
     try:
         pinned = lab.pin_heldout()
         check_gate()
+        if pinned:  # needs neither the judge nor a model: North Star reads a Core State the check writes
+            check_north_star(lab, findings)
+            findings.emit("b-north-star")
         entry = check_entry(lab) if pinned else report("judge-entry", False, "not run: no pinned held-out set")
         if pinned and entry:
             err = lab.start_ollama()
@@ -1540,7 +1543,6 @@ def main() -> int:
                                       f"127.0.0.1:{lab.proxy.port}; product from {ROOT}")
                 scenario_caps(lab, findings)
                 scenario_refusals(lab, findings)
-                check_north_star(lab, findings)
                 scenario_pairs(lab, findings)
         else:
             report("setup", True, "no .env; Ollama not started because the product entry point or exam is missing")
