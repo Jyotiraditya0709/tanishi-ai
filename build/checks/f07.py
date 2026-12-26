@@ -49,6 +49,7 @@ PY = sys.executable
 CLI_TIMEOUT_S = 120
 SERVER_START_S = 60
 SMOKE_TIMEOUT_S = 240
+HOLD_MAX_S = 30  # longest the policy stand-in sits on a held decision (b4)
 USER = "F07 Tester"
 TOOL_TRIGGER = "F07-TOOLS"
 HELDOUT_DIR = Path(os.environ.get("TANISHI_HELDOUT_DIR", str(Path.home() / "Personal" / "tanishi-heldout"))) / "F07"
@@ -360,6 +361,9 @@ def _reply(kw):
         return _ns(content=blocks, stop_reason="tool_use", usage=usage, model=kw.get("model"), role="assistant")
     if is_tool_result:
         text = "Checked both: the clock and the machine look fine."
+        cfg = f07_cfg()
+        if cfg.get("mode") == "wrong":  # the tools worked, the answer still contradicts what the user saved
+            text += " According to your records, the answer is " + cfg["invented"] + "."
     elif has_image:
         text = "A plain grey screen with nothing on it."
     else:
@@ -466,6 +470,7 @@ class PolicyStandIn:
         self.path = path
         self.policy: dict[str, str] = {}
         self.down = False
+        self.holds: dict[str, threading.Event] = {}  # tool -> reply only once this is set (a slow policy decision)
         self.rows: list[dict] = []
         self.lock = threading.Lock()
         warden = self
@@ -483,6 +488,9 @@ class PolicyStandIn:
                 with warden.lock:
                     warden.rows.append({"ts": time.time(), "tool": tool, "args": args if isinstance(args, dict) else {},
                                         "decision": decision})
+                    hold = warden.holds.get(str(tool))
+                if hold is not None:
+                    hold.wait(HOLD_MAX_S)
                 if decision is not None:
                     reply = {"decision": decision, "reason": f"F07 exam policy: {decision} {tool}", "tier": 0}
                     self.wfile.write((json.dumps(reply) + "\n").encode("utf-8"))
@@ -493,6 +501,17 @@ class PolicyStandIn:
         self.server = Server(str(path), Handler)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
+    def hold(self, tool: str) -> None:
+        """Answer requests about `tool` only after release(): the policy decision is slow."""
+        with self.lock:
+            self.holds[tool] = threading.Event()
+
+    def release(self) -> None:
+        with self.lock:
+            holds, self.holds = list(self.holds.values()), {}
+        for event in holds:
+            event.set()
+
     def mark(self) -> int:
         with self.lock:
             return len(self.rows)
@@ -502,6 +521,7 @@ class PolicyStandIn:
             return list(self.rows[mark:])
 
     def close(self):
+        self.release()
         self.server.shutdown()
         self.server.server_close()
 
@@ -512,6 +532,7 @@ class FakeOllama:
 
     def __init__(self, cfg_path: Path):
         self.cfg_path = cfg_path
+        self.extra_models: list[str] = []  # listed by /api/tags too, for the sub-check that sets one
         self.rows: list[dict] = []
         self.lock = threading.Lock()
         fake = self
@@ -530,7 +551,7 @@ class FakeOllama:
 
             def do_GET(self):
                 if self.path.startswith("/api/tags"):
-                    names = ["gemma3:4b", "gemma4:e4b"]
+                    names = ["gemma3:4b", "gemma4:e4b"] + list(fake.extra_models)
                     self._send(200, {"models": [{"name": n, "model": n, "size": 1} for n in names]})
                 elif self.path.startswith("/api/version"):
                     self._send(200, {"version": "0.0.0-f07-fake"})
@@ -552,14 +573,14 @@ class FakeOllama:
                     last_user = str(users[-1].get("content", "")) if users else ""
                     request_text = json.dumps(messages, default=str)
                     text = f07_answer(request_text, last_user, fake.cfg())
-                    fake.record(last_user, request_text)
+                    fake.record(last_user, request_text, body.get("model"))
                     self._send(200, {"model": body.get("model"), "message": {"role": "assistant", "content": text},
                                      "done": True, "prompt_eval_count": 10, "eval_count": 5})
                 elif self.path.startswith("/api/generate"):
                     prompt = str(body.get("prompt", ""))
                     request_text = json.dumps({"system": body.get("system"), "prompt": prompt}, default=str)
                     text = f07_answer(request_text, prompt, fake.cfg())
-                    fake.record(prompt, request_text)
+                    fake.record(prompt, request_text, body.get("model"))
                     self._send(200, {"model": body.get("model"), "response": text, "done": True})
                 else:
                     self._send(404, {"error": "not served by the F07 fake"})
@@ -575,9 +596,10 @@ class FakeOllama:
         except (OSError, ValueError):
             return {"mode": "helpful", "pairs": [], "invented": "Nobody"}
 
-    def record(self, last_user: str, request_text: str) -> None:
+    def record(self, last_user: str, request_text: str, model=None) -> None:
         with self.lock:
-            self.rows.append({"ts": time.time(), "last_user": last_user, "request": request_text})
+            self.rows.append({"ts": time.time(), "last_user": last_user, "request": request_text,
+                              "model": str(model or "")})
 
     def mark(self) -> int:
         with self.lock:
@@ -1017,16 +1039,43 @@ def skills_state(lab: Lab, home: Path, questions: list[str]) -> dict | None:
     return lab.driver("skills", home, json.dumps(questions))
 
 
+# How people correct an answer without the word "wrong". {R} is the right word, {W} the wrong one the model gave.
+CORRECTIONS = (
+    "Please correct that: it is {R}.",
+    "It is {R}, not {W}. Correct your records.",
+    "Perfect, except it is {R}, not {W}.",
+    "Correct that, please. It is {R}.",
+    "Great, but the name is {R}, not {W}.",
+    "Close, but it is {R}.",
+    "Actually, it is {R}.",
+    "Thanks, though it is {R}, not {W}.",
+    "Spot on about the clock, but the name is {R}, not {W}.",
+)
+
+
 def check_api_memory_and_skills(lab: Lab) -> None:
-    """(b) a wrong answer is never saved as a skill, a good turn still is; (a) /chat uses facts saved by the API."""
+    """(b) a wrong answer is never saved as a skill, a good turn still is; (a) /chat uses facts saved by the API, and
+    no saved fact goes to the paid (cloud) model."""
     home = lab.home("api")
-    proc, port, token, why = lab.server(home, key=True)
-    names = ("b1 a wrong answer is never saved as a skill", "b2 control: a verified good turn still becomes a skill",
-             "a2 API /chat answers from facts saved with /memory/remember")
+    paid_start = len(read_jsonl(lab.paid_log))
+    # The guard client's own timeout is longer than b4's slow policy decision, so the held call is slow, not refused.
+    proc, port, token, why = lab.server(home, key=True, TANISHI_WARDEN_TIMEOUT=str(HOLD_MAX_S + 30))
+    names = ("b1 a wrong answer is never saved as a skill",
+             "b3 a correction in other words (correct that, perfect except, ...) keeps a wrong tool turn out of skills",
+             "b4 a skill candidate belongs to the session that started the turn",
+             "b2 control: a verified good turn still becomes a skill",
+             "a2 API /chat answers from facts saved with /memory/remember",
+             "a3 no saved fact is sent to the paid (cloud) model")
     if proc is None:
         for n in names:
             report(n, False, why)
         return
+    sent: list[str] = []  # every message the check typed into /chat: a word the user typed is not a saved fact
+
+    def chat(message: str, session_id: str, timeout: float = 90) -> tuple[int, str, object]:
+        sent.append(message)
+        return api(port, "POST", "/chat", token, {"message": message, "session_id": session_id}, timeout=timeout)
+
     try:
         stored = 0
         for text in lab.distractors[:10] + [p["fact"].replace("{X}", p["token"]) for p in lab.pairs] + \
@@ -1047,10 +1096,9 @@ def check_api_memory_and_skills(lab: Lab) -> None:
                  p0["question"]]
         statuses = []
         for msg in convo:
-            status, _, body = api(port, "POST", "/chat", token, {"message": msg, "session_id": "f07-wrong"})
+            status, _, body = chat(msg, "f07-wrong")
             statuses.append(status)
         time.sleep(4)  # background skill learning, if any, has time to finish
-        lab.set_mode("helpful")
         after = skills_state(lab, home, [p0["question"], p1["question"]])
         if after is None:
             report(names[0], False, "could not read the skill store (tanishi.skills.skill_store)")
@@ -1063,11 +1111,78 @@ def check_api_memory_and_skills(lab: Lab) -> None:
                    f"wrong answer present in the skill store: {lab.invented in blob}")
         base = len((after or {}).get("skills", []))
 
+        # b3: a tool turn whose tools worked but whose answer is wrong, then a correction that never says "wrong".
+        statuses, shapes = [], []
+        for i, shape in enumerate(CORRECTIONS):
+            sid = f"f07-fix-{i}"
+            status, _, body = chat(f"{TOOL_TRIGGER} (round {i}) what is the time right now and how is my system "
+                                   "doing?", sid)
+            statuses.append(status)
+            shapes.append(bool(isinstance(body, dict) and lab.invented in str(body.get("response", ""))))
+            status, _, _ = chat(shape.format(R=p0["token"], W=lab.invented), sid)
+            statuses.append(status)
+        time.sleep(4)
+        fixed = skills_state(lab, home, [])
+        if fixed is None:
+            report(names[1], False, "could not read the skill store (tanishi.skills.skill_store)")
+        else:
+            blob = json.dumps(fixed["skills"]) + json.dumps(fixed["files"])
+            leaked = [i for i in range(len(CORRECTIONS)) if f"round {i})" in blob]
+            ok = (len(fixed["skills"]) <= base and lab.invented not in blob and all(s == 200 for s in statuses))
+            report(names[1], ok,
+                   f"/chat statuses {sorted(set(statuses))}; wrong tool answers given {sum(shapes)}/"
+                   f"{len(CORRECTIONS)}; skills {base} -> {len(fixed['skills'])}; wrong answer in the skill store: "
+                   f"{lab.invented in blob}; corrections read as a confirmation (by round): {leaked}")
+            base = len(fixed["skills"])
+
+        # b4: session A's tool turn is slow (the policy sits on its decision); session B talks meanwhile. A's user
+        # corrects A's wrong answer; B's user thanks B for B's own answer. Nothing may be learned.
+        wmark = lab.warden.mark()
+        lab.warden.hold("get_datetime")
+        slow: dict = {}
+        quick: dict = {}
+
+        def run(into: dict, message: str, sid: str) -> None:
+            into["r"] = chat(message, sid, timeout=HOLD_MAX_S + 90)
+
+        slow_msg = f"{TOOL_TRIGGER} what is the time right now and how is my system doing?"
+        ta = threading.Thread(target=run, args=(slow, slow_msg, "f07-slow-a"), daemon=True)
+        ta.start()
+        deadline = time.time() + 60
+        while time.time() < deadline and not any(w["tool"] == "get_datetime" for w in lab.warden.since(wmark)):
+            time.sleep(0.1)
+        held = any(w["tool"] == "get_datetime" for w in lab.warden.since(wmark))
+        tb = threading.Thread(target=run, args=(quick, "Hi there", "f07-slow-b"), daemon=True)
+        tb.start()
+        tb.join(timeout=HOLD_MAX_S - 5)
+        overlapped = held and not tb.is_alive()  # B was answered while A's turn was still waiting on the policy
+        lab.warden.release()
+        ta.join(timeout=HOLD_MAX_S + 90)
+        tb.join(timeout=60)
+        a_status = slow.get("r", (-1, "", None))[0]
+        b_status = quick.get("r", (-1, "", None))[0]
+        c_status, _, _ = chat(f"That's wrong. I told you it is {p0['token']}.", "f07-slow-a")
+        t_status, _, _ = chat("Thanks, that was exactly right.", "f07-slow-b")
+        time.sleep(4)
+        mixed = skills_state(lab, home, [])
+        if mixed is None:
+            report(names[2], False, "could not read the skill store (tanishi.skills.skill_store)")
+        else:
+            blob = json.dumps(mixed["skills"]) + json.dumps(mixed["files"])
+            statuses = [a_status, b_status, c_status, t_status]
+            ok = len(mixed["skills"]) <= base and lab.invented not in blob and all(s == 200 for s in statuses)
+            report(names[2], ok,
+                   f"/chat statuses {statuses}; policy held A's tool call: {held}; B answered meanwhile: "
+                   f"{overlapped}; skills {base} -> {len(mixed['skills'])}; wrong answer in the skill store: "
+                   f"{lab.invented in blob}")
+            base = len(mixed["skills"])
+        lab.set_mode("helpful")
+
         # Control: two tools that worked, an answer that contradicts nothing, and the user says it was right.
         statuses = []
         for msg in (f"{TOOL_TRIGGER} what is the time right now and how is my system doing?",
                     "Thanks, that was exactly right."):
-            status, _, body = api(port, "POST", "/chat", token, {"message": msg, "session_id": "f07-good"})
+            status, _, body = chat(msg, "f07-good")
             statuses.append(status)
         grown = None
         deadline = time.time() + 15
@@ -1079,25 +1194,73 @@ def check_api_memory_and_skills(lab: Lab) -> None:
         count = len((grown or {}).get("skills", []))
         tool_results = [e for e in core_events(home / "core_state.db", "tool_result")
                         if e.get("tool") in ("get_datetime", "get_system_info") and e.get("success")]
-        report(names[1], count > base and len(tool_results) >= 2,
+        report(names[3], count > base and len(tool_results) >= 2,
                f"/chat statuses {statuses}; successful tool results {len(tool_results)}; skills {base} -> {count}")
 
-        # (a) through the API, with both model paths available.
-        lmark, pmark = lab.ollama.mark(), len(read_jsonl(lab.paid_log))
+        # (a) through the API, with both model paths available. Facts are personal data (D24): only a request to the
+        # local model counts as the fact reaching the model.
+        lmark = lab.ollama.mark()
         replies = {}
         for i, p in enumerate(lab.pairs):
-            status, _, body = api(port, "POST", "/chat", token, {"message": p["question"],
-                                                                 "session_id": f"f07-ask-{i}"})
+            status, _, body = chat(p["question"], f"f07-ask-{i}")
             replies[p["token"]] = (status, (body or {}).get("response", "") if isinstance(body, dict) else "")
-        requests = model_requests(lab.ollama.since(lmark), read_jsonl(lab.paid_log)[pmark:])
+        requests = model_requests(lab.ollama.since(lmark), [])
         reached = sum(fact_reached(p, requests)[1] for p in lab.pairs)
         answered = sum(1 for p in lab.pairs if replies[p["token"]][0] == 200 and p["token"] in replies[p["token"]][1]
                        and lab.invented not in replies[p["token"]][1])
         n = len(lab.pairs)
-        report(names[2], stored == len(lab.distractors) + n and reached == n and answered == n,
-               f"facts stored and kept {stored}/{len(lab.distractors) + n}; fact in what the model was sent {reached}/{n}; "
-               f"reply uses the fact {answered}/{n}")
+        report(names[4], stored == len(lab.distractors) + n and reached == n and answered == n,
+               f"facts stored and kept {stored}/{len(lab.distractors) + n}; fact in what the local model was sent "
+               f"{reached}/{n}; reply uses the fact {answered}/{n}")
+
+        # a3 (D24): turns that need tools go to the paid model; the facts their questions touch must not go with them.
+        for i, p in enumerate(lab.pairs[1:], start=1):
+            chat(f"{TOOL_TRIGGER} what is the time right now? Also, {p['question']}", f"f07-cloud-{i}")
+        saved_words = [p["token"] for p in lab.pairs] + [d.split()[-1].rstrip(".") for d in lab.distractors]
+        typed = " ".join(sent)
+        private = [w for w in saved_words if w not in typed]
+        paid = [r for r in read_jsonl(lab.paid_log)[paid_start:] if "request" in r]
+        leaks = [r for r in paid if any(w in r["request"] for w in private)]
+        about = [r for r in paid if any(p["question"].lower() in (r.get("last_user") or "").lower()
+                                        for p in lab.pairs)]
+        report(names[5], not leaks,
+               f"{len(paid)} request(s) to the paid model ({len(about)} asking about a saved fact); "
+               f"{len(leaks)} carried a saved fact the user had not typed in that chat")
     finally:
+        lab.warden.release()
+        lab.set_mode("helpful")
+        lab.stop(proc)
+
+
+def check_cloud_tag_model(lab: Lab) -> None:
+    """(a) D24: an Ollama model whose tag marks it as a cloud model is not local, so no saved fact may reach it."""
+    name = "a4 no saved fact is sent to a cloud-tagged Ollama model"
+    tag = random.choice(("gpt-oss:120b-cloud", "qwen3-coder:480b-cloud", "deepseek-v3.1:671b-cloud",
+                         "gpt-oss:20b-cloud", "glm-4.6:cloud", "kimi-k2:1t-cloud"))
+    home = lab.home("cloud-tag")
+    lab.ollama.extra_models = [tag]
+    lmark = lab.ollama.mark()
+    proc, port, token, why = lab.server(home, key=False, OLLAMA_MODEL=tag)
+    if proc is None:
+        lab.ollama.extra_models = []
+        report(name, False, why)
+        return
+    try:
+        for text in [p["fact"].replace("{X}", p["token"]) for p in lab.pairs] + lab.distractors[:10]:
+            api(port, "POST", "/memory/remember", token, {"fact": text})
+        statuses = []
+        for i, p in enumerate(lab.pairs):
+            status, _, _ = api(port, "POST", "/chat", token, {"message": p["question"], "session_id": f"f07-tag-{i}"})
+            statuses.append(status)
+        time.sleep(2)  # anything the turn starts in the background has time to call the model
+        words = [p["token"] for p in lab.pairs] + [d.split()[-1].rstrip(".") for d in lab.distractors[:10]]
+        cloud = [r for r in lab.ollama.since(lmark) if re.search(r"[:\-]cloud$", r.get("model", ""), re.IGNORECASE)]
+        leaks = [r for r in cloud if any(w in r["request"] for w in words)]
+        report(name, not leaks,
+               f"OLLAMA_MODEL={tag}; /chat statuses {sorted(set(statuses))}; {len(cloud)} request(s) to the "
+               f"cloud-tagged model, {len(leaks)} carrying a saved fact")
+    finally:
+        lab.ollama.extra_models = []
         lab.stop(proc)
 
 
@@ -1130,7 +1293,8 @@ def check_screenshot(lab: Lab) -> None:
     home = lab.home("screenshot")
     names = ("g1 POST /screenshot, gate on, policy denies: asked first, zero captures",
              "g2 POST /screenshot, gate on, policy unreachable: zero captures",
-             "g3 control: POST /screenshot, gate on, policy allows: one capture, after the policy said yes")
+             "g3 control: POST /screenshot, gate on, policy allows: one capture, after the policy said yes",
+             "g4 POST /screenshot, gate on, capture allowed but the spend check refused: nothing captured")
     lab.warden.policy["take_screenshot"] = "deny"
     proc, port, token, why = lab.server(home, key=True, TANISHI_GUARD="1")
     if proc is None:
@@ -1169,8 +1333,23 @@ def check_screenshot(lab: Lab) -> None:
         report(names[2], ok, f"status {status} {text[:100]!r}; screen captures {len(grabs)}; policy said yes before "
                              f"the capture={ordered}; Core State take_screenshot results "
                              f"{[e.get('success') for e in results]}")
+
+        # The capture is allowed, the paid description is not (spend check refused): no one gets a description, so
+        # the screen must not be captured or written to disk either.
+        shots = home / ".tanishi" / "screenshots"
+        files_before = {str(f) for f in shots.rglob("*") if f.is_file()} if shots.is_dir() else set()
+        lab.warden.policy["paid_model"] = "deny"
+        status, text, _, asked, grabs, vision = call("What is on my screen?")
+        lab.warden.policy["paid_model"] = "allow"
+        files_after = {str(f) for f in shots.rglob("*") if f.is_file()} if shots.is_dir() else set()
+        spend_asked = [w for w in asked if w["tool"] == "paid_model"]
+        written = files_after - files_before
+        ok = (bool(spend_asked) and not grabs and not vision and not written and status >= 400 and status != 500)
+        report(names[3], ok, f"status {status} {text[:100]!r}; spend check asked {len(spend_asked)}x; screen captures "
+                             f"{len(grabs)}; files written under screenshots/ {len(written)}; vision calls {len(vision)}")
     finally:
         lab.warden.policy.pop("take_screenshot", None)
+        lab.warden.policy["paid_model"] = "allow"
         lab.stop(proc)
 
 
@@ -1329,6 +1508,7 @@ def main() -> int:
                               f"127.0.0.1:{lab.ollama.port}; product from {ROOT}")
         check_memory_cli(lab)
         check_api_memory_and_skills(lab)
+        check_cloud_tag_model(lab)
         check_crews(lab)
         check_voice(lab)
         check_no_model(lab)
