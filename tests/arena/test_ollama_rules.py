@@ -119,12 +119,13 @@ def test_probe_sends_nothing_and_fails_only_when_nobody_listens():
 # --- config ------------------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("model", ["m:Cloud", "m:x-CLOUD", "a/b:cloud ", "m:7b-cloud"])
+@pytest.mark.parametrize("model", ["m:Cloud", "m:x-CLOUD", "a/b:cloud ", "m:7b-cloud", "x:y:cloud"])
 def test_cloud_tags(model):
     assert is_cloud_model(model)
 
 
-@pytest.mark.parametrize("model", ["m:cloudy", "m:cloud-7b", "cloud/m", "m:7b", "x-cloud", "m:cloud/x"])
+@pytest.mark.parametrize("model", ["m:cloudy", "m:cloud-7b", "cloud/m", "m:7b", "x-cloud", "m:cloud/x",
+                                   "registry:5000/model-cloud", "x:cloud:7b"])
 def test_not_cloud_tags(model):
     assert not is_cloud_model(model)
 
@@ -185,6 +186,58 @@ def test_a_two_second_task_still_gets_its_retry():
     with FakeOllama(lambda body: (502, b"{}")) as fake, pytest.raises(ModelUnreachable, match="HTTP 502"):
         _executor(fake.port)(_brief(2.0), "c", 1)
     assert len(fake.requests) == 2
+
+
+def test_the_retry_gets_only_the_time_that_is_left():
+    answers = iter([(503, b"{}"), None])
+
+    def respond(body):
+        nxt = next(answers)
+        if nxt is None:
+            time.sleep(1.5)
+            return 200, FakeOllama.chat_reply("late")
+        return nxt
+
+    with FakeOllama(respond) as fake:
+        start = time.monotonic()
+        with pytest.raises(TimeoutError):
+            _executor(fake.port)(_brief(2.0), "c", 1)  # deadline 1.0 s after the start
+        assert time.monotonic() - start < 1.45
+        assert len(fake.requests) == 2
+
+
+def test_a_garbled_status_line_is_retried():
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(4)
+    seen = []
+
+    def serve():
+        for _ in range(2):
+            conn, _ = srv.accept()
+            seen.append(conn.recv(65536))
+            conn.sendall(b"HELLO THERE\r\n\r\n")
+            conn.close()
+
+    t = threading.Thread(target=serve, daemon=True)
+    t.start()
+    try:
+        with pytest.raises(ModelUnreachable, match="BadStatusLine"):
+            _executor(srv.getsockname()[1])(_brief(), "c", 1)
+        t.join(5)
+    finally:
+        srv.close()
+    assert len(seen) == 2
+
+
+def test_values_are_frozen():
+    import dataclasses
+
+    for value, name in ((Endpoint("127.0.0.1", 1), "port"), (CandidateConfig("n", "m", "s"), "model"),
+                        (_executor(1), "endpoint")):
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            setattr(value, name, None)
+    assert hash(Endpoint("::1", 2)) == hash(Endpoint("::1", 2))
 
 
 def test_a_refused_connection_is_retried_once_then_unreachable():

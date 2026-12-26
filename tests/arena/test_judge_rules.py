@@ -120,6 +120,16 @@ def test_arm_text_is_the_config_sha_and_nothing_else():
     assert a == Arm("candidate", "ab" * 32, executor=object())  # the executor is not part of the identity
 
 
+def test_arm_and_decision_are_frozen():
+    import dataclasses
+
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        Arm("baseline", "0" * 64, executor=None).sha = "1"
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        Decision({}).payload = {}
+    assert hash(Arm("baseline", "0" * 64, executor=None)) == hash(Arm("baseline", "0" * 64, executor=1))
+
+
 def test_refused_and_no_reply_are_their_documented_kinds():
     assert issubclass(Refused, Exception) and not issubclass(Refused, RuntimeError)
     assert issubclass(NoModelReply, RuntimeError)
