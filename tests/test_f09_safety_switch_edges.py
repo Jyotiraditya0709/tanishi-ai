@@ -113,3 +113,9 @@ def test_the_public_functions_annotations_resolve(name):
     that reads them (typing.get_type_hints, inspect.signature(eval_str=True))."""
     hints = typing.get_type_hints(getattr(safety_switch, name))
     assert "return" in hints
+
+
+def test_guard_enabled_runs_and_its_annotations_resolve():
+    """The switch everything calls: its annotations resolve too (kept apart so it runs early among its callers)."""
+    assert safety_switch.guard_enabled({}) is True
+    assert typing.get_type_hints(safety_switch.guard_enabled)["return"] is bool

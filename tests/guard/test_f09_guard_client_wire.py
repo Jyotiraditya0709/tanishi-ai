@@ -14,6 +14,7 @@ import socket
 import tempfile
 import threading
 import time
+import typing
 
 import pytest
 
@@ -213,9 +214,9 @@ def test_an_answer_line_of_exactly_64_kib_is_read_whole(warden):
     line = _line_of(MAX)
 
     def serve(conn):
-        conn.sendall(line[:-1])  # all but the newline
+        conn.sendall(line[:-2])  # all but the closing brace and the newline: not yet valid JSON
         if not _wait_for_close(conn, 0.75):
-            conn.sendall(line[-1:])
+            conn.sendall(line[-2:])
 
     warden(serve)
     d = client.check("probe", {})
@@ -234,3 +235,13 @@ def test_an_answer_line_past_64_kib_is_cut_and_denied(warden):
     d = client.check("probe", {})
     assert d.decision == "deny"
     assert "failing closed" in d.reason
+
+
+@pytest.mark.parametrize("name", ["check", "check_spend", "record_spend", "_deny"])
+def test_the_client_functions_run_and_their_annotations_resolve(name, monkeypatch):
+    """The annotations are strings (`from __future__ import annotations`); they must still evaluate for any tool
+    that reads them (typing.get_type_hints, inspect.signature(eval_str=True))."""
+    monkeypatch.setattr(client, "SOCKET_PATH", os.path.join(_short_tmpdir(), "nobody-listens.sock"))
+    fn = getattr(client, name)
+    assert fn("probe" if name in ("check", "_deny") else 0.1, *([{}] if name == "check" else [])).decision == "deny"
+    assert "return" in typing.get_type_hints(fn)
