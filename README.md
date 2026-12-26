@@ -4,10 +4,14 @@
 
 # Tanishi, a personal AI in progress <!-- claim: F07 not-yet -->
 
-Tanishi is a work in progress: a personal AI assistant meant to chat from the command line, use facts you save with `/remember`, and call tools, plus a research effort on whether such an assistant can learn from its own failures under tests it does not write. <!-- claim: F07 not-yet -->
+Tanishi is a work in progress: a personal AI assistant meant to chat from the command line, use facts you save with `/remember`, and call tools. <!-- claim: F07 not-yet -->
 
-This page aims to say only what the project's checks show. <!-- claim: F07 not-yet -->
-Today no check passes, so it describes what is being built, not what is working. <!-- claim: F07 not-yet -->
+It is also a research effort, still in progress, on whether such an assistant can learn from its own failures under a judge and tests it does not write. <!-- claim: F04, F05 not-yet -->
+
+<!-- f11:aside meta -->
+This page aims to say only what the project's checks show.
+A feature counts as working only when its row in the status table below reads passing.
+<!-- /f11:aside -->
 
 ## Where it stands
 
@@ -15,6 +19,7 @@ Today no check passes, so it describes what is being built, not what is working.
 Each row below is one entry in [build/FEATURES.json](build/FEATURES.json), with its own check, `python build/checks/run.py FNN`.
 A row reads passing only after an agent that did not build the entry runs its check on a fresh clone and it exits 0.
 When an entry flips, this table changes in the same pull request.
+Code for an entry can reach main before its check passes; until its row reads passing, treat that code as unchecked.
 <!-- /f11:aside -->
 
 <!-- f11:status -->
@@ -34,8 +39,6 @@ When an entry flips, this table changes in the same pull request.
 <!-- /f11:status -->
 
 <!-- f11:aside limits -->
-No entry passes its check yet, so no feature on this page counts as working.
-Code for several entries is already on main, but none of it has passed an independent run of its check.
 Parts of the planned architecture exist as code under `tanishi/` (core_state, substrate, arena, observability), but no check yet shows them working together.
 An earlier version of this page reported numbers from one local autoresearch run; they are removed because no check reproduces them.
 <!-- /f11:aside -->
@@ -100,7 +103,7 @@ These are research directions, and each step would need its own evidence and aut
 <!-- /f11:aside -->
 
 <!-- f11:aside limits -->
-The Warden, the separate policy process meant to check actions, does not yet pass its entry (F01), and parts of it wait on owner-only patches.
+The Warden, the separate policy process meant to check actions, does not yet pass its entry, and parts of it wait on owner-only patches. <!-- claim: F01 not-yet -->
 <!-- /f11:aside -->
 
 ## Install and run
