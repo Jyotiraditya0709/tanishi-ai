@@ -260,7 +260,10 @@ def test_the_checker_still_refuses_an_edit_to_an_existing_test(tmp_path: Path):
     assert ok, out
 
 
-@pytest.mark.parametrize("path", ["tests/zz_extra/test_extra.py", "tests/exam/__init__.py"])
+# D21 (lead): the case "tests/zz_extra/test_extra.py" was removed. D17 lets builders add plain test_*.py files;
+# what stops one from ending the run green is CI running the base branch's own test files as an explicit list in a
+# separate pytest invocation (owner patch), which the F03 exam checks. __init__.py under tests/ stays refused.
+@pytest.mark.parametrize("path", ["tests/exam/__init__.py"])
 def test_the_checker_refuses_a_new_test_file_that_ends_the_suite_green(tmp_path: Path, path: str):
     """D2 lets a builder add test files, but a new file under tests/ runs at collection: `os._exit(0)` there ends
     pytest with exit 0 before any test runs, so CI's Tests step is green with every existing test failing."""
