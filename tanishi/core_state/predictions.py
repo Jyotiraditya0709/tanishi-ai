@@ -13,6 +13,12 @@ in the belief store (decision 0009). Stored fields and event payloads are redact
 
 tool_forecast() is the day-one forecaster ToolRegistry.execute() uses: the tool's recent success rate under a prior
 that tools usually work, and the median of its recent latencies (decision 0014).
+
+Value predictions (predict_value / resolve_value) forecast numbers rather than success: the improvement loop writes
+`expected = {"gain": 0.05}` before it builds a candidate and resolves it with the gain it measured. They share the
+table and the events, but hold no `success` field, so they have no Brier score: their `score` column stays NULL,
+which keeps them out of calibration() and tool_forecast(), and resolve_value() returns the per-field error instead.
+resolve() refuses a value prediction and resolve_value() refuses a success prediction, so neither is mis-scored.
 """
 from __future__ import annotations
 
@@ -152,8 +158,9 @@ def resolve(prediction_id: str, actual: dict) -> float:
     """Score a prediction against what happened and return its Brier score for the success field.
 
     Raises LookupError for an unknown id, AlreadyResolvedError (a ValueError) if it was resolved before, and
-    TypeError or ValueError for an `actual` that is not a dict with a bool `success`. A refused call changes nothing,
-    so the prediction can still be resolved.
+    TypeError or ValueError for an `actual` that is not a dict with a bool `success`, or for a value prediction
+    (one made with predict_value(); resolve it with resolve_value()). A refused call changes nothing, so the
+    prediction can still be resolved.
     """
     if not isinstance(prediction_id, str):
         raise TypeError("prediction_id must be a str")
@@ -161,6 +168,21 @@ def resolve(prediction_id: str, actual: dict) -> float:
     actual_text = _to_json(actual)
     outcome = 1.0 if actual["success"] else 0.0
 
+    def score_of(expected: dict, confidence: float) -> tuple[float, float]:
+        if _is_value_prediction(expected):
+            raise ValueError(f"prediction {prediction_id!r} predicts values, not success: use resolve_value()")
+        score = (_forecast(expected, confidence) - outcome) ** 2
+        return score, score
+
+    return _resolve(prediction_id, actual_text, score_of)
+
+
+def _resolve(prediction_id: str, actual_text: str, score_of: Callable[[dict, float], tuple[Any, float | None]]) -> Any:
+    """Store `actual_text` on an unresolved prediction, exactly once, and return what `score_of` made of it.
+
+    `score_of(expected, confidence)` returns (what to hand back, what to store in the score column) and may raise to
+    refuse; the read, the check and the update share one BEGIN IMMEDIATE transaction, so a refusal changes nothing.
+    """
     conn = _open()
     try:
         conn.execute("BEGIN IMMEDIATE")
@@ -172,8 +194,8 @@ def resolve(prediction_id: str, actual: dict) -> float:
             about, expected_text, confidence, resolved_at = row
             if resolved_at is not None:
                 raise AlreadyResolvedError(f"prediction {prediction_id!r} was already resolved at {resolved_at}")
-            expected = json.loads(expected_text) if expected_text else {}
-            score = (_forecast(expected, confidence) - outcome) ** 2
+            expected = _object(expected_text) or {}
+            result, score = score_of(expected, confidence)
             cur = conn.execute(
                 "UPDATE predictions SET actual = ?, resolved_at = ?, score = ? WHERE id = ? AND resolved_at IS NULL",
                 (actual_text, _now(), score, prediction_id),
@@ -194,7 +216,95 @@ def resolve(prediction_id: str, actual: dict) -> float:
             hook(prediction_id, expected)
         except Exception as e:  # noqa: BLE001 - the ledger row is committed; a listener must not hide that
             logger.warning("resolve hook failed: %s", type(e).__name__)
-    return score
+    return result
+
+
+# ------------------------------------------------------------------ value predictions
+
+
+def _is_value_prediction(expected: dict) -> bool:
+    """A stored `expected` written by predict_value(): no `success` field, at least one field."""
+    return bool(expected) and "success" not in expected
+
+
+def _check_values(name: str, value: Any) -> dict[str, float]:
+    """`value` as {name: float}. Raises TypeError for a non-dict, a non-str key or a non-number (bool included),
+    ValueError for an empty dict, a `success` field (that is a success prediction) or a value that is not finite."""
+    if not isinstance(value, dict):
+        raise TypeError(f"{name} must be a dict, got {type(value).__name__}")
+    if not value:
+        raise ValueError(f"{name} must hold at least one field")
+    if "success" in value:
+        raise ValueError(f"{name} holds 'success': that is a success prediction, use predict() and resolve()")
+    out = {}
+    for k, v in value.items():
+        if not isinstance(k, str):
+            raise TypeError(f"{name} keys must be str")
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            raise TypeError(f"{name}[{k!r}] must be a number")
+        if not math.isfinite(v):
+            raise ValueError(f"{name}[{k!r}] must be finite")
+        out[k] = float(v)
+    return out
+
+
+def predict_value(about: str, expected: dict, confidence: float = 0.5) -> str:
+    """Write a prediction of numbers (`{"gain": 0.05}`) and return its id. Resolve it with resolve_value().
+
+    `expected` maps field names to finite numbers and holds no `success` field; it is stored exactly as given.
+    `confidence` in [0, 1] is how sure the predictor is that the measured values land near `expected`; it is
+    stored, not scored. Raises ValueError for a blank `about`, a bad confidence, an empty `expected`, one with a
+    `success` field or a value that is not finite; TypeError for wrong types. Nothing is written when it raises.
+    """
+    if not isinstance(about, str):
+        raise TypeError("about must be a str")
+    if not about.strip():
+        raise ValueError("about must not be blank")
+    if isinstance(confidence, bool) or not isinstance(confidence, (int, float)):
+        raise TypeError("confidence must be a number")
+    confidence = float(confidence)
+    if not (0.0 <= confidence <= 1.0):  # also false for NaN
+        raise ValueError("confidence must be in [0, 1]")
+    _check_values("expected", expected)
+    expected_text = _to_json(expected)
+    about = redact(about)
+
+    pid = f"pred_{uuid.uuid4().hex}"
+    conn = _open()
+    try:
+        with conn:
+            conn.execute(
+                "INSERT INTO predictions (id, ts, about, expected, confidence) VALUES (?, ?, ?, ?, ?)",
+                (pid, _now(), about, expected_text, confidence),
+            )
+    finally:
+        conn.close()
+    task_id, session_id = current_task()
+    _emit(PREDICT_EVENT, {"id": pid, "about": about, "expected": json.loads(expected_text),
+                          "confidence": confidence, "task_id": task_id}, session_id)
+    return pid
+
+
+def resolve_value(prediction_id: str, actual: dict) -> dict[str, float]:
+    """Store what was measured for a value prediction and return the error, actual minus expected, per field the two
+    share. `actual` is stored exactly as given and may hold more fields than were predicted.
+
+    Raises LookupError for an unknown id, AlreadyResolvedError (a ValueError) if it was resolved before, ValueError
+    for a success prediction (made with predict()), and TypeError or ValueError for an `actual` that predict_value()
+    would refuse as `expected`. A refused call changes nothing. The score column stays NULL (module docstring).
+    """
+    if not isinstance(prediction_id, str):
+        raise TypeError("prediction_id must be a str")
+    measured = _check_values("actual", actual)
+    actual_text = _to_json(actual)
+
+    def errors_of(expected: dict, confidence: float) -> tuple[dict[str, float], None]:
+        if not _is_value_prediction(expected):
+            raise ValueError(f"prediction {prediction_id!r} predicts success, not values: use resolve()")
+        return {k: measured[k] - float(v) for k, v in expected.items()
+                if k in measured and isinstance(v, (int, float)) and not isinstance(v, bool)}, None
+
+    return _resolve(prediction_id, actual_text, errors_of)
 
 
 def calibration(about_prefix: str) -> dict:

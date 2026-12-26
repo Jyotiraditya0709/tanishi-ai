@@ -26,6 +26,11 @@ from tanishi.core import get_config
 from tanishi.core_state.events import emit, task_scope
 from tanishi.core.personality import get_system_prompt
 from tanishi.core.privacy import cloud_block_reason, ensure_cloud_allowed
+# F01: the spend gate for every paid call (check before, real cost after), shared with auto-learn and the tools
+# that call the paid model themselves.
+from tanishi.core.spend_gate import SPEND_REFUSED
+from tanishi.core.spend_gate import report_cost as _report_cost
+from tanishi.core.spend_gate import spend_check as _spend_check
 from tanishi.memory.manager import MemoryManager
 from tanishi.tools.registry import ToolRegistry, ToolResult
 
@@ -42,7 +47,8 @@ def _record(kind: str, payload: dict, session_id: str | None) -> None:
 
 def _substrate_enabled() -> bool:
     """TANISHI_SUBSTRATE=1 sends think() through the SUB2 loop. Same test as `substrate.loop.enabled()`, read here
-    so that with the flag off think() never imports the substrate: flag off, nothing changes."""
+    so that with the flag off think() never imports the loop. (The default path does use the router's price table
+    and spend check, `tanishi.substrate.router`, before every paid call: F01.)"""
     return os.environ.get("TANISHI_SUBSTRATE", "").strip() == "1"
 
 
@@ -399,8 +405,10 @@ class TanishiBrain:
                 client.messages.create, model=decision.model_id, max_tokens=4096, system=system_prompt,
                 messages=[{"role": "user", "content": prompt}],
             )
-            try:  # errs high: the estimate assumes a full-length reply
-                router.report_spend(decision, router.estimate_cost(decision.model_id, prompt, resp.usage.input_tokens))
+            try:  # the real cost: the reply's token counts at the router's prices
+                cost = router.call_cost(decision.model_id, int(resp.usage.input_tokens),
+                                        int(resp.usage.output_tokens))
+                await asyncio.to_thread(router.report_spend, decision, cost)
             except Exception as e:  # noqa: BLE001 - the call is already paid; reporting must not lose the reply
                 logger.warning("could not report spend: %s", type(e).__name__)
             return "\n".join(b.text for b in resp.content if hasattr(b, "text"))
@@ -460,9 +468,23 @@ class TanishiBrain:
                 if tools:
                     api_kwargs["tools"] = tools
 
+                # F01: no paid call without a spend check first (cap, kill switch, a sane estimate).
+                allowed, why = await _spend_check(claude_model, api_kwargs)
+                if not allowed:
+                    return BrainResponse(
+                        content=f"I can't use the paid model right now: {why}.",
+                        model_used=f"claude ({claude_model})",
+                        tokens_in=total_in,
+                        tokens_out=total_out,
+                        tools_used=tools_used,
+                        canvas_frames=canvas_frames,
+                        error=f"{SPEND_REFUSED}: {why}",
+                    )
+
                 response = await asyncio.to_thread(
                     self.claude_client.messages.create, **api_kwargs
                 )
+                await _report_cost(claude_model, response.usage)
                 total_in += response.usage.input_tokens
                 total_out += response.usage.output_tokens
 
