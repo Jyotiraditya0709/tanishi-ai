@@ -1,0 +1,23 @@
+{
+  "schema": "tanishi.mutation-ledger/v1",
+  "entries": [
+    {
+      "id": "7d9efa7bea0b",
+      "module": "tanishi/guard/client.py",
+      "function": "check",
+      "before": "chunk = sock.recv(4096)",
+      "after": "chunk = sock.recv( 4097)",
+      "verdict": "accepted",
+      "reason": "sock.recv(4096) only sets how many bytes one read may take; a reply within MAX_REPLY_BYTES is read whole either way and the loop still stops once the buffer reaches the cap, so 4095 or 4097 only moves by one byte how far the last read may run past the cap, which already depends on how the kernel splits the stream"
+    },
+    {
+      "id": "e0bd9bf097d4",
+      "module": "tanishi/guard/client.py",
+      "function": "check",
+      "before": "chunk = sock.recv(4096)",
+      "after": "chunk = sock.recv( 4095)",
+      "verdict": "accepted",
+      "reason": "sock.recv(4096) only sets how many bytes one read may take; a reply within MAX_REPLY_BYTES is read whole either way and the loop still stops once the buffer reaches the cap, so 4095 or 4097 only moves by one byte how far the last read may run past the cap, which already depends on how the kernel splits the stream"
+    }
+  ]
+}
