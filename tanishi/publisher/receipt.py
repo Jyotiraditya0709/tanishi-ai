@@ -25,6 +25,7 @@ from tanishi.publisher._git import GitError, ObjectStore
 SCHEMA = "tanishi.receipt/v1"
 GATE_PATHS = ("tanishi/observability/attribution.py", "tanishi/observability/causal.py")
 RECEIPTS_DIR = "receipts"
+REHEARSAL_DIR = "rehearsal"  # rehearsal turns: rehearsal/<turn_id>/receipts/*.json (F10)
 MANIFEST_DIR = "build/exams"
 # The gate's own minimum; the manifest must name at least this many distinct seeds.
 MIN_SEEDS = 5
@@ -294,22 +295,38 @@ def judge(store: ObjectStore, base_commit: str, baseline: list[Any], candidate: 
 # The attempt history
 
 
-def receipt_files(root: Path) -> list[Path]:
-    """Every ``.json`` file under ``root/receipts``, at any depth."""
-    top = root / RECEIPTS_DIR
-    if not top.is_dir():
-        return []
-    return sorted(p for p in top.rglob("*.json") if p.is_file())
+def rehearsal_receipts_dir(path: str) -> str | None:
+    """``rehearsal/<turn_id>/receipts`` when ``path`` (repo-relative, ``/``-separated) is a ``.json`` file in that
+    folder or below it, else None. A rehearsal's receipts chain with their siblings there (docs/contracts/F10.md)."""
+    parts = path.split("/")
+    if (len(parts) >= 4 and parts[0] == REHEARSAL_DIR and parts[2] == RECEIPTS_DIR and path.endswith(".json")
+            and all(part not in ("", ".", "..") for part in parts)):
+        return "/".join(parts[:3])
+    return None
 
 
-def is_receipt_path(path: bytes | str) -> bool:
-    """A ``.json`` file under ``receipts/``, at any depth (repo-relative, ``/``-separated)."""
+def receipt_files(root: Path, extra_dir: str | None = None) -> list[Path]:
+    """Every ``.json`` file under ``root/receipts``, at any depth, and under ``root/<extra_dir>`` when given."""
+    found: set[Path] = set()
+    for folder in (RECEIPTS_DIR, extra_dir):
+        if folder is None:
+            continue
+        top = root / folder
+        if top.is_dir():
+            found.update(p for p in top.rglob("*.json") if p.is_file())
+    return sorted(found)
+
+
+def is_receipt_path(path: bytes | str, extra_dir: str | None = None) -> bool:
+    """A ``.json`` file under ``receipts/`` (or under ``extra_dir``), at any depth (repo-relative, ``/``-separated)."""
     p = path.decode("utf-8", "surrogateescape") if isinstance(path, bytes) else path
-    return p.startswith(RECEIPTS_DIR + "/") and p.endswith(".json")
+    if not p.endswith(".json"):
+        return False
+    return p.startswith(RECEIPTS_DIR + "/") or (extra_dir is not None and p.startswith(extra_dir + "/"))
 
 
-def receipt_blobs(store: ObjectStore, commit: str) -> dict[str, bytes]:
-    """The bytes of every receipt blob in the tree of ``commit``, by repo path.
+def receipt_blobs(store: ObjectStore, commit: str, extra_dir: str | None = None) -> dict[str, bytes]:
+    """The bytes of every receipt blob in the tree of ``commit``, by repo path (``extra_dir`` as in receipt_files).
 
     A symlink counts too, with its target as content: it is not JSON, so the history it sits in is refused rather
     than read past.
@@ -317,7 +334,7 @@ def receipt_blobs(store: ObjectStore, commit: str) -> dict[str, bytes]:
     files = {
         path.decode("utf-8", "surrogateescape"): e.oid
         for path, e in store.tree(commit).items()
-        if e.type == "blob" and is_receipt_path(path)
+        if e.type == "blob" and is_receipt_path(path, extra_dir)
     }
     blobs = store.read_blobs(files.values())
     return {path: blobs[oid] for path, oid in files.items()}

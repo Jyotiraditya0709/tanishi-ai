@@ -160,14 +160,17 @@ def _verify(repo: Path, path: Path, base: str, result: Result) -> None:
         problems.append(f"decision is {decision!r}, the gate's verdict means {want_decision!r}")
     fmt.parse_created(_field(r, "created"))
 
+    # A rehearsal receipt (rehearsal/<turn_id>/receipts/*.json) chains with its siblings in that folder (F10).
+    sibling_dir = _rehearsal_dir(root, file)
+
     # An acceptance vouches for the candidate's code only: everything committed after it must be receipts (D19).
     if in_history and "accepted" in (decision, want_decision):
-        problems.extend(_code_after_candidate(root, cand_commit, head))
+        problems.extend(_code_after_candidate(root, cand_commit, head, sibling_dir))
 
     # 5. Attempts and the previous-hash chain over this entry's receipts, the base ref's included.
     fmt.attempt_of(r)
     _field(r, "previous")
-    history = _history(root, store, base_commit, head, file, raw, r, entry)
+    history = _history(root, store, base_commit, head, file, raw, r, entry, sibling_dir)
     fmt.check_history(history, entry)
 
 
@@ -187,17 +190,41 @@ def _compare_verdict(stored: dict[str, Any], expected: dict[str, Any]) -> list[s
     return problems
 
 
-def _code_after_candidate(root: Path, candidate: str, head: str) -> list[str]:
-    """Problems for every commit after ``candidate`` (up to ``head``) that changes anything but receipt files."""
+def _rehearsal_dir(root: Path, file: Path) -> str | None:
+    """``rehearsal/<turn_id>/receipts`` when the verified file sits there inside this clone, else None."""
+    try:
+        rel = file.resolve().relative_to(root.resolve()).as_posix()
+    except (OSError, ValueError):
+        return None
+    return fmt.rehearsal_receipts_dir(rel)
+
+
+def _after_candidate_ok(path: bytes, sibling_dir: str | None) -> bool:
+    """What may follow an accepted candidate: receipts; for a rehearsal receipt also its own turn's record (the
+    later candidates' configs, receipts, transcript, held-out copy and turn.json under rehearsal/<turn_id>/) and
+    rehearsal/README.md. Product code, tests and docs never may."""
+    if fmt.is_receipt_path(path, sibling_dir):
+        return True
+    if sibling_dir is None:
+        return False
+    p = path.decode("utf-8", "surrogateescape")
+    turn_dir = sibling_dir.rsplit("/", 1)[0]
+    return p.startswith(turn_dir + "/") or p == f"{fmt.REHEARSAL_DIR}/README.md"
+
+
+def _code_after_candidate(root: Path, candidate: str, head: str, sibling_dir: str | None = None) -> list[str]:
+    """Problems for every commit after ``candidate`` (up to ``head``) that changes anything but receipt files (for a
+    rehearsal receipt: anything outside its own turn's folder and rehearsal/README.md)."""
     problems = []
     for commit in commits_between(root, candidate, head):
-        other = [p for p in paths_changed_by(root, commit) if not fmt.is_receipt_path(p)]
+        other = [p for p in paths_changed_by(root, commit) if not _after_candidate_ok(p, sibling_dir)]
         if other:
             shown = ", ".join(p.decode("utf-8", "replace") for p in other[:5])
             problems.append(
                 f"commit {commit[:12]} after the accepted candidate {candidate[:12]} changes {shown}"
                 + (f" and {len(other) - 5} more" if len(other) > 5 else "")
                 + "; an accepted receipt covers only its candidate's code, so only receipts may follow it"
+                + (" (and, for a rehearsal, its own turn's record)" if sibling_dir else "")
             )
     return problems
 
@@ -211,12 +238,14 @@ def _history(
     raw: bytes,
     parsed: dict[str, Any],
     entry: str,
+    sibling_dir: str | None = None,
 ) -> list[tuple[str, bytes, Any]]:
-    """This entry's receipts: the base ref's, the ones under ``receipts/`` here, and the one being verified."""
+    """This entry's receipts: the base ref's, the ones under ``receipts/`` here (and, for a rehearsal receipt, under
+    its own ``rehearsal/<turn_id>/receipts/``), and the one being verified."""
     target = file.resolve()
     branch: dict[str, bytes] = {}
     target_name = None
-    for p in fmt.receipt_files(root):
+    for p in fmt.receipt_files(root, sibling_dir):
         name = p.relative_to(root).as_posix()
         if p.resolve() == target:
             target_name = name
@@ -224,8 +253,8 @@ def _history(
         else:
             branch[name] = p.read_bytes()
     fork_commit = merge_base(root, head, base_commit)
-    fork = fmt.receipt_blobs(store, fork_commit) if fork_commit else None
-    history = fmt.entry_history(branch, fmt.receipt_blobs(store, base_commit), entry, fork=fork)
+    fork = fmt.receipt_blobs(store, fork_commit, sibling_dir) if fork_commit else None
+    history = fmt.entry_history(branch, fmt.receipt_blobs(store, base_commit, sibling_dir), entry, fork=fork)
     if target_name is None:
         history.append((str(file), raw, parsed))
     return history

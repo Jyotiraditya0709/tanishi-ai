@@ -129,11 +129,14 @@ def judge(
     *,
     executor_for: ExecutorFor | None = None,
     environ: Mapping[str, str] | None = None,
+    on_run: Callable[[str, int, runner.RunResult], None] | None = None,
 ) -> Decision:
     """Judge one attempt and record it. `seeds` may be a list of ints or the command line's comma-separated text.
 
-    `executor_for(config)` builds the executor for an arm (default: the local Ollama). Errors from the Arena or the
-    gate propagate after the attempt was recorded, so a failed attempt counts like one that was killed."""
+    `executor_for(config)` builds the executor for an arm (default: the local Ollama). `on_run(role, seed, result)`,
+    if given, sees each Arena run the gate asked for (the rehearsal keeps its replies as a transcript); it cannot
+    change a score. Errors from the Arena or the gate propagate after the attempt was recorded, so a failed attempt
+    counts like one that was killed."""
     env = os.environ if environ is None else environ
     attempt_id = uuid.uuid4().hex
     need_text = need.strip() if isinstance(need, str) else ""
@@ -198,6 +201,8 @@ def judge(
                             loopback_ports=getattr(arm.executor, "loopback_ports", ()))
         runs.append(result.run_id)
         scores[arm.role][str(seed)] = result.score
+        if on_run is not None:
+            on_run(arm.role, seed, result)
         infra[0] += sum(r.failure_kind == "infra" for r in result.results)
         infra[1] += len(result.results)
         silent = [r for r in result.results if r.error in NO_REPLY_ERRORS]

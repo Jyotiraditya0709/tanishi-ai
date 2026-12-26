@@ -95,6 +95,7 @@ class SeedResult:
     experiment_id: str
     failure_kind: str | None = None  # None, "candidate", "verifier" or "infra"
     error: str | None = None  # the class name of the exception that failed the attempt, if one did
+    output: str | None = None  # the executor's output as the verifier graded it; None when it gave none
 
 
 @dataclass(frozen=True)
@@ -180,8 +181,9 @@ def run(
                 row_id = uuid.uuid4().hex
                 rows.append((row_id, datetime.now(UTC).isoformat(), candidate, set_id, seed, verdict.score, cost,
                              json.dumps(meta)))
+                output = outcome.get("output")
                 results.append(SeedResult(task.id, seed, verdict.score, cost, reason, row_id, kind,
-                                          meta["error"]))
+                                          meta["error"], output if isinstance(output, str) else None))
         with conn:  # one transaction: every row of the run, or none
             conn.executemany(
                 "INSERT INTO experiments (id, ts, candidate, baseline, task_set, seed, score, cost, meta) "
@@ -305,10 +307,11 @@ def _isolated_attempt(task: Task, candidate: str, seed: int, executor: Executor,
         if "output" not in produced:
             return produced
         cost = produced["cost"]
-        msg, problem = _stage(home, env, "verifier", {"task": task, "output": produced["output"]}, task.timeout_s)
+        output = produced["output"]
+        msg, problem = _stage(home, env, "verifier", {"task": task, "output": output}, task.timeout_s)
         if problem is not None:
-            return {**_stage_problem(problem, "verifier", task.timeout_s), "cost": cost}
-        return {**_read_verifier_result(msg), "cost": cost}
+            return {**_stage_problem(problem, "verifier", task.timeout_s), "cost": cost, "output": output}
+        return {**_read_verifier_result(msg), "cost": cost, "output": output}
 
 
 def _import_paths() -> list[str]:
