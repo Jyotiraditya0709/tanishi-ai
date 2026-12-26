@@ -1,1 +1,9 @@
-{"name": "baseline", "model": "gemma3:4b", "system": "Answer the question. End your reply with the final number.", "options": {"temperature": 0.7, "num_predict": 96}}
+{
+  "name": "built-1",
+  "model": "gemma3:4b",
+  "system": "Answer the question. End your reply with the final number.\n\nThe need: Answer short arithmetic word questions correctly. Acceptance criteria: The reply ends with the final number; The number is the correct answer to the question.",
+  "options": {
+    "temperature": 0.7,
+    "num_predict": 96
+  }
+}
