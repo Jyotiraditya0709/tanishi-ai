@@ -246,7 +246,10 @@ def _seeds(seeds: Sequence[int] | str | None) -> tuple[list[int], str | None]:
         except ValueError:
             return [], f"--seeds must be comma-separated integer seeds, got {seeds!r}"
     else:
-        values = list(seeds)
+        try:
+            values = list(seeds)
+        except Exception as e:  # noqa: BLE001 - not a sequence: refused, and still recorded
+            return [], f"seeds must be a list of int seeds ({type(e).__name__})"
         if any(isinstance(s, bool) or not isinstance(s, int) for s in values):
             return [], "every seed must be a plain int"
     if any(not 0 <= s < SEED_LIMIT for s in values):
