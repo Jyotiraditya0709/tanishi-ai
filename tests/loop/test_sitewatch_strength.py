@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
 import tempfile
 import threading
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -410,3 +412,41 @@ def test_a_site_area_past_max_entries_is_refused_not_walked(monkeypatch, tmp_pat
     assert w.problems(deep=True) == []  # 1 entry at the root, then 4 in d/: exactly at the limit
     monkeypatch.setattr(S, "MAX_ENTRIES", 4)
     assert w.problems(deep=True) == ["the site area holds more than 4 paths and was not checked"]
+
+
+def test_a_watch_takes_at_most_max_roots_sixty_four(tmp_path):
+    w = watch_of()
+    w._add([str(tmp_path / f"r{i:02d}") for i in range(70)], [])
+    assert len(w.deep) == S.MAX_ROOTS == 64
+    assert w.refused == ["more than 64 site directories were reported"]
+
+
+@contextmanager
+def tempdir_of_length(n: int):
+    """A directory under /tmp whose path is exactly `n` bytes long, as tempfile's default directory."""
+    base = tempfile.mkdtemp(prefix="f05s-", dir="/tmp")
+    pad = n - len(base) - 1
+    assert pad > 0
+    d = os.path.join(base, "p" * pad)
+    os.mkdir(d)
+    saved = tempfile.tempdir
+    tempfile.tempdir = d
+    try:
+        yield d
+    finally:
+        tempfile.tempdir = saved
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def test_the_socket_stays_in_the_temp_dir_up_to_a_100_byte_address():
+    # address = tempdir + "/tl-site-" + 8 random characters + "/s": 19 bytes more than the directory.
+    with tempdir_of_length(81) as d:
+        w = watch_of()
+        with w.call():
+            address = os.environ[S.SOCKET_ENV]
+            assert len(address.encode()) == 100 and address.startswith(d + "/tl-site-")
+    with tempdir_of_length(82) as d:
+        w = watch_of()
+        with w.call():
+            address = os.environ[S.SOCKET_ENV]
+            assert address.startswith("/tmp/tl-site-") and not address.startswith(d)
