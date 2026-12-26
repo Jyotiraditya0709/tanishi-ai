@@ -2,6 +2,15 @@
 
 Newest first. One short entry after each merged entry, written for the owner, without jargon.
 
+## 2026-12-26: work is waiting on your approval
+- You turned on branch protection, so every change now needs your approval before it lands. The run will not get around
+  that. It prepares each change, checks it, and leaves the evidence on the pull request for you.
+- Checked again by an agent that did not build them: honest tool failures (F02) and private web search (F08) pass their
+  exams, and the safety switch (F01) passes except the two Warden patches only you can apply. They are not marked done
+  yet, because the new test-strength tool (F09) found a few spots where their tests would not catch a bug.
+- Attackers found real holes in the exam-first gate (F03), the judge (F04) and the publisher (F06). Fixes are being built.
+- Waiting on you: approving pull requests (#58 is ready now), the two Warden patches, the vault user.
+
 ## 2026-12-24: the run can now restart itself
 - When a session ends, `build/run_swarm.sh` starts a new one that picks up from `build/RESUME.md`. It waits out usage
   limits and stops by itself if three sessions in a row make no progress, leaving the reason in build/RUN_STOPPED.md.

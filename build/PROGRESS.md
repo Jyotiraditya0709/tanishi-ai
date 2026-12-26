@@ -1,29 +1,39 @@
 # Progress
 
-Rewritten, not appended. Last update: 2026-12-24, lead.
+Rewritten, not appended. Last update: 2026-12-26, lead (run_swarm round 2).
 
-## Where things stand (2026-12-24, handoff to build/run_swarm.sh)
-- On main: run setup and infra (#38, #39, #44, #54, #61, #63: run_swarm.sh, RESUME.md, check_done.py, merge_pr.sh);
-  exams F01-F08 and r2 exams for F01, F02, F05, F08 (#55-#57, #60); builds F01 (#51), F02 (#46), F05 (#48), F08 (#45).
-- Open PRs, not yet reviewed or broken: F03 build #62 (agent/intake/f03), F04 build #59 (agent/judge/f04), F06 build
-  #53 (agent/publish/f06), F10 exam #58 (agent/exam/f10). Check each for exam-file changes before anything else.
-- Stalled when the last interactive session ended: the F07 builder (claim/f07 pushed, nothing else; delete the remote
-  ref claim/f07 before re-launching F07), and the F09 examiner (nothing pushed).
-- F05: the r2 exam now fails on main (10/11, parent-arm) because of two real holes in tanishi/loop: a .pyc written into
-  the parent workspace's __pycache__ (purge_caches runs before each hash, so it is never seen), and untracked files that
-  make the parent workspace differ from HEAD. See PR #60's body.
-- F01 passes 33/37 of its r2 check without the owner's Warden patches and 37/37 with them (on a temp clone). Park the
-  Warden parts (D16).
-- No entry is flipped. Flips need the F09 mutation tooling (rule 3, D13).
-- Broken worktree, safe to ignore: /Users/jmishra/Personal/tanishi-worktrees/exam-f05-r2 (no .git; its work is on
-  origin as agent/exam/f05-r2, merged as #60).
+## Where things stand (2026-12-26)
+- Merging now needs the owner: main has branch protection with one required approval (D20). Ready PRs wait for it.
+- On main: run setup and infra, exams F01-F08 (with r2 for F01, F02, F05, F08), builds F01 (#51), F02 (#46), F05 (#48),
+  F08 (#45). No entry is flipped yet.
+- Open, approve-ready (CI green): F10 exam #58 (examiner-reviewed: held-out tree 1a7a42d9...803d matches, 13 file hashes).
+- Open, in progress: F09 exam #65 (finished; full end-to-end run on this machine in progress), F05 fix #66 (11/11 from its
+  worktree; being broken), F07 build #67 (19/19 from its worktree; being broken), F03 #62, F04 #59, F06 #53 (broken on
+  2026-12-26, fixers at work), exam r3 for F03, F04, F06 (closing the exam gaps the breakers proved).
+
+## Evidence so far (round 1, 2026-12-26, verifier who built none of these, fresh clone of origin/main at 55c523b)
+- F02: `python build/checks/run.py F02` exit 0, 21 passed, 0 failed.
+- F08: exit 0, 60/60 sub-checks.
+- F01: 33 passed, 4 failed with the live Warden source; 37/37 (exit 0) with the owner's two Warden patches applied to a
+  scratch copy. The 4 are the owner-only Warden parts.
+- Rule 3 (F09 `--changed`, from the F09 exam branch): F02 range 41ff160..4192052 FAIL, 7 unexplained survivors in
+  tanishi/tools/windows_auto.py (kill_process, _run_program, set_clipboard, constants); F08 range 4192052..5580055 FAIL,
+  6 survivors (autonomous_learn 2, mcp_client 1, web_search 3). None killed only by held-out tests, so tests or ledger
+  entries (docs/mutation/ledger.json) close them. F01 and F05 ranges not run yet.
+- Breaks found on 2026-12-26 (branches agent/break/f03, f04, f06; notes in build/memory/runs/F0x-breaker-20261226.md):
+  F03 11 product breaks (gate reads "main" through a tag, .git/main or replace refs; hard-linked held-out file; CI checker
+  lets new conftest/__init__/pyproject pytest config through) and 3 exam gaps. F04 6 product breaks (':cloud' model names
+  reach ollama.com; verdict with no model answering; case-variant checkout path; unparseable task leaves no attempt; seed
+  -1; North Star on three seeds) and 2 exam gaps. F06 4 product breaks (origin/main shadowed by a tag or branch; base
+  receipts deleted or relabelled; assume-unchanged files scored; unscored code after an accepted candidate) and 3 exam gaps.
 
 ## Next (owner's order, D16)
-1. F09 exam (it must also give verifiers a way to run mutation on one entry's changed files).
-2. F05 fixer for the two holes; then verify F05 on a fresh clone.
-3. Independent fresh-clone verification of F01, F02, F08 against the r2 checks; park F01's Warden parts.
-4. Review, break and verify F03 (#62), F04 (#59), F06 (#53); review and merge the F10 exam (#58).
-5. F07 builder (release claim/f07 first). Then F10 build, F11 exam and build.
+1. Owner approves #58, then #65 when its full run is recorded. Then F09 builder: ledger, property tests for privacy, guard
+   and path checks (receipt hashing waits for F06).
+2. F05: break #66, then fresh-clone verify and rule 3.
+3. F01, F02, F08: strengthen tests until rule 3 passes on each range, then flip (F01 parked for its Warden parts).
+4. F03, F04, F06: fixes and exam r3, then re-break and verify. F07: break #67, then verify.
+5. F10 build, then F11 exam and build.
 
 ## Decisions (lead, 2026-12-24)
 - D1 Claims: an entry is claimed by pushing the remote branch claim/fNN (git refuses a second push of an existing ref)
@@ -63,6 +73,19 @@ Rewritten, not appended. Last update: 2026-12-24, lead.
 - D16 (owner, 2026-12-24): owner-only parts (Warden patches, vault OS user, branch protection, CI settings) are
   parked, never waited for. Work order: F09 exam, F05 cheat holes, verify F01/F02/F08, review and break F03/F04/F06,
   F07, then the rest. Verification goes before new builds. Merges only through build/merge_pr.sh.
+- D17 (F03, CI and D2, 2026-12-26): builders may still add new test_*.py files, but a builder diff may not add or change
+  conftest.py, __init__.py or any pytest configuration (pytest.ini, setup.cfg/tox.ini [pytest], pyproject [tool.pytest*]);
+  the protected-path checker refuses them. CI (owner patch: .github/ is protected) first runs the base branch's own test
+  files as an explicit list in a separate pytest invocation, so a new test file cannot end or skip that run.
+- D18 (F04, 2026-12-26): "five seeds everywhere" includes North Star's funnel. The gate files stay untouched; product code
+  that counts an experiment as judged requires five seeds itself. An existing builder test that encodes three seeds is
+  replaced by the lead in its own commit (as D11).
+- D19 (F06, 2026-12-26): an accepted receipt verifies only when every commit after its candidate touches receipt paths
+  only. Any other change after the candidate fails verify.
+- D20 (2026-12-26): main now has branch protection (the `gates` check plus one approving review, admins included). Every
+  PR is opened by the owner's account and GitHub does not let an author approve their own PR, so the owner approves every
+  merge. The run never bypasses this (no --admin, no auto-merge, no second account). merge_pr.sh still does the merge once
+  the PR is approved. The lead posts the evidence on each PR so approval is quick.
 
 ## Incidents
 - 2026-12-24: PR #38 was merged while its CI check was still pending (`gh pr checks --watch` returned early). The run then
@@ -75,8 +98,15 @@ Rewritten, not appended. Last update: 2026-12-24, lead.
   nothing was lost. Fix: every agent works only in its own scratch subfolder (field guide).
 - 2026-12-24: the F08 examiner squashed onto a moved origin/main and pushed a commit that reverted F01 files to its own
   branch, then force-pushed a clean commit with --force-with-lease minutes later. main was never affected.
+- 2026-12-26: round 1 of run_swarm.sh (20:12-20:46 IST) launched a full wave, then ended with exit 143 before writing
+  anything to main. Its agents' work survived because each pushed its own branch (#65, #66, #67, break/f03, break/f04,
+  break/f06, exam/f10) and left logs in their scratch folders; round 2 recovered it from there. Lesson: the lead writes
+  PROGRESS.md as soon as a wave's results exist, before starting the next.
 
 ## Needs the owner
+- **Approve PRs.** Main requires one approving review and you are the only one who can give it (D20). Each ready PR has
+  the evidence in its body or comments; approving lets build/merge_pr.sh merge it. Nothing reaches main otherwise, and
+  the run cannot finish. Ready now: #58 (F10 exam).
 - F01: apply build/owner-patches/F01-warden-spend-nan.patch and F01-warden-killswitch-honest.patch to
   ~/Personal/tanishi-warden (each .md says how), then restart the Warden. F01 cannot pass until then (16/20 without).
 - F05 open items: a background process left by a candidate could change the parent workspace and restore it within
