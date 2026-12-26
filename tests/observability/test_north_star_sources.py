@@ -23,14 +23,15 @@ def db(tmp_path, monkeypatch):
 
 
 def _seed_ledger(conn):
-    """Three experiments: a clear win, a flat one, and one with too few seeds to judge (rows as OBS3 writes them)."""
+    """Three experiments: a clear win, a flat one, and one with too few seeds to judge (rows as OBS3 writes them).
+    Judging needs five seeds per arm (D18), so the thin one has three: a clear gain on three seeds is still not judged."""
     conn.executemany(
         "INSERT INTO experiments (id, ts, candidate, baseline, task_set, seed, score, meta) VALUES (?,?,?,?,?,?,?,?)",
         [(f"{name}-{arm}-{seed}", datetime.now(UTC).isoformat(), f"{name}-cand", f"{name}-base", "t1", seed, score,
           f'{{"arm": "{name}-{arm}", "task": "t1"}}')
-         for name, base, cand in (("win", [0.5, 0.51, 0.49], [0.8, 0.81, 0.79]),
-                                  ("flat", [0.5, 0.6, 0.4], [0.5, 0.6, 0.41]),
-                                  ("thin", [0.5, 0.5], [0.9, 0.9]))
+         for name, base, cand in (("win", [0.5, 0.51, 0.49, 0.5, 0.51], [0.8, 0.81, 0.79, 0.8, 0.81]),
+                                  ("flat", [0.5, 0.6, 0.4, 0.5, 0.6], [0.5, 0.6, 0.41, 0.5, 0.6]),
+                                  ("thin", [0.5, 0.5, 0.5], [0.9, 0.9, 0.9]))
          for arm, scores in (("base", base), ("cand", cand))
          for seed, score in enumerate(scores)],
     )
