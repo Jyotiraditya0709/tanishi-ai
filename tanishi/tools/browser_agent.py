@@ -16,7 +16,6 @@ import re
 import json
 import base64
 import asyncio
-from pathlib import Path
 from typing import Optional
 from datetime import datetime
 
@@ -352,7 +351,8 @@ async def page_screenshot() -> str:
     """Take a screenshot of the current browser page."""
     try:
         page = await BrowserManager.get_page()
-        screenshots_dir = Path.home() / ".tanishi" / "screenshots"
+        from tanishi.core import get_config
+        screenshots_dir = get_config().tanishi_home / "screenshots"
         screenshots_dir.mkdir(parents=True, exist_ok=True)
 
         filename = f"browser_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png"

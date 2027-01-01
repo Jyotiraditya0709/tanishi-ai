@@ -14,7 +14,6 @@ import re
 import asyncio
 import tempfile
 import random
-from pathlib import Path
 from typing import Optional, Callable
 from dataclasses import dataclass
 
@@ -72,7 +71,8 @@ class TanishiSpeaker:
         self._pygame_initialized = False
 
         # v4: Filler audio cache
-        self._filler_cache_dir = Path.home() / ".tanishi" / "voice_cache"
+        from tanishi.core import get_config
+        self._filler_cache_dir = get_config().tanishi_home / "voice_cache"
         self._filler_cache_dir.mkdir(parents=True, exist_ok=True)
         self._filler_files: dict[str, str] = {}
 
