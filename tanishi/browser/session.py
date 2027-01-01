@@ -312,6 +312,13 @@ class BrowserSession:
             return None
         return self._refs.get(split[0])
 
+    def find_refs(self, role: str, name: str) -> list[str] | None:
+        """Refs, as shown to the model, of the elements in the latest snapshot with exactly this role and accessible
+        name. None when the latest snapshot is no longer the current page (take a new one)."""
+        if self._refs_epoch != self._epoch:
+            return None
+        return [f"{n}v{self._refs_epoch}" for n, rn in self._refs.items() if rn == (role, name)]
+
     # ------------------------------------------------------------ the four operations (browser thread)
 
     async def op_open(self, url: str) -> tuple[dict, dict]:

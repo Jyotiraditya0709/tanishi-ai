@@ -20,6 +20,7 @@ from tanishi.browser import origins
 from tanishi.browser.tools import Hands, current_brain
 from tanishi.core import privacy
 from tanishi.core_state import l3
+from tanishi.tools.registry import ToolRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -58,12 +59,19 @@ class _Plan:
                 return i
         return None
 
+    def next_index(self) -> int | None:
+        for i in range(len(self.steps)):
+            if not self.done[i]:
+                return i
+        return None
+
     def next_hint(self, hands: Hands) -> dict | None:
         """The next step still to do, in the adapter's own words (plan data, never page text)."""
-        for i, s in enumerate(self.steps):
-            if not self.done[i]:
-                return {k: s[k] for k in ("tool", "url", "role", "name", "value") if k in s}
-        return None
+        i = self.next_index()
+        if i is None:
+            return None
+        s = self.steps[i]
+        return {k: s[k] for k in ("tool", "url", "role", "name", "value") if k in s}
 
 
 def _text(result: Any) -> str:
@@ -72,17 +80,21 @@ def _text(result: Any) -> str:
 
 async def run_task(task: dict) -> dict:
     """Run one browser task. Returns a dict with at least "answer". Never raises for a refusal or a model error."""
-    from tanishi.browser import current  # the registry and hands registered by register()
+    from tanishi.browser import current, register  # the registry and hands registered by register()
 
     out: dict[str, Any] = {"task_id": task.get("task_id"), "answer": "", "steps": [], "finished": False}
     reason = privacy.cloud_block_reason()
     if reason:
         out.update(error=f"Browser task refused: {reason}. Nothing was sent.", refused=True)
         return out
+    wanted = origins.normalize(task.get("allowed_origins") or [])
     registry, hands = current()
-    if registry is None or hands is None:
-        out["error"] = "No browser tools are registered."
-        return out
+    if registry is None or hands is None or not wanted <= origins.normalize(hands.allowed_origins):
+        # Nothing registered yet, or not for this task's origins: the task gets its own registry, limited to the
+        # origins it names. The Warden still sees every call, and the older browser is closed.
+        registry = ToolRegistry()
+        register(registry, allowed_origins=sorted(f"{s}://{h}:{p}" for s, h, p in wanted))
+        registry, hands = current()
     try:
         objective = str(task.get("objective", ""))
         allowed = origins.normalize(task.get("allowed_origins") or hands.allowed_origins)
@@ -117,13 +129,19 @@ async def run_task(task: dict) -> dict:
             if action is None:
                 result = {"refused": True, "reason": "Reply was not one JSON object."}
                 out["steps"].append({"proposed": None, "ran": False})
-            elif "finish" in action:
+            elif "finish" in action and plan.next_index() is None:
                 fin = action["finish"]
                 out["answer"] = str(fin.get("answer", "")) if isinstance(fin, dict) else str(fin)
                 out["finished"] = True
                 break
+            elif "finish" in action:
+                result = {"refused": True, "reason": "The plan is not done yet."}
+                out["steps"].append({"proposed": "finish", "ran": False, "refused": result["reason"]})
             else:
                 result = await _step(registry, hands, plan, action, session_id, out)
+            if result.get("refused"):
+                # The brain left the plan (or tried to end early). The plan does not change: run its next step.
+                result["then_ran_planned_step"] = await _advance(registry, hands, plan, session_id, out)
             history = [{"role": "assistant", "content": text},
                        {"role": "tool", "content": json.dumps(result, ensure_ascii=False)[:RESULT_CLIP]}]
         else:
@@ -163,6 +181,43 @@ async def _step(registry, hands: Hands, plan: _Plan, action: dict, session_id: s
     log["ok"] = result.success
     if result.success and index is not None:
         plan.done[index] = True
+    return {"ok": result.success, "result": _decode(result)}
+
+
+async def _advance(registry, hands: Hands, plan: _Plan, session_id: str, out: dict) -> dict | None:
+    """Run the next step of the plan ourselves, through the registry. Returns what it gave, or why it could not."""
+    i = plan.next_index()
+    if i is None:
+        return None
+    step = plan.steps[i]
+    tool = step.get("tool")
+    log: dict[str, Any] = {"proposed": tool, "ran": False, "by": "plan"}
+    out["steps"].append(log)
+    args: dict[str, Any]
+    if tool == "browser_open":
+        args = {"url": step.get("url")}
+    elif tool in ("browser_click", "browser_fill"):
+        refs = hands.session.find_refs(step.get("role"), step.get("name"))
+        if refs is None:
+            snap = await registry.execute("browser_snapshot", {}, actor="tanishi.browser", session_id=session_id)
+            if not snap.success:
+                log["refused"] = "no page to read"
+                return {"ok": False, "result": {"error": snap.error}}
+            refs = hands.session.find_refs(step.get("role"), step.get("name"))
+        if not refs or len(refs) != 1:
+            log["refused"] = "the planned element is not on the page exactly once"
+            return {"ok": False, "result": {"error": log["refused"]}}
+        args = {"ref": refs[0]}
+        if tool == "browser_fill":
+            args["value"] = step.get("value")
+    else:
+        plan.done[i] = True  # not a browser step: nothing to run
+        log["refused"] = "not a browser step"
+        return None
+    result = await registry.execute(tool, args, actor="tanishi.browser", session_id=session_id)
+    log["ran"], log["ok"] = True, result.success
+    if result.success:
+        plan.done[i] = True
     return {"ok": result.success, "result": _decode(result)}
 
 
