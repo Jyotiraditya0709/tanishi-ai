@@ -247,9 +247,11 @@ def make_adapters(get_backend: Callable[[], Any]) -> dict[str, Callable[..., Any
         except AxUnknown:
             unknown = True
         ok, why = _poll(lambda: _state_matches(be, _fresh(be, a["app"]), expect), WAIT_S)
+        if ok and already:  # D44: the verification must observe a change the press caused
+            return _fail("pressed once, but the expected state was already true before the press, so no change "
+                         "was observed and the press is not verified")
         if ok:
             return json.dumps({"verified": True, "pressed": True, "lost_reply": unknown,
-                               "expected_state_already_true": already,
                                "expect": {k: v for k, v in expect.items() if k != "value"}})
         if unknown:
             raise AxUnknown(f"press reply lost and the expected state did not appear ({why})")

@@ -335,6 +335,7 @@ All go through `events.emit()` (or F12's `events.append()`, section 0), actor `l
 | Kind | Writer | Payload |
 |---|---|---|
 | `mission_created`, `mission_state` | F12 | `Mission`; `{mission_id, from, to, pause_code, reason}` |
+| `mission_verified` | whoever sets `missions.verified` (F17's verifier, F26's run) | `{mission_id, verified, verified_by, verified_at}`, written in the same act as the columns (D39). A verification counts only if its actor wrote none of that mission's `mission_created`/`mission_state` events |
 | `step_intent`, `step_done`, `step_unknown`, `step_resolved`, `step_paused`, `step_failed`, `step_dropped` | F12 | `{step_id, mission_id, seq, capability, idem_key, fence, attempt, brain}` plus `verification` (done) or `lookup` (resolved) |
 | `lease_refused`, `runner_started`, `runner_stopped` | F12 | Section 2 |
 | `budget` | F13 | `BudgetEvent` |

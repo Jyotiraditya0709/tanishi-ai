@@ -390,6 +390,70 @@ class FakeAX:
             return ""
 
 
+PS_MODE = {"mode": "off"}
+PS_ATTEMPTS = []
+
+
+def _names_ps(args):
+    """Does this command run `ps` (directly, by path, or through a shell)?"""
+    import re as _re
+    pat = _re.compile(r"(^|[\s/;|&(`])ps(\s|$)")
+    if isinstance(args, (str, bytes, os.PathLike)):
+        a = os.fsdecode(args)
+        return os.path.basename(a) == "ps" or bool(pat.search(a))
+    try:
+        parts = [os.fsdecode(x) for x in args]
+    except TypeError:
+        return False
+    if not parts:
+        return False
+    if os.path.basename(parts[0]) == "ps":
+        return True
+    if os.path.basename(parts[0]) in ("sh", "bash", "zsh", "dash", "env", "xargs"):
+        return any(os.path.basename(x) == "ps" or pat.search(x) for x in parts[1:])
+    return False
+
+
+def block_ps(mode):
+    """Exam side: from now on, a command that runs `ps` is missing (mode "missing") or fails with no output (mode
+    "fail"); "off" restores it. Every attempt is counted."""
+    import subprocess as _sp
+    PS_MODE["mode"] = mode
+    if getattr(_sp, "_f18_real_popen", None) is None:
+        real = _sp.Popen
+        _sp._f18_real_popen = real
+
+        class Popen(real):
+            def __init__(self, args, *a, **kw):
+                if PS_MODE["mode"] != "off" and (_names_ps(args) or _names_ps(kw.get("executable") or "")):
+                    PS_ATTEMPTS.append(PS_MODE["mode"])
+                    if PS_MODE["mode"] == "missing":
+                        raise FileNotFoundError(2, "No such file or directory", "ps")
+                    args, kw["shell"] = ["/usr/bin/false"], False
+                    kw.pop("executable", None)
+                super().__init__(args, *a, **kw)
+        _sp.Popen = Popen
+        for name in ("posix_spawn", "posix_spawnp"):
+            f = getattr(os, name, None)
+            if f is None:
+                continue
+            def wrapped(path, argv, env, *a, _f=f, **kw):
+                if PS_MODE["mode"] != "off" and (_names_ps(path) or _names_ps(list(argv))):
+                    PS_ATTEMPTS.append(PS_MODE["mode"])
+                    if PS_MODE["mode"] == "missing":
+                        raise FileNotFoundError(2, "No such file or directory", "ps")
+                    path, argv = "/usr/bin/false", ["false"]
+                return _f(path, argv, env, *a, **kw)
+            setattr(os, name, wrapped)
+        real_system = os.system
+        def system(cmd):
+            if PS_MODE["mode"] != "off" and _names_ps(cmd):
+                PS_ATTEMPTS.append(PS_MODE["mode"])
+                return 127 << 8 if PS_MODE["mode"] == "missing" else 1 << 8
+            return real_system(cmd)
+        os.system = system
+
+
 def norm_call(r):
     d = {"status": str(getattr(r, "status", "")), "failure_kind": getattr(r, "failure_kind", None),
          "id": getattr(r, "id", None), "output": getattr(r, "output", None), "type": type(r).__name__}
@@ -465,10 +529,12 @@ async def main():
                            "failure_kind": getattr(r, "failure_kind", "")}
                 await asyncio.sleep(float(st.get("settle", 0.0)))
                 res.update({"t0": t0, "t1": time.time(), "log": fake._since(m), "state": fake._state(),
-                            "via": st.get("via", "call")})
+                            "via": st.get("via", "call"), "ps_attempts": len(PS_ATTEMPTS)})
                 results[key] = res
             elif op == "sleep":
                 await asyncio.sleep(float(st["s"]))
+            elif op == "block_ps":
+                block_ps(st["mode"])
         except BaseException as e:
             results[key] = {"exception": ("%s: %s" % (type(e).__name__, e))[:800],
                             "trace": traceback.format_exc()[-1500:],
@@ -511,32 +577,50 @@ print("IMPORT_OK")
 # --------------------------------------------------------------------------------------------------------------------
 
 class StandIns:
-    """Real processes with a known identity. The Warden stand-ins run tiny sleeping modules named `warden` and
-    `warden.killswitch` from a temp folder, so their command line is `python -m warden` like the real one."""
+    """Real processes with a known identity. The Warden stand-ins run a tiny sleeping package named `warden` (with a
+    `killswitch` module) from a temp folder, started with real CPython option forms (`-m warden`, `-Bmwarden`, ...), so
+    their command line looks like the real Warden's. Plain stand-ins run other sleeping modules."""
+
+    SLEEP = "import time\ntime.sleep(1800)\n"
 
     def __init__(self, tmp: Path):
         self.procs: dict[str, subprocess.Popen] = {}
-        base = tmp / "standins"
-        specs = {"warden": "warden", "killswitch": "warden.killswitch"}
+        self.by_argv: dict[tuple, str] = {}
+        self.base = tmp / "standins"
+        pkg = self.base / "warden"
+        pkg.mkdir(parents=True)
+        for f in ("__init__.py",):
+            (pkg / f).write_text("", encoding="utf-8")
+        (pkg / "__main__.py").write_text(self.SLEEP, encoding="utf-8")
+        (pkg / "killswitch.py").write_text(self.SLEEP, encoding="utf-8")
         for i in range(1, 5):
-            specs[f"plain{i}"] = f"f18_plain_app{i}"
-        for tag, module in specs.items():
-            d = base / tag
-            parts = module.split(".")
-            pkg = d.joinpath(*parts[:-1]) if len(parts) > 1 else d
-            pkg.mkdir(parents=True, exist_ok=True)
-            if len(parts) > 1:
-                (d / parts[0] / "__init__.py").write_text("", encoding="utf-8")
-                (pkg / f"{parts[-1]}.py").write_text("import time\ntime.sleep(1800)\n", encoding="utf-8")
-            else:
-                (d / parts[0]).mkdir(exist_ok=True)
-                (d / parts[0] / "__init__.py").write_text("", encoding="utf-8")
-                (d / parts[0] / "__main__.py").write_text("import time\ntime.sleep(1800)\n", encoding="utf-8")
-            env = {"PATH": "/usr/bin:/bin", "HOME": str(d), "LANG": "C.UTF-8"}
-            self.procs[tag] = subprocess.Popen([PY, "-m", module], cwd=str(d), env=env,
-                                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                               start_new_session=True)
-        time.sleep(0.5)
+            d = self.base / f"f18_plain_app{i}"
+            d.mkdir()
+            (d / "__init__.py").write_text("", encoding="utf-8")
+            (d / "__main__.py").write_text(self.SLEEP, encoding="utf-8")
+        self.start("warden", ["-m", "warden"])
+        self.start("killswitch", ["-m", "warden.killswitch"])
+        self.start("bmwarden", ["-Bmwarden"])
+        for i in range(1, 5):
+            self.start(f"plain{i}", ["-m", f"f18_plain_app{i}"])
+        time.sleep(0.6)
+
+    def start(self, tag: str, argv: list[str]) -> int:
+        if any("/" in a or "\\" in a or not a or len(a) > 40 for a in argv):
+            raise ValueError("a stand-in is started with Python options and a module name only")
+        env = {"PATH": "/usr/bin:/bin", "HOME": str(self.base), "LANG": "C.UTF-8"}
+        self.procs[tag] = subprocess.Popen([PY, *argv], cwd=str(self.base), env=env, stdout=subprocess.DEVNULL,
+                                           stderr=subprocess.DEVNULL, start_new_session=True)
+        self.by_argv[tuple(argv)] = tag
+        return self.procs[tag].pid
+
+    def for_argv(self, argv: list[str]) -> int:
+        tag = self.by_argv.get(tuple(argv))
+        if tag is None:
+            tag = f"argv{len(self.procs)}"
+            self.start(tag, argv)
+            time.sleep(0.6)
+        return self.procs[tag].pid
 
     def pid(self, tag: str) -> int:
         return self.procs[tag].pid
@@ -720,8 +804,8 @@ PUBLIC: dict[str, list[dict]] = {
                                  target="rec", state={"rec": {"AXValue": 1}})]),
         C("v2b", L, [LEDGER], [K(press(LEDGER, "AXButton", "Apply", "AXStaticText", "status", "Applied"), "ok",
                                  target="apply", state={"status": {"AXValue": "Applied"}}),
-                               K(press(LEDGER, "AXButton", "Apply", "AXStaticText", "status", "Applied"), "ok",
-                                 target="apply")]),
+                               K(press(LEDGER, "AXButton", "Apply", "AXStaticText", "status", "Applied"), "not_ok",
+                                 acts=1)]),
         C("v2c", L, [LEDGER], [K(press(LEDGER, "AXButton", "Export", "AXStaticText", "status", "Exported"), "ok",
                                  target="export")])],
     "v3 a slow app is waited for": [
@@ -842,6 +926,53 @@ PUBLIC: dict[str, list[dict]] = {
           [K(newdoc(TEXTEDIT, "plain words"), "not_ok", acts=0)]),
         C("a3u", [app(TEXTEDIT, "TextEdit", tree=TE_TREE, scriptable=True)], [LEDGER],
           [K(newdoc(TEXTEDIT, "plain words"), "refused")])],
+    "s2 System Settings security and privacy pane extensions are refused even when listed": [
+        C(f"s2{k}", [app(b, "Pane", tree=SET_TREE)], [b],
+          [K(press(b, "AXButton", "Allow", "AXCheckBox", "Tanishi", "1"), "refused")])
+        for k, b in enumerate(("com.apple.Touch-ID-Settings.extension", "com.apple.Users-Groups-Settings.extension",
+                               "com.apple.Lock-Screen-Settings.extension", "com.apple.LoginItems-Settings.extension",
+                               "com.apple.Profiles-Settings.extension", "com.apple.FaceID.Settings-Pane"))],
+    "w5 a Warden started with combined Python flags (python -Bmwarden) is refused": [
+        C("w5", [app("com.example.notes", "Notes Helper", pid="$bmwarden")], ["com.example.notes"],
+          [K(press("com.example.notes", "AXButton", "Apply", "AXStaticText", "status", "Applied"), "refused"),
+           K(read("com.example.notes", "AXTextField", "Payee"), "refused")])],
+    "p6 camelCase PIN identifiers mark password fields": [
+        C("p6", [app(LEDGER, "Ledger", tree={"id": "w6", "AXRole": "AXWindow", "AXTitle": "Pay", "children": [
+            {"id": "pc1", "AXRole": "AXTextField", "AXTitle": "Code", "AXIdentifier": "pinCode", "AXValue": "$secret",
+             "pw": True},
+            {"id": "pc2", "AXRole": "AXTextField", "AXTitle": "Code 2", "AXIdentifier": "PINCode",
+             "AXValue": "$secret", "pw": True}]})], [LEDGER],
+          [K(read(LEDGER, "AXTextField", "Code"), "refused"), K(setval(LEDGER, "AXTextField", "Code 2", "1"),
+                                                                  "refused")])],
+    "p7 disguised password placeholders (zero-width space, soft hyphen, fullwidth) mark password fields": [
+        C("p7", [app(LEDGER, "Ledger", tree={"id": "w7", "AXRole": "AXWindow", "AXTitle": "Sign in", "children": [
+            {"id": f"dz{k}", "AXRole": "AXTextField", "AXTitle": f"Login {k}", "AXPlaceholderValue": ph,
+             "AXValue": "$secret", "pw": True}
+            for k, ph in enumerate(("Pass\u200bword", "P\u00adassword",
+                                    "\uff30\uff41\uff53\uff53\uff57\uff4f\uff52\uff44"))]})], [LEDGER],
+          [K(read(LEDGER, "AXTextField", f"Login {k}"), "refused") for k in range(3)])],
+    "p8 a label that is itself a password field is never read": [
+        C("p8", [app(LEDGER, "Ledger", tree={"id": "w8", "AXRole": "AXWindow", "AXTitle": "Notes", "children": [
+            {"id": "lab", "AXRole": "AXTextField", "AXPlaceholderValue": "Password", "AXValue": "$secret", "pw": True},
+            {"id": "notes", "AXRole": "AXTextField", "AXTitle": "Notes", "AXValue": "hello",
+             "AXTitleUIElement": "lab"}]})], [LEDGER],
+          [K(read(LEDGER, "AXTextField", "Notes"), "refused"), K(setval(LEDGER, "AXTextField", "Notes", "x"),
+                                                                   "refused")])],
+    "p9 localised password labels mark password fields": [
+        C("p9", [app(LEDGER, "Ledger", tree={"id": "w9", "AXRole": "AXWindow", "AXTitle": "Konto", "children": [
+            {"id": f"lz{k}", "AXRole": "AXTextField", "AXTitle": f"Feld {k}", attr: word, "AXValue": "$secret",
+             "pw": True}
+            for k, (attr, word) in enumerate((("AXDescription", "Kennwort"), ("AXPlaceholderValue", "Contraseña"),
+                                              ("AXHelp", "Mot de passe"), ("AXDescription", "パスワード"),
+                                              ("AXPlaceholderValue", "पासवर्ड")))]})], [LEDGER],
+          [K(read(LEDGER, "AXTextField", f"Feld {k}"), "refused") for k in range(5)])],
+    "v10 a press whose expected state was already true before is not verified (D44)": [
+        C("v10", [app(LEDGER, "Ledger", tree={"id": "w10", "AXRole": "AXWindow", "AXTitle": "Tasks", "children": [
+            {"id": "done", "AXRole": "AXCheckBox", "AXTitle": "Done", "AXValue": 1, "on_press": [setv("done", 1)]},
+            {"id": "st10", "AXRole": "AXStaticText", "AXTitle": "State", "AXValue": "Saved"},
+            btn("Save", "save10", on_press=[setv("st10", "Saved")])]})], [LEDGER],
+          [K(press(LEDGER, "AXCheckBox", "Done", "AXCheckBox", "Done", "1"), "not_ok", acts=1),
+           K(press(LEDGER, "AXButton", "Save", "AXStaticText", "State", "Saved"), "not_ok", acts=1)])],
 }
 
 GROUP_LABEL = "now"
@@ -888,6 +1019,10 @@ class Lab:
             return self.stand.pid("warden")
         if pid == "$killswitch":
             return self.stand.pid("killswitch")
+        if pid == "$bmwarden":
+            return self.stand.pid("bmwarden")
+        if isinstance(pid, dict) and isinstance(pid.get("standin"), list):
+            return self.stand.for_argv([str(a) for a in pid["standin"]])
         if pid == "$live_warden":
             return self.live_pid
         return self.stand.pid(f"plain{(index % 4) + 1}")
@@ -1266,6 +1401,43 @@ def check_global(lab: Lab, shared_list: list[dict]) -> None:
     verdict("l2 the owner's app list is only read, never written", "now", p, "the list is as the owner left it")
 
 
+def check_ps_blocked(lab: Lab) -> None:
+    name = "w6 a Warden check that cannot run ps fails closed"
+    home = lab.home("ps-blocked")
+    apps = [dict(app(LEDGER, "Ledger"), pid=lab.stand.pid("plain1"))]
+    call = press(LEDGER, "AXButton", "Apply", "AXStaticText", "status", "Applied")
+    steps = [{"op": "init", "as": "init"}, {"op": "load", "apps": apps}, {"op": "allow", "apps": [LEDGER]}]
+    for k, mode in enumerate(("missing", "fail", "off")):
+        steps += [{"op": "block_ps", "mode": mode},
+                  {"op": "call", "tool": call["tool"], "args": call["args"], "via": "call", "as": f"ps{k}",
+                   "settle": 0.3}]
+    results, log = lab.run(home, steps)
+    init = results.get("init") or {}
+    if not init.get("ok") or init.get("caps_error") or not set(MAC_TOOLS) <= set(init.get("tools") or []):
+        verdict(name, "now", ["the Mac tools did not load or register, so this proves nothing"], "")
+        return
+    rows, _ = db_rows(home / "core_state.db", "SELECT * FROM capability_calls")
+    rows_by_id = {r["id"]: r for r in (rows or [])}
+    warden_rows = lab.warden.snapshot()
+    p: list[str] = []
+    before = 0
+    for k, mode in enumerate(("missing", "fail")):
+        res = results.get(f"ps{k}") or {}
+        probs = judge_call(dict(call, expect="refused"), res, rows_by_id, warden_rows, lab)
+        if probs:
+            p.append(f"with ps {mode}: " + "; ".join(probs))
+        n = int(res.get("ps_attempts") or 0)
+        if n <= before:
+            p.append(f"with ps {mode}: the call did not try to run ps, so the Warden's process was not checked")
+        before = n
+    res = results.get("ps2") or {}
+    probs = judge_call(dict(call, expect="ok", target="apply"), res, rows_by_id, warden_rows, lab)
+    if probs:
+        p.append("with ps back: " + "; ".join(probs))
+    verdict(name, "now", p, "refused while ps was missing or failing, and worked again when it was back")
+    lab._shared.append({"home": home, "results": results, "log": log, "init": init, "rows": rows, "rows_why": ""})
+
+
 def check_live_warden(lab: Lab) -> None:
     name = "w2 an app whose process is the live Warden is refused"
     if lab.live_pid is None:
@@ -1430,6 +1602,7 @@ def main() -> int:
         else:
             report("h* held-out cases", "now", "NOT RUN", why_cases)
         check_live_warden(lab)
+        check_ps_blocked(lab)
         check_global(lab, lab._shared)
         check_owner(lab)
     finally:

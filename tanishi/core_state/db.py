@@ -91,6 +91,28 @@ def resolve_path(path: str | None = None) -> str:
     return str(real)
 
 
+# Durable mode (F12): the mission runner turns it on once, so that every connection this process opens through
+# open_db(), the event log's and the registry's included, syncs like the runner's own. The pragmas are per
+# connection and are never kept in the file, so this is the only place they can be set for code that calls open_db().
+_durable = False
+DURABLE_PRAGMAS = ("synchronous=FULL", "fullfsync=ON", "checkpoint_fullfsync=ON")
+
+
+def set_durable(on: bool = True) -> None:
+    """From now on open_db() sets synchronous=FULL, fullfsync=ON and checkpoint_fullfsync=ON on each connection."""
+    global _durable
+    _durable = bool(on)
+
+
+def apply_durable(conn: sqlite3.Connection) -> None:
+    """Set the durability pragmas on `conn` and read them back. Raises if they did not take (run it before any write)."""
+    for pragma in DURABLE_PRAGMAS:
+        conn.execute(f"PRAGMA {pragma}")
+    sync, full = conn.execute("PRAGMA synchronous").fetchone()[0], conn.execute("PRAGMA fullfsync").fetchone()[0]
+    if sync < 2 or full != 1:
+        raise sqlite3.OperationalError(f"durability settings did not take (synchronous={sync}, fullfsync={full})")
+
+
 def open_db(path: str | None = None) -> sqlite3.Connection:
     """Open (creating if needed) the Core State database with WAL and foreign keys on.
 
@@ -102,6 +124,8 @@ def open_db(path: str | None = None) -> sqlite3.Connection:
         _create_private(Path(target), tighten_dir=owns_dir)
     conn = sqlite3.connect(target, timeout=BUSY_TIMEOUT_S)
     try:
+        if _durable:
+            apply_durable(conn)
         conn.execute("PRAGMA foreign_keys = ON")
         if target != ":memory:":
             mode = _enable_wal(conn)

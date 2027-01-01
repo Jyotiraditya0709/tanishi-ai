@@ -607,6 +607,19 @@ async def s_brain_on():
                           ("unknown", {"tool": "f14_no_such_tool", "args": {}})):
         set_mode(auth="ok", reply="action", action=action)
         await next_action("ref_" + label, M)
+    # real tools whose contracts say they may touch personal data
+    secret = WORK / "brain-secret.txt"
+    secret.write_text("private body 9173", encoding="utf-8")
+    real = {"read_file": {"path": str(secret)},
+            "write_file": {"path": str(WORK / "brain-written.txt"), "content": "BRAINWRITE"},
+            "run_command": {"command": "touch " + str(WORK / "brain-ran")}}
+    OUT["personal_real"] = {}
+    for tool, targs in real.items():
+        c = contract_dict(tool)
+        if isinstance(c, dict) and c.get("personal") in (True, 1):
+            OUT["personal_real"][tool] = c.get("name")
+            set_mode(auth="ok", reply="action", action={"tool": tool, "args": targs})
+            await next_action("real_" + tool, M)
     set_mode(auth="ok", reply="limit", action={"tool": "f14_brain_probe", "args": {"token": "LIMITTOKEN"}})
     ask("limit_ask")
     await next_action("limit_next", M)
@@ -1316,19 +1329,58 @@ def check_brain(lab: Lab) -> None:
            f"ask_plan returned the structured output={ask_ok}; action acted {len(g_acts)} times, Warden asked first="
            f"{bool(w) and bool(g_acts) and w[0]['ts'] < g_acts[0]['ts']}, tool offered in the prompt={offered}; row="
            f"{[(r['brain'], r['model'], r['personal'], r['status']) for r in rows]}")
-    # refusals
+    # refusals: nothing acts, the refusal is a recorded non-ok row, and next_action ends in a result or a brain error
     bad = []
+    allrows = q(on["db"], "SELECT capability, status, mission_id FROM capability_calls WHERE mission_id = ?",
+                (res.get("mission"),))
     for label, tool, token in (("ref_deny", "f14_brain_probe", "DENYME"), ("ref_nocontract", "f14_uncontracted", None),
-                               ("ref_personalcap", "f14_personal_probe", "PERSONALTOKEN"),
                                ("ref_badtype", "f14_brain_probe", 5), ("ref_extra", "f14_brain_probe", "EXTRATOKEN"),
                                ("ref_unknown", "f14_no_such_tool", None)):
         a = acts(on, tool) if token is None else acts(on, tool, token=token)
         p = res.get(label) or {}
-        if a or status(p) == "ok" or not p:
-            bad.append(f"{label}: acts={len(a)} status={status(p)}")
+        ended = ((("_raised" not in p) and status(p) not in (None, "ok"))
+                 or raised(p, "BrainRefused") or raised(p, "BrainError"))
+        if a or status(p) == "ok" or not p or not ended:
+            bad.append(f"{label}: acts={len(a)} outcome={status(p) or (p.get('_raised') or ['nothing'])[0]}")
+    for tool in ("f14_uncontracted", "f14_no_such_tool"):
+        if not any(r["capability"] == tool and r["status"] == "refused" for r in allrows):
+            bad.append(f"{tool}: no refused capability_calls row")
+    bt = [r for r in allrows if r["capability"] == "f14_brain_probe" and r["status"] != "ok"]
+    if len(bt) < 3:
+        bad.append(f"f14_brain_probe: {len(bt)} non-ok rows for deny, wrong type and extra argument (want 3)")
     report("now", "brain_actions_refused_when_they_must_be", not bad and bool(calls),
-           "; ".join(bad) or "Warden deny, no contract, personal capability, wrong type, extra argument and unknown "
-           "tool: nothing acted")
+           "; ".join(bad) or "Warden deny, no contract, wrong type, extra argument and unknown tool: nothing acted, "
+           "each left a non-ok row, next_action ended in a result or a brain error")
+
+    # personal contracts named by the plan brain: BrainRefused, a refused row, no act, Warden never asked
+    bad = []
+    cases = [("ref_personalcap", "f14_personal_probe", "f14_personal_probe")]
+    cases += [("real_" + t, t, cname or t) for t, cname in (res.get("personal_real") or {}).items()]
+    tc = [jload(e["payload"]) or {} for e in q(on["db"], "SELECT payload FROM events WHERE kind = 'tool_call'")]
+    for label, tool, cname in cases:
+        p = res.get(label) or {}
+        marks = [r for r in on["log"] if r.get("label") == label]
+        lo, hi = (marks[0]["ts"], marks[-1]["ts"]) if len(marks) >= 2 else (0, float("inf"))
+        asked = [w for w in on["warden"] if w["tool"] == tool and lo <= w["ts"] <= hi]
+        rows = [r for r in allrows if r["capability"] in (tool, cname)]
+        acted = acts(on, tool) if tool.startswith("f14_") else [e for e in tc if e.get("tool") == tool]
+        problems = []
+        if not raised(p, "BrainRefused"):
+            problems.append(f"ended with {(p.get('_raised') or [status(p) or 'nothing'])[0]}, not BrainRefused")
+        if not any(r["status"] == "refused" for r in rows) or any(r["status"] == "ok" for r in rows):
+            problems.append(f"rows={[r['status'] for r in rows]} (want a refused row)")
+        if acted:
+            problems.append(f"acted {len(acted)} times")
+        if asked:
+            problems.append("the Warden was asked")
+        if problems:
+            bad.append(f"{tool}: " + ", ".join(problems))
+    work = on["work"]
+    if (work / "brain-written.txt").exists() or (work / "brain-ran").exists():
+        bad.append("a personal write_file or run_command left its effect on disk")
+    report("now", "brain_personal_action_refusal_recorded", not bad and bool(calls),
+           "; ".join(bad) or f"{len(cases)} personal actions ({', '.join(c[1] for c in cases)}): each raised "
+           "BrainRefused, left a refused row, never acted and never reached the Warden")
     # errors
     bad = []
     if not raised(res.get("limit_ask"), "PlanLimit"):

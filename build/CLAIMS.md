@@ -15,8 +15,13 @@ Release a claim by deleting its line in the commit that finishes or parks the en
 | F06 | builder | agent/publish/f06 | 2026-12-24 |
 | F10 | builder | agent/rehearsal/f10 | 2026-12-27 |
 | F07 | builder | agent/assistant/f07 | 2026-12-26 |
+| F15 | builder | agent/hands/f15 | 2027-01-01 |
 F20 | builder | agent/mind/f20 | 2027-01-01
+| F12 | builder | agent/spine/f12 | 2027-01-01 |
 | F21 | builder | agent/mind/f21 | 2027-01-01 |
 F23 | builder | agent/evolution/f23 | 2027-01-01
 | F14 | builder | agent/hands/f14 | 2027-01-01 |
+| F19 | builder | agent/mind/f19 | 2027-01-02 |
+| F26 | builder | agent/measure/f26 | 2027-01-02 |
 | F18 | builder | agent/hands/f18 | 2027-01-02 |
+| F22 | builder | agent/measure/f22 | 2027-01-02 |

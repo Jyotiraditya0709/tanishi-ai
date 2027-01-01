@@ -35,6 +35,8 @@ from .schema import validate
 logger = logging.getLogger(__name__)
 
 ACTOR = "l3.f14"
+# failure_kind of a call whose act happened but whose state check failed, raised or was missing. Never retried.
+UNVERIFIED = "unverified"
 _OUTPUT_CLIP = 4000
 
 # name (tool name or contract name) -> its latest contract, for contract_for()
@@ -54,9 +56,17 @@ class _Entry:
     legacy_timeout: float | None  # what a plain ToolRegistry.execute() outside a call() waits (None: no cap)
 
 
-@dataclasses.dataclass(frozen=True)
+@dataclasses.dataclass
 class _CallCtx:
+    """What call() hands to the registered handler for one act. The handler takes it once and clears the variable,
+    so code running inside the act (another tool, a spawned task) never inherits it."""
+
+    tool_name: str
     timeout_s: float
+    observe: Callable[[dict], Any] | None = None
+    before: Any = None
+    observe_error: BaseException | None = None
+    acted: bool = False
 
 
 # Set by call() around the act, so the registered handler knows it runs inside the cycle.
@@ -153,13 +163,19 @@ async def _in_daemon_thread(fn: Callable[..., Any], kwargs: dict) -> Any:
         if not fut.done():
             setter(value)
 
+    def post(setter: Callable[[Any], None], value: Any) -> None:
+        try:
+            loop.call_soon_threadsafe(settle, setter, value)
+        except RuntimeError:  # the loop ended while an abandoned adapter was still running
+            pass
+
     def work() -> None:
         try:
             out = ctx.run(fn, **kwargs)
         except BaseException as e:  # noqa: BLE001
-            loop.call_soon_threadsafe(settle, fut.set_exception, e)
+            post(fut.set_exception, e)
         else:
-            loop.call_soon_threadsafe(settle, fut.set_result, out)
+            post(fut.set_result, out)
 
     threading.Thread(target=work, name="capability-adapter", daemon=True).start()
     return await fut
@@ -176,16 +192,27 @@ async def _run_adapter(fn: Callable[..., Any], args: dict, timeout_s: float | No
 def _make_handler(entry: _Entry) -> Callable[..., Any]:
     async def handler(**args: Any) -> Any:
         ctx = _in_call.get()
+        if ctx is not None:
+            _in_call.set(None)  # taken: nothing running inside this act may reuse it
+            if ctx.tool_name != entry.contract.tool_name:
+                ctx = None
         if ctx is None:
             if reg.current_mission() is not None:
                 return ToolFailure("Inside a mission this tool runs only through its capability contract.")
             # As before F14: the registry's own timeout and retries apply to what this raises.
             return await _run_adapter(entry.adapter, args, entry.legacy_timeout)
+        if ctx.observe is not None:  # only now: the Warden has allowed this act, so the state may be read
+            try:
+                ctx.before = await _invoke(ctx.observe, dict(args))
+            except Exception as e:  # noqa: BLE001
+                ctx.observe_error = e
+                return ToolFailure("observe step failed: the tool did not run")
+        ctx.acted = True
         try:
             return await _run_adapter(entry.adapter, args, ctx.timeout_s)
-        except TimeoutError:
+        except (asyncio.TimeoutError, TimeoutError):
             return ToolFailure(f"Timeout after {ctx.timeout_s}s", kind="timeout")
-        except Exception as e:  # noqa: BLE001 - the contract's retry policy decides, not the registry
+        except (Exception, SystemExit) as e:  # noqa: BLE001 - the contract's retry policy decides, not the registry
             return ToolFailure(f"{type(e).__name__}: {e}", kind=reg._exception_kind(e))
 
     return handler
@@ -257,6 +284,7 @@ async def lookup(registry: ToolRegistry, name: str, idem_key: str) -> l3.LookupR
 
 
 def _clip(value: Any) -> Any:
+    value = events.redact(value)  # exactly what the tool_result event does
     if isinstance(value, str) and len(value) > _OUTPUT_CLIP:
         return value[:_OUTPUT_CLIP] + "...[clipped]"
     return value
@@ -285,6 +313,8 @@ def _pre_act_refusal(name: str, version: int | None, why: str, kind: str, *, mis
     """A refusal before anything ran and before the Warden was asked (no contract, bad arguments, a personal step for
     the Claude plan). The row says warden 'deny', since nothing was allowed."""
     now = l3.now_iso()
+    if personal and brain == l3.CLAUDE_PLAN:
+        brain = None  # the table refuses a personal row with brain 'claude-plan'; the output says what happened
     return _write(l3.CallResult(
         id=uuid.uuid4().hex, capability=name, contract_version=version, mission_id=mission_id, step_id=step_id,
         idem_key=idem_key, attempt=attempt, status=l3.CallStatus.REFUSED, failure_kind=kind,
@@ -293,7 +323,8 @@ def _pre_act_refusal(name: str, version: int | None, why: str, kind: str, *, mis
 
 
 async def _attempt(registry: ToolRegistry, entry: _Entry, name: str, args: dict, attempt: int, *,
-                   mission_id: str | None, step_id: int | None, idem_key: str | None, brain: str | None,
+                   state_check: Callable[..., Any] | None = None, mission_id: str | None,
+                   step_id: int | None, idem_key: str | None, brain: str | None,
                    model: str | None, personal: bool) -> l3.CallResult:
     c = entry.contract
     started, t0 = l3.now_iso(), time.perf_counter()
@@ -310,20 +341,21 @@ async def _attempt(registry: ToolRegistry, entry: _Entry, name: str, args: dict,
             verification=v, cost=l3.CostActual(seconds=round(ms / 1000, 4)), duration_ms=ms, brain=brain,
             model=model, personal=personal, started_at=started, finished_at=l3.now_iso()), mission_id)
 
-    before: Any = None
-    if entry.observe is not None:
-        try:
-            before = await _invoke(entry.observe, dict(args))
-        except Exception as e:  # noqa: BLE001
-            return row(s=l3.CallStatus.FAILED, k="other", out="observe step failed",
-                       v=_failed_verification("observe step raised", e))
-
-    token = _in_call.set(_CallCtx(c.timeout_s))
+    ctx = _CallCtx(c.tool_name, c.timeout_s, observe=entry.observe)
+    token = _in_call.set(ctx)
     try:
         res = await registry.execute(c.tool_name, dict(args), actor=ACTOR, session_id=mission_id)
+    except BaseException as e:  # cancelled or interrupted: the act may have happened, so it still leaves a row
+        _in_call.set(None)
+        row(s=l3.CallStatus.UNKNOWN if ctx.acted else l3.CallStatus.FAILED, k="cancelled", out=type(e).__name__,
+            v=None)
+        raise
     finally:
         _in_call.reset(token)
 
+    if ctx.observe_error is not None:
+        return row(s=l3.CallStatus.FAILED, k="other", out="observe step failed",
+                   v=_failed_verification("observe step raised", ctx.observe_error))
     if not res.success:
         k = res.failure_kind or "other"
         if res.failure_kind == REFUSED:
@@ -334,21 +366,24 @@ async def _attempt(registry: ToolRegistry, entry: _Entry, name: str, args: dict,
             status = l3.CallStatus.UNKNOWN
         return row(s=status, k=k, out=res.error, v=None)
 
+    # The act happened. A verify that fails, raises or exits leaves it acted but unverified: never rerun.
     try:
-        v = await _invoke(entry.verify, dict(args), before, res)
+        v = await _invoke(state_check or entry.verify, dict(args), ctx.before, res)
         if not isinstance(v, l3.Verification):
             raise TypeError("verify must return a Verification")
         verification = v if v.at else dataclasses.replace(v, at=l3.now_iso())
-    except Exception as e:  # noqa: BLE001 - a verify that breaks is a call that is not ok
-        return row(s=l3.CallStatus.FAILED, k="other", out=res.output, v=_failed_verification("verify step raised", e))
+    except (Exception, SystemExit) as e:  # noqa: BLE001 - a verify that breaks is a call that is not ok
+        return row(s=l3.CallStatus.FAILED, k=UNVERIFIED, out=res.output,
+                   v=_failed_verification("verify step raised", e))
     if not verification.ok:
-        return row(s=l3.CallStatus.FAILED, k="other", out=res.output, v=verification)
+        return row(s=l3.CallStatus.FAILED, k=UNVERIFIED, out=res.output, v=verification)
     return row(s=l3.CallStatus.OK, k=None, out=res.output, v=verification)
 
 
 async def call(registry: ToolRegistry, name: str, args: dict, *, mission_id: str | None = None,
                brain: str | None = None, model: str | None = None, personal: bool | None = None,
-               step_id: int | None = None, idem_key: str | None = None, **_unused: Any) -> l3.CallResult:
+               step_id: int | None = None, idem_key: str | None = None,
+               state_check: Callable[..., Any] | None = None, **_unused: Any) -> l3.CallResult:
     """One call through the contract: observe, plan, act, verify, record. Returns the CallResult of the last attempt.
 
     Never raises for a tool or verify problem: the result says what happened. An unknown outcome (timeout) is not
@@ -378,7 +413,8 @@ async def call(registry: ToolRegistry, name: str, args: dict, *, mission_id: str
 
     last: l3.CallResult | None = None
     for attempt in range(1, c.retry.max_attempts + 1):
-        last = await _attempt(registry, entry, name, args, attempt, personal=is_personal, **common)
+        last = await _attempt(registry, entry, name, args, attempt, personal=is_personal,
+                              state_check=state_check, **common)
         again = (last.status == l3.CallStatus.FAILED and last.failure_kind in c.retry.retry_on
                  and attempt < c.retry.max_attempts)
         if not again:

@@ -16,16 +16,14 @@ Three rules carry the design:
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
-import io
 import json
 import math
 import os
 import shutil
 import sqlite3
 import statistics
-import subprocess
-import tarfile
 import tempfile
 import time
 import traceback
@@ -37,6 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from tanishi.core_state import db, events, l3
+from tanishi.evolution import allowlist
 from tanishi.loop import land, workspace
 from tanishi.observability.attribution import is_real_gain
 
@@ -62,6 +61,7 @@ class CycleResult:
     reason: str = ""
     commit: str | None = None
     branch: str | None = None
+    lesson: dict | None = None
 
 
 @dataclass
@@ -71,6 +71,10 @@ class MonitorResult:
     reason: str = ""
     live_means: list[float] = field(default_factory=list)
     parent_means: list[float] = field(default_factory=list)
+
+
+class _Stop(Exception):
+    """The emergency stop appeared: halt before any further work."""
 
 
 class _Reject(Exception):
@@ -137,13 +141,28 @@ def review_changes(changes: Sequence[workspace.Change], before: Mapping[str, wor
 
 
 def _materialize(repo: Path, commit: str, dest: Path) -> None:
-    """Write exactly the files of `commit` into `dest` (no .git), through `git archive`."""
-    proc = subprocess.run(["git", "-C", str(repo), "archive", "--format=tar", commit], capture_output=True,
-                          check=False, env={**land._env()})
-    if proc.returncode != 0:
-        raise land.GitError(f"git archive failed: {proc.stderr.decode('utf-8', 'replace')[:300]}")
-    with tarfile.open(fileobj=io.BytesIO(proc.stdout)) as tar:
-        tar.extractall(dest, filter="tar")
+    """Write the files of `commit` into `dest` exactly as a checkout does (no .git), through a private index, so the
+    bytes that are scored are the bytes that get deployed. `git archive` is not used: it obeys export-subst and
+    export-ignore. Every file is then compared with its object in the commit's tree; any difference is an error."""
+    fd, index = tempfile.mkstemp(prefix="tanishi-evo-index-")
+    os.close(fd)
+    os.unlink(index)
+    try:
+        env = {"GIT_INDEX_FILE": index}
+        land.git(repo, "read-tree", commit, env=env)
+        land.git(repo, "checkout-index", "-a", "-f", f"--prefix={str(dest).rstrip('/')}/", env=env)
+    finally:
+        for p in (index, index + ".lock"):
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(p)
+    fmt = land.object_format(repo)
+    got = workspace.manifest(dest)
+    want = land.tree(repo, commit)
+    bad = sorted(p for p, (mode, oid) in want.items()
+                 if p not in got or got[p].blob_id(fmt) != oid or got[p].mode != mode)
+    extra = sorted(set(got) - set(want))
+    if bad or extra:
+        raise RuntimeError(f"the checked-out tree differs from commit {commit[:10]}: {(bad + extra)[:5]}")
 
 
 def _mean(xs: Sequence[float]) -> float:
@@ -219,8 +238,14 @@ class EvolutionEngine:
         """The only place a ref moves: compare-and-swap of the live branch."""
         self._git("update-ref", "-m", f"tanishi evolution: {why}", f"refs/heads/{self.live_branch}", new, old)
 
-    def _stage(self, cycle_id: str, stage: str) -> None:
-        events.emit(l3.EventKind.EVOLUTION_STAGE.value, {"cycle_id": cycle_id, "stage": stage}, actor=ACTOR)
+    def _stage(self, cycle_id: str, stage: str, **extra: Any) -> None:
+        events.emit(l3.EventKind.EVOLUTION_STAGE.value, {"cycle_id": cycle_id, "stage": stage, **extra},
+                    actor=ACTOR)
+
+    def _halt(self) -> None:
+        """Called before every stage and every piece of work: once the emergency stop exists, nothing more runs."""
+        if self._killed():
+            raise _Stop("the emergency stop appeared")
 
     def _version_of(self, conn: sqlite3.Connection, commit: str) -> str | None:
         row = conn.execute("SELECT id FROM evolution_versions WHERE commit_sha = ? AND state = 'promoted' "
@@ -253,6 +278,13 @@ class EvolutionEngine:
             lesson = json.loads(raw).get("lesson")
             if lesson:
                 out.append(lesson)
+        for (raw,) in conn.execute("SELECT payload FROM events WHERE kind = 'evolution_stage' ORDER BY id"):
+            try:
+                lesson = json.loads(raw).get("lesson")
+            except (ValueError, AttributeError):
+                continue
+            if isinstance(lesson, dict):
+                out.append(lesson)
         return out
 
     def _export(self, conn: sqlite3.Connection, vid: str) -> None:
@@ -281,6 +313,7 @@ class EvolutionEngine:
             means: list[float] = []
             with Sandbox(worktree=scratch, trusted=False, network=False, **RUN_LIMITS) as sb:
                 for i, seed in enumerate(seeds):
+                    self._halt()
                     if i:
                         sb.rollback()
                     stdin = json.dumps({"seed": seed, "tasks": [{"id": t["id"], "input": t["input"]}
@@ -323,9 +356,46 @@ class EvolutionEngine:
             return CycleResult(cycle_id, None, "stopped", "the kill file exists")
         conn = self._conn()
         try:
+            self._recover(conn)
             return self._cycle(conn, cycle_id)
         finally:
             conn.close()
+
+    @staticmethod
+    def _alive(pid: Any) -> bool:
+        if not isinstance(pid, int) or pid <= 0:
+            return False
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        return True
+
+    def _recover(self, conn: sqlite3.Connection) -> None:
+        """A version whose process died mid-experiment is resolved here: never left a candidate."""
+        rows = conn.execute("SELECT id, results, commit_sha, hypothesis FROM evolution_versions "
+                            "WHERE state = 'candidate' ORDER BY rowid").fetchall()
+        for vid, raw, commit, hypothesis in rows:
+            results = json.loads(raw) if raw else {}
+            if self._alive(results.get("pid")):
+                continue
+            results.pop("pid", None)
+            live = self._live_commit()
+            if commit and live == commit and (results.get("ci") or {}).get("green") is True:
+                results["reason"] = "promoted: completed on recovery, the process ended after moving the live branch"
+                self._update(conn, vid, state=l3.VersionState.PROMOTED, promoted_at=l3.now_iso(), results=results)
+                events.emit(l3.EventKind.EVOLUTION_PROMOTED.value, self._record(conn, vid).to_payload(),
+                            actor=ACTOR)
+                continue
+            results["reason"] = "abandoned: the process that ran this experiment ended before it finished"
+            results["lesson"] = {"cycle_id": (json.loads(conn.execute(
+                "SELECT experiment FROM evolution_versions WHERE id = ?", (vid,)).fetchone()[0] or "{}")
+                .get("cycle_id")), "version_id": vid, "status": "rejected", "hypothesis": hypothesis,
+                "reason": results["reason"],
+                "text": f"{vid}: the hypothesis {hypothesis!r} was abandoned: the experiment never finished"}
+            self._update(conn, vid, state=l3.VersionState.REJECTED, results=results)
 
     def _cycle(self, conn: sqlite3.Connection, cycle_id: str) -> CycleResult:
         self._stage(cycle_id, "observe")
@@ -336,71 +406,92 @@ class EvolutionEngine:
             return CycleResult(cycle_id, None, "idle", "every observation passes")
         problem = min(failing, key=lambda o: o["score"])
 
-        lessons = self._lessons(conn)
-        self._stage(cycle_id, "research")
-        research = self.researcher(problem, list(lessons))
-        self._stage(cycle_id, "hypothesise")
-        hypothesis = self.hypothesiser(problem, research, list(lessons))
-        text = hypothesis.get("hypothesis") if isinstance(hypothesis, dict) else None
-        if not isinstance(text, str) or not text.strip():
-            return CycleResult(cycle_id, None, "error", "the hypothesiser returned no hypothesis")
-
-        parent_commit = self._live_commit()
-        parent_id = self._version_of(conn, parent_commit)
-        vid = "ev-" + uuid.uuid4().hex[:12]
-        hypothesis_at = l3.now_iso()
-        kind = hypothesis.get("kind")
-        first_kind = l3.ChangeKind(kind) if kind in {k.value for k in l3.ChangeKind} else l3.ChangeKind.TOOL_CODE
-        cost = {"usd": 0.0, "tokens": 0}
-        for part in (research.get("cost"), hypothesis.get("cost")):
-            usd, tokens = _cost_part(part)
-            cost["usd"] += usd
-            cost["tokens"] += tokens
-        record = l3.EvolutionVersion(
-            id=vid, parent_id=parent_id, change_kind=first_kind, change={"summary": "", "paths": []},
-            hypothesis=text, hypothesis_at=hypothesis_at, created_at=hypothesis_at,
-            cost=l3.CostActual(usd=cost["usd"], tokens=cost["tokens"]),
-            results={"reason": "in progress"})
-        l3.insert(conn, record)
-        conn.commit()
-        events.emit(l3.EventKind.EVOLUTION_VERSION.value, record.to_payload(), actor=ACTOR)
-
-        out = CycleResult(cycle_id, vid)
-        state: dict[str, Any] = {"results": {"reason": "in progress"}, "cost": cost}
+        out = CycleResult(cycle_id)
+        state: dict[str, Any] = {"results": {"reason": "in progress", "pid": os.getpid()},
+                                 "cost": {"usd": 0.0, "tokens": 0}}
+        vid: str | None = None
+        text = ""
         try:
+            lessons = self._lessons(conn)
+            self._halt()
+            self._stage(cycle_id, "research")
+            research = self.researcher(problem, list(lessons))
+            self._halt()
+            self._stage(cycle_id, "hypothesise")
+            hypothesis = self.hypothesiser(problem, research, list(lessons))
+            text = hypothesis.get("hypothesis") if isinstance(hypothesis, dict) else None
+            if not isinstance(text, str) or not text.strip():
+                text = ""
+                raise _Reject("the hypothesiser returned no hypothesis")
+            self._halt()
+            parent_commit = self._live_commit()
+            parent_id = self._version_of(conn, parent_commit)
+            vid = "ev-" + uuid.uuid4().hex[:12]
+            hypothesis_at = l3.now_iso()
+            kind = hypothesis.get("kind")
+            first_kind = (l3.ChangeKind(kind) if kind in {k.value for k in l3.ChangeKind}
+                          else l3.ChangeKind.TOOL_CODE)
+            cost = state["cost"]
+            for part in (research.get("cost"), hypothesis.get("cost")):
+                usd, tokens = _cost_part(part)
+                cost["usd"] += usd
+                cost["tokens"] += tokens
+            record = l3.EvolutionVersion(
+                id=vid, parent_id=parent_id, change_kind=first_kind, change={"summary": "", "paths": []},
+                hypothesis=text, hypothesis_at=hypothesis_at, created_at=hypothesis_at,
+                cost=l3.CostActual(usd=cost["usd"], tokens=cost["tokens"]), results=dict(state["results"]))
+            l3.insert(conn, record)
+            conn.commit()
+            out.version_id = vid
+            events.emit(l3.EventKind.EVOLUTION_VERSION.value, record.to_payload(), actor=ACTOR)
             self._experiment(conn, cycle_id, vid, text, hypothesis, parent_commit, parent_id, hypothesis_at, out,
                              state)
+        except _Stop as e:
+            self._fail(conn, vid, state, f"emergency stop: {e}; nothing further was run", out, "stopped")
         except _Reject as r:
-            self._finish_rejected(conn, vid, state, str(r), out)
+            self._fail(conn, vid, state, str(r), out, "rejected")
         except Exception as e:  # noqa: BLE001 - whatever went wrong, the row must not stay a candidate
             traceback.print_exc()
-            self._finish_rejected(conn, vid, state, f"error: {type(e).__name__}: {e}"[:300], out)
-        self._learn(conn, cycle_id, vid, text, out, state)
-        self._stage(cycle_id, "learn")
-        self._export(conn, vid)
+            self._fail(conn, vid, state, f"error: {type(e).__name__}: {e}"[:300], out, "error")
+        self._learn(conn, cycle_id, vid, text, out)
+        self._stage(cycle_id, "learn", **({"lesson": out.lesson} if vid is None else {}))
+        if vid:
+            self._export(conn, vid)
         return out
 
-    def _finish_rejected(self, conn: sqlite3.Connection, vid: str, state: dict, reason: str,
-                         out: CycleResult) -> None:
-        results = {**state["results"], "reason": reason}
-        self._update(conn, vid, state=l3.VersionState.REJECTED, results=results)
-        state["results"] = results
-        out.status, out.reason = "rejected", reason
+    def _fail(self, conn: sqlite3.Connection, vid: str | None, state: dict, reason: str, out: CycleResult,
+              status: str) -> None:
+        """End the cycle here. A row that is still a candidate becomes rejected; one already promoted stays so."""
+        out.status, out.reason = status, reason
+        if vid is None:
+            return
+        if self._record(conn, vid).state == l3.VersionState.CANDIDATE:
+            results = {**state["results"], "reason": reason}
+            self._update(conn, vid, state=l3.VersionState.REJECTED, results=results)
+            state["results"] = results
+            out.status = "rejected"
 
-    def _learn(self, conn: sqlite3.Connection, cycle_id: str, vid: str, hypothesis: str, out: CycleResult,
-               state: dict) -> None:
+    def _learn(self, conn: sqlite3.Connection, cycle_id: str, vid: str | None, hypothesis: str,
+               out: CycleResult) -> None:
+        if vid is None:
+            out.lesson = {"cycle_id": cycle_id, "version_id": None, "status": out.status, "hypothesis": hypothesis,
+                          "reason": out.reason, "text": f"{cycle_id}: no version was built: {out.reason}"}
+            return
         rec = self._record(conn, vid)
         out.status = rec.state.value
         results = dict(rec.results or {})
+        results.pop("pid", None)
         out.reason = results.get("reason", out.reason)
         lesson = {"cycle_id": cycle_id, "version_id": vid, "status": out.status, "hypothesis": hypothesis,
                   "reason": out.reason,
                   "text": f"{cycle_id}: the hypothesis {hypothesis!r} was {out.status}: {out.reason}"}
         results["lesson"] = lesson
+        out.lesson = lesson
         self._update(conn, vid, results=results)
 
     def _experiment(self, conn, cycle_id, vid, text, hypothesis, parent_commit, parent_id, hypothesis_at, out,
                     state) -> None:
+        self._halt()
         self._stage(cycle_id, "experiment")
         started_at = _later(hypothesis_at)
         versions = {name: dataset_version(self.datasets[name]) for name in SLICES}
@@ -417,6 +508,7 @@ class EvolutionEngine:
                 raise RuntimeError("the workspace would lie inside the repo")
             _materialize(self.repo, parent_commit, work)
             before = workspace.manifest(work)
+            self._halt()
             proposal = self.proposer(work, hypothesis)
             cost = state["cost"]
             usd, tokens = _cost_part(proposal.get("cost"))
@@ -435,6 +527,9 @@ class EvolutionEngine:
 
         paths = [c.path for c in changes]
         findings = review_changes(changes, before)
+        for f in allowlist.review(kind.value, changes, before, after):
+            if not any(f.split(" (", 1)[0] in known for known in findings):
+                findings.append(f)
         if findings:
             self._refuse(conn, vid, state, kind, summary, paths, findings, cost)
             raise _Reject("refused by the security review: " + "; ".join(findings))
@@ -447,8 +542,7 @@ class EvolutionEngine:
                      change={"summary": summary, "paths": paths}, cost=l3.CostActual(**cost),
                      security_review={"verdict": "pass", "findings": [], "paths": paths})
 
-        results: dict[str, Any] = {"reason": "in progress"}
-        state["results"] = results
+        results: dict[str, Any] = state["results"]
 
         def save() -> None:
             self._update(conn, vid, results=results)
@@ -472,6 +566,7 @@ class EvolutionEngine:
             raise _Reject(f"no real gain on practice: {verdict['reason']}")
 
         # -- held-out, on the confirmation seeds; no fresh task is spent before this passes
+        self._halt()
         self._stage(cycle_id, "evaluate")
         heldout = _load_tasks(self.datasets["heldout"])
         hb = self._score(parent_commit, heldout, self.confirm_seeds)
@@ -483,12 +578,11 @@ class EvolutionEngine:
             raise _Reject(f"no real gain on the held-out tasks: {verdict['reason']}")
 
         # -- compare: the first fresh batch no earlier cycle used; one batch is spent by one cycle, ever
+        self._halt()
         self._stage(cycle_id, "compare")
-        batch = self._next_batch(conn)
+        batch = self._claim_batch(conn, vid, experiment)  # spent now, whatever happens next
         if batch is None:
             raise _Reject("no unused fresh batch is left")
-        experiment["fresh_batch"] = batch
-        self._update(conn, vid, experiment=experiment)  # spent now, whatever happens next
         fresh = _load_tasks(self.datasets["fresh"] / batch)
         fb = self._score(parent_commit, fresh, self.seeds)
         fc = self._score(commit, fresh, self.seeds)
@@ -498,15 +592,15 @@ class EvolutionEngine:
         save()
         if not verdict["real"]:
             raise _Reject(f"no real gain on the fresh batch {batch}: {verdict['reason']}")
+        self._halt()
         ci = self.ci(self.repo, commit)
-        results["ci"] = {"name": str(ci.get("name", "ci")), "green": bool(ci.get("green")), "commit": commit}
+        results["ci"] = {"name": str(ci.get("name", "ci")), "green": ci.get("green") is True, "commit": commit}
         save()
         if not results["ci"]["green"]:
             raise _Reject(f"CI is not green for {commit[:10]}")
 
         # -- promote
-        if self._killed():
-            raise _Reject("the emergency stop is set: nothing is promoted")
+        self._halt()
         self._stage(cycle_id, "promote")
         self._move_live(parent_commit, commit, f"promote {vid}")
         promoted_at = l3.now_iso()
@@ -516,6 +610,7 @@ class EvolutionEngine:
         out.status = "promoted"
 
         # -- monitor, once, right away
+        self._halt()
         self._stage(cycle_id, "monitor")
         tick = self._tick(conn)
         if tick.rolled_back:
@@ -527,17 +622,28 @@ class EvolutionEngine:
                      cost=l3.CostActual(**cost),
                      security_review={"verdict": "refused", "findings": findings, "paths": paths})
 
-    def _next_batch(self, conn: sqlite3.Connection) -> str | None:
-        used = set()
-        for (raw,) in conn.execute("SELECT experiment FROM evolution_versions WHERE experiment IS NOT NULL"):
-            batch = json.loads(raw).get("fresh_batch")
-            if batch:
-                used.add(batch)
+    def _claim_batch(self, conn: sqlite3.Connection, vid: str, experiment: dict) -> str | None:
+        """Pick the first fresh batch no version has used and record it on `vid`, in one write transaction, so two
+        cycles (two processes or two threads) can never spend the same batch."""
         root = self.datasets["fresh"]
-        for name in sorted(p.name for p in root.iterdir() if p.is_dir()):
-            if name not in used:
-                return name
-        return None
+        names = sorted(p.name for p in root.iterdir() if p.is_dir())
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            used = set()
+            for (raw,) in conn.execute("SELECT experiment FROM evolution_versions WHERE experiment IS NOT NULL"):
+                batch = json.loads(raw).get("fresh_batch")
+                if batch:
+                    used.add(batch)
+            pick = next((n for n in names if n not in used), None)
+            if pick is not None:
+                experiment["fresh_batch"] = pick
+                conn.execute("UPDATE evolution_versions SET experiment = ? WHERE id = ?",
+                             (json.dumps(experiment, ensure_ascii=False, sort_keys=True), vid))
+            conn.commit()
+            return pick
+        except BaseException:
+            conn.rollback()
+            raise
 
     # ------------------------------------------------------------ monitor and rollback
 
@@ -547,6 +653,8 @@ class EvolutionEngine:
         conn = self._conn()
         try:
             return self._tick(conn)
+        except _Stop:
+            return MonitorResult(False, None, "the emergency stop appeared; nothing was scored")
         finally:
             conn.close()
 

@@ -53,18 +53,16 @@ def listed_apps() -> set[str]:
 
 
 _SETTINGS_KEYWORDS = ("security", "privacy", "password", "touchid", "faceid", "usersgroups", "filevault",
-                      "lockscreen", "loginitems", "profiles", "passkeys", "systempreferences", "systemsettings")
+                      "lockscreen")
 _SETTINGS_IDS = (
-    "com.apple.Touch-ID-Settings.extension", "com.apple.Users-Groups-Settings.extension",
-    "com.apple.settings.PrivacySecurity.extension", "com.apple.preference.security",
-    "com.apple.Passwords-Settings.extension", "com.apple.Lock-Screen-Settings.extension",
+    "com.apple.settings.PrivacySecurity.extension", "com.apple.Touch-ID-Settings.extension",
+    "com.apple.Users-Groups-Settings.extension", "com.apple.Lock-Screen-Settings.extension",
     "com.apple.LoginItems-Settings.extension", "com.apple.Profiles-Settings.extension",
-    "com.apple.FileVault-Settings.extension", "com.apple.Security-Settings.extension",
-    "com.apple.Privacy-Settings.extension", "com.apple.Face-ID-Settings.extension")
+    "com.apple.SecurityImprovements-Settings.extension", "com.apple.FileVault-Settings.extension")
 
 
 def _squash(text: str) -> str:
-    return "".join(ch for ch in _normalise(text) if ch.isalnum())
+    return "".join(ch for ch in text.lower() if "a" <= ch <= "z" or "0" <= ch <= "9")
 
 
 def is_settings(bundle_id: str) -> bool:
@@ -74,7 +72,7 @@ def is_settings(bundle_id: str) -> bool:
     if b == _SETTINGS_EXACT or b.startswith(_SETTINGS_PREFIXES):
         return True
     sq = _squash(bundle_id)
-    if sq in {_squash(i) for i in _SETTINGS_IDS} or sq.endswith("settingsextension"):
+    if b in {i.lower() for i in _SETTINGS_IDS}:
         return True
     return any(k in sq for k in _SETTINGS_KEYWORDS)
 

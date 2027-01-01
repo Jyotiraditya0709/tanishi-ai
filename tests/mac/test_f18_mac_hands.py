@@ -160,7 +160,8 @@ def test_import_without_pyobjc_and_errors():
     code = ("import sys\nfor m in ('ApplicationServices','AppKit','Quartz','objc'): sys.modules[m]=None\n"
             "import tanishi.mac as m\nassert m.may_control('com.apple.TextEdit') is False\n"
             "assert issubclass(m.AxDenied,m.AxError) and issubclass(m.AxUnknown,m.AxError)\nprint('ok')")
-    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=Path(__file__).parents[2])
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=Path(__file__).parents[2],
+                         check=False)
     assert out.stdout.strip() == "ok", out.stderr
 
 
@@ -184,7 +185,7 @@ def test_press_verified_once(env):
 
 
 def test_press_effect_never_appears_not_repeated(env):
-    fake, btn, status = tree()
+    fake, btn, _status = tree()
     btn.on_press = None
     res = run(build(fake), "mac_press", press_args())
     assert res.status != l3.CallStatus.OK and btn.presses == 1
@@ -214,7 +215,7 @@ def test_slow_effect_is_waited_for(env, monkeypatch):
 
 
 def test_ambiguity_disabled_and_bad_args_act_on_nothing(env):
-    fake, btn, _ = tree()
+    fake, _btn, _ = tree()
     fake.windows.append(El("AXWindow", "W2", children=[El("AXButton", "Go")]))
     r = build(fake)
     assert run(r, "mac_press", press_args()).status != l3.CallStatus.OK
@@ -264,7 +265,7 @@ def test_password_fields_never_read_or_acted_on(env, make):
 
 
 def test_becomes_password_before_act_and_expect_target(env):
-    fake, btn, status = tree()
+    fake, btn, _status = tree()
     real_press = fake.press
     btn.attrs["AXSubrole"] = None
     orig = fake.get
@@ -287,7 +288,7 @@ def test_becomes_password_before_act_and_expect_target(env):
                                     "com.apple.preference.security", "com.apple.settings.Privacy", "COM.APPLE.SYSTEMPREFERENCES"])
 def test_system_settings_refused_even_when_listed(env, home, bundle):
     (home / "mac_apps.json").write_text(json.dumps({"apps": [bundle]}))
-    fake, btn, _ = tree()
+    fake, _btn, _ = tree()
     r = build(fake)
     for tool, a in (("mac_press", press_args(app=bundle)), ("mac_read", {"app": bundle, "role": "AXButton", "name": "Go"}),
                     ("mac_set_value", {"app": bundle, "role": "AXTextField", "name": "x", "value": "v"}),
@@ -313,7 +314,7 @@ def test_list_rules(env, home):
 
 
 def test_untrusted_app_refused(env):
-    fake, btn, _ = tree()
+    fake, _btn, _ = tree()
     fake._trusted = False
     assert run(build(fake), "mac_press", press_args()).status != l3.CallStatus.OK and fake.log == []
 
@@ -364,7 +365,7 @@ def test_new_document(env):
     r = build(fake)
     res = run(r, "mac_new_document", {"app": APP, "text": "hello 'quoted' \"x\""})
     assert res.status == l3.CallStatus.OK
-    (b, script, argv), = fake.osa
+    (_b, script, argv), = fake.osa
     assert f'application id "{APP}"' in script and "System Events" not in script and argv == ["hello 'quoted' \"x\""]
     assert "hello" not in script
     for mode in ("nothing", "denied"):
@@ -389,8 +390,8 @@ def test_localised_and_identifier_password_words(label):
     assert policy._texts_flag(label)
 
 
-def test_already_true_expected_state_is_reported(env):
+def test_already_true_expected_state_is_not_verified(env):
     fake, btn, status = tree()
     status.attrs["AXValue"] = "done"
     res = run(build(fake), "mac_press", press_args())
-    assert json.loads(res.output)["expected_state_already_true"] is True
+    assert res.status != l3.CallStatus.OK and btn.presses <= 1

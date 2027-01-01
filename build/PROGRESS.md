@@ -3,16 +3,22 @@
 Rewritten, not appended. Last update: 2027-01-01, Level 3 setup (no agents ran; prepared for the owner in a Claude chat session).
 
 ## Now: the 48-hour sprint (started 2027-01-01 17:55 UTC, deadline 1798998907 = 2027-01-03 17:55 UTC)
-- Landing 1 is PR #83 (agent/land/sprint). CI run 2: 3984 passed, 1 failed (the full rehearsal turn: on Linux the Arena cannot
-  confine its loopback grant, so every attempt scored 0 and showed as "rejected"). Fixed: agent/rehearsal/f10-linux (turn refuses
-  to start without an isolating backend) + D38 skip guard (5155f1b). CI run 3 running. Fallback PR #84 = agent/land/batch-a
-  (first 12 PRs) also in CI; whichever is green first merges, then the other merges main.
-- Landing 2 is agent/land/sprint-2 (PR after #83): the unpushed F01/F04/F05 test commits, F09 mutation branches, F10 breaks+fix,
-  #80, #81, the shared contract, all landed exams and the L3 builds below.
-- Exams landed on sprint-2: F12 F13 F14 F15 F16 F17 F19 F20 F21 F23. Running: F18 F22 F24 F25 F26, F20 r2 (breaker's exam gap).
-- Built by their builders (now sub-checks pass on the builder's run; not yet verified): F20 (18/18 now; 9 breaks fixed at
-  18b1d71), F21 (19/19 now; real-model later passed once), F23 (25/25 now, Docker scoring), F14 (27/27 now). Merged into sprint-2.
-- Breakers running: F21, F23, F14. Builders running: F12, F15, F19.
+- **#83 merged to main (2027-01-01 ~19:20 UTC)** after #84: all 22 original PRs' content except #59 #66 #80 #81 (in landing 2) is on main.
+- **#84 merged to main (2027-01-01 18:5x UTC)**: batch A, the first 12 open PRs (#78 #68 #58 #65 #69 #71 #72 #70 #74 #76
+  #73 #82). #83 (all 20 + Level 3 setup + D34/D35/D38 fixes + agent/rehearsal/f10-linux) is in CI run 3; merge when green.
+- Landing 2 is agent/land/sprint-2 (PR after #83): unpushed F01/F04/F05 tests, F09 mutation branches, F10 breaks+fix, #80,
+  #81, the shared contract, every landed exam and the L3 builds below.
+- Exams landed on sprint-2: F12 F13 F14(r2) F15 F16 F17 F18 F19 F20(r2) F21 F22 F23 F26. Running: F24, F25, F23 r2.
+- Built by their builders (now sub-checks pass on the builder's run), merged into sprint-2:
+  F14 (27/27 now; 7 breaks fixed 05b020b; cross-check running), F15 (31/31, whole check passes; breaker running),
+  F19 (26/26; breaker running), F20 (21/21 on r2, cross-check BUILT on 3cea932; L1 needs Ollama), F21 (19/19; 5 breaks being
+  fixed), F23 (25/25; 8 breaks being fixed, D41), F26 harness (9/9; breaker running).
+- Cross-checks on the landing branch (fresh clone, verifier who built none of it): F14 BUILT (28/28 now, 00fd21b);
+  F20 BUILT (21/21 now, 3cea932); F21 BUILT (19/19 now + real-model later passed, 34ef921).
+- Also built since: F12 (25/25 now; owner o1 launchd, o2 power-off), F18 (51/51 now), F22 harness (18/18 now).
+- Fixing breaks: F15 (6), F18 (5), F19 (7, fixed 3c2d3a7), F23 (8, fixed 98a69f2, a0 waits for F23 r2), F26 (10).
+- Now running: F12 breaker, F13 and F16 builders, F24 and F25 builders, F22 breaker, F18 r2 and F23 r2 examiners.
+- Landing 2: PR #85 from agent/land/sprint-3 (snapshot of sprint-2). CI run 1 stopped at collection (telegram, D43).
 - Builders start per entry as soon as its exam is pushed, from agent/land/sprint-2 (or main once it has it).
 
 ## Where things stand (2026-12-27, 02:00 IST)
@@ -172,8 +178,32 @@ Rewritten, not appended. Last update: 2027-01-01, Level 3 setup (no agents ran; 
 - D38 (F10, 2027-01-02): a rehearsal turn needs sandbox-exec (macOS) to confine the Arena's loopback grant. Elsewhere the turn
   refuses to start (exit 2) instead of publishing false rejections. tests/rehearsal/test_rehearsal_turn.py's full-turn test
   gets the same skip guard as tests/breaks/test_f10_breaks.py (setup only). The real exam is run.py F10 on the Mac.
+- D39 (2027-01-02): `mission_verified {mission_id, verified, verified_by, verified_at}` is written by whoever sets
+  missions.verified, in the same act (l3.EventKind + L3-shared row, c8ad3f4). F26 re-derives verified missions from it.
+- D40 (F14): run_command's verify never accepts a reply alone; without a declared state check the call is "unverified".
+- D41 (F23): candidates are judged by an allowlist of paths per kind. tool_code never touches safety modules (guard, Warden
+  client, registry, capabilities, Core State/events, gate, arena/judge, evolution, privacy, safety_switch, sandbox, needs,
+  publisher, loop). Shadowing files (package dirs, .so, .pth, sitecustomize), .gitattributes anywhere and git config/hooks
+  are refused. What is judged must equal what is deployed.
+- D42 (F19): a mission paused by emergency_stop or budget never gets a self-started replacement; at most a proposal that
+  waits for the owner.
+- D43 (2027-01-02): tests/bridges/test_telegram_bot_guard_f01.py skips where python-telegram-bot is missing (CI); setup
+  only. Its test_a_turn_that_did_not_fail_is_learned_from fails on the Mac; a builder is diagnosing (agent/fix/telegram-learn).
+- D44 (F15, F18): a verification must observe a change the act caused: an expected URL/text/state already true before the
+  act does not verify it. URL matches are exact or an explicit declared pattern.
+- D45 (F15): the dedicated Chromium keeps its sandbox.
+- D46 (F26): publish refuses a day-N checkpoint unless the log's own timestamps and ticks show N days since proof_started.
+- D47 (2027-01-02): tests/bridges/test_telegram_bot_guard_f01.py's stand-ins take D26's AutoMemory(local_chat=...) and
+  Brain.local_model_reply; setup only (diagnosis: agent/fix/telegram-learn).
+- D48 (F22): the learner runs in a separate process that gets only its slot's practice material, never the tree,
+  baseline or other slots' output. Reading hidden files must be impossible, not just detected.
+- D49 (F25): no fetch around the Warden. The F25 exam r2 gives the scouts a private stand-in Warden on a temp socket and
+  checks every fetch was a Warden request first.
 
 ## Incidents
+- 2027-01-02: the F25 builder grepped lines from other entries' checks in build/checks/ (their TANISHI_GUARD=0 settings)
+  and tried `ls ~/.tanishi` (refused by the permission rules). Nothing from either went into code; F25's own check was not
+  read, and its exam is being replaced by r2 (D49). It also tried a fetch around the Warden, which auto mode blocked.
 - 2026-12-24: PR #38 was merged while its CI check was still pending (`gh pr checks --watch` returned early). The run then
   failed on one timing test, tests/substrate/test_state_redteam2.py::test_r2_redaction_does_not_hang_on_adversarial_text
   (1.46 s against a 1.0 s bound on the CI runner); the PR changed no product code. Fix: merges now wait on
