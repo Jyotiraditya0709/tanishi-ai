@@ -3,16 +3,16 @@
 Rewritten, not appended. Last update: 2027-01-01, Level 3 setup (no agents ran; prepared for the owner in a Claude chat session).
 
 ## Now: the 48-hour sprint (started 2027-01-01 17:55 UTC, deadline 1798998907 = 2027-01-03 17:55 UTC)
-- Landing 1 is PR #83 (agent/land/sprint: 20 PRs + Level 3 setup). First CI run: 3982 passed, 3 errors, all
-  tests/rehearsal/test_rehearsal_turn.py's seed commit with no git identity on the runner. Fixed by D34 (18a69e7); CI re-running.
-- Landing 2 is agent/land/sprint-2 (PR opens after #83 merges): the unpushed test commits from agent/judge/f04,
-  agent/loop/f05-fix, agent/strengthen/f01; F09's agent/mutation/f09-gate, f09-policy, f09-sandbox (ledger.json unioned
-  by entry id; one docker_available conflict, same intent, kept both); F10 break tests plus their fix
-  (agent/break/f10 + agent/rehearsal/f10-fix, 9411685); #80 then #81; the shared Level 3 contract (agent/spine/l3-shared).
-- Shared contract landed on agent/spine/l3-shared at 85cfb7d: docs/contracts/L3-shared.md, tanishi/core_state/l3.py,
-  migration 0004_level3.sql (18 tables), tests/core_state/test_l3_migration.py.
-- Exams landed on sprint-2: F13, F15, F20, F21, F23. Running: F12 F14 F16 F17 F18 F19 F22 F24 F26. Not started: F25.
-- Builders running: F20 (agent/mind/f20), F23 (agent/evolution/f23), F15 (agent/hands/f15, ahead of F14, against L3-shared section 5).
+- Landing 1 is PR #83 (agent/land/sprint). CI run 2: 3984 passed, 1 failed (the full rehearsal turn: on Linux the Arena cannot
+  confine its loopback grant, so every attempt scored 0 and showed as "rejected"). Fixed: agent/rehearsal/f10-linux (turn refuses
+  to start without an isolating backend) + D38 skip guard (5155f1b). CI run 3 running. Fallback PR #84 = agent/land/batch-a
+  (first 12 PRs) also in CI; whichever is green first merges, then the other merges main.
+- Landing 2 is agent/land/sprint-2 (PR after #83): the unpushed F01/F04/F05 test commits, F09 mutation branches, F10 breaks+fix,
+  #80, #81, the shared contract, all landed exams and the L3 builds below.
+- Exams landed on sprint-2: F12 F13 F14 F15 F16 F17 F19 F20 F21 F23. Running: F18 F22 F24 F25 F26, F20 r2 (breaker's exam gap).
+- Built by their builders (now sub-checks pass on the builder's run; not yet verified): F20 (18/18 now; 9 breaks fixed at
+  18b1d71), F21 (19/19 now; real-model later passed once), F23 (25/25 now, Docker scoring), F14 (27/27 now). Merged into sprint-2.
+- Breakers running: F21, F23, F14. Builders running: F12, F15, F19.
 - Builders start per entry as soon as its exam is pushed, from agent/land/sprint-2 (or main once it has it).
 
 ## Where things stand (2026-12-27, 02:00 IST)
@@ -166,9 +166,12 @@ Rewritten, not appended. Last update: 2027-01-01, Level 3 setup (no agents ran; 
 - D36 (2027-01-01): events.append(conn, ...) inside the caller's transaction is F12's first change (L3-shared.md section 0).
   Until it lands, entries emit right after their own commit.
 - D37 (2027-01-01): the .venv's Python has SQLite 3.45.3, a WAL-corrupting version the F12 runner must refuse. Level 3 work
-  runs under /Users/jmishra/Personal/tanishi-venvs/safe-sqlite/bin/python (Homebrew 3.12.13, SQLite 3.53.1). It installs
-  nothing: a .pth file adds the .venv's site-packages, so the packages are identical. Verifiers use it too. (pip cannot
-  install on this Mac right now: platform.mac_ver() returns empty, even outside the sandbox.)
+  runs under /Users/jmishra/Personal/tanishi-venvs/safe-sqlite/bin/python: uv's standalone CPython 3.12.16 (SQLite 3.55.0,
+  in tanishi-venvs/pythons), with exactly the .venv's pinned packages (pip freeze). Verifiers use it too. Homebrew's Pythons
+  are unusable here: their pyexpat links a system libexpat missing a symbol, so plistlib and platform.mac_ver() fail.
+- D38 (F10, 2027-01-02): a rehearsal turn needs sandbox-exec (macOS) to confine the Arena's loopback grant. Elsewhere the turn
+  refuses to start (exit 2) instead of publishing false rejections. tests/rehearsal/test_rehearsal_turn.py's full-turn test
+  gets the same skip guard as tests/breaks/test_f10_breaks.py (setup only). The real exam is run.py F10 on the Mac.
 
 ## Incidents
 - 2026-12-24: PR #38 was merged while its CI check was still pending (`gh pr checks --watch` returned early). The run then

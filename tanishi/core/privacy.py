@@ -55,6 +55,28 @@ def is_cloud_model_tag(model: str | None) -> bool:
     return any(p == "cloud" or p.endswith("-cloud") for p in parts)
 
 
-def is_local_model(model: str | None) -> bool:
-    """True when the named Ollama model runs on this machine: a name is given and it is not cloud-tagged."""
-    return bool((model or "").strip()) and not is_cloud_model_tag(model)
+def is_loopback_url(url: str | None) -> bool:
+    """True when `url` points at this machine: localhost or a loopback address (127.0.0.0/8, ::1)."""
+    import ipaddress
+    from urllib.parse import urlparse
+
+    text = (url or "").strip()
+    try:
+        host = (urlparse(text if "://" in text else "//" + text).hostname or "").lower()
+    except ValueError:
+        return False
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def is_local_model(model: str | None, base_url: str | None = None) -> bool:
+    """True when the named Ollama model runs on this machine: a name is given and it is not cloud-tagged. When
+    `base_url` is given, the Ollama host must also be this machine: an untagged name on ollama.com or on another host
+    is not local, whatever it is called."""
+    if not (model or "").strip() or is_cloud_model_tag(model):
+        return False
+    return base_url is None or is_loopback_url(base_url)

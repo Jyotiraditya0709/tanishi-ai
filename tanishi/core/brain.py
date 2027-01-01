@@ -223,7 +223,8 @@ class TanishiBrain:
     def _local_model_up(self) -> bool:
         """The local model can be asked: Ollama answers and the configured model really runs here. A cloud-tagged
         Ollama model (`...:cloud`, `...-cloud`) is relayed to ollama.com, so it is a cloud model (D26)."""
-        return bool(getattr(self, "ollama_available", False)) and is_local_model(getattr(self.config, "ollama_model", ""))
+        return bool(getattr(self, "ollama_available", False)) and is_local_model(
+            getattr(self.config, "ollama_model", ""), getattr(self.config, "ollama_base_url", None))
 
     async def local_model_reply(self, prompt: str) -> str | None:
         """The local model's reply to one prompt, or None when there is no local model to ask (down, or the
@@ -235,7 +236,7 @@ class TanishiBrain:
 
     def _refuse_cloud_tagged_model(self) -> None:
         """In offline or privacy mode only a model on this machine may answer, and a cloud-tagged one is not."""
-        if not is_local_model(self.config.ollama_model):
+        if not is_local_model(self.config.ollama_model, self.config.ollama_base_url):
             raise CloudBlockedError(
                 f"{cloud_block_reason(self.config) or 'privacy mode is on'}, and OLLAMA_MODEL "
                 f"({self.config.ollama_model or 'unset'}) is an Ollama cloud model, not a local one. "

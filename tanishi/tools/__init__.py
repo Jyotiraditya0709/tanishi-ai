@@ -24,11 +24,11 @@ def register_all_tools(brain, registry: ToolRegistry) -> dict[str, Any]:
 
     Returns metadata about loaded/missing optional packs.
     """
-    from tanishi.tools.web_search import get_web_tools
-    from tanishi.tools.filesystem import get_filesystem_tools
-    from tanishi.tools.system_tools import get_system_tools
-    from tanishi.tools.self_improve import get_self_improve_tools
     from tanishi.tools.canvas_tools import get_canvas_tools
+    from tanishi.tools.filesystem import get_filesystem_tools
+    from tanishi.tools.self_improve import get_self_improve_tools
+    from tanishi.tools.system_tools import get_system_tools
+    from tanishi.tools.web_search import get_web_tools
 
     loaded_packs: list[str] = []
     missing_packs: list[str] = []
@@ -69,8 +69,19 @@ def register_all_tools(brain, registry: ToolRegistry) -> dict[str, Any]:
     except ImportError:
         missing_packs.append("mcp_client")
 
+    # F14: every tool gets a capability contract row, migrated or listed as not migrated (and cannot run in a
+    # mission without one). A failure here must not stop the tools loading.
+    try:
+        from tanishi.capabilities.builtin import register_builtin
+
+        register_builtin(registry)
+    except Exception:
+        import logging
+
+        logging.getLogger(__name__).warning("capability contracts could not be registered", exc_info=True)
+
     if brain is not None:
-        setattr(brain, "mcp_manager", mcp_manager)
+        brain.mcp_manager = mcp_manager
 
     return {
         "tools_registered": len(registry.tools),

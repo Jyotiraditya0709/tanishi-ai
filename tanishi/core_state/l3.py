@@ -301,6 +301,7 @@ class EventKind(StrEnum):
 
     MISSION_CREATED = "mission_created"
     MISSION_STATE = "mission_state"
+    MISSION_VERIFIED = "mission_verified"  # D39: {mission_id, verified, verified_by, verified_at}
     STEP_INTENT = "step_intent"
     STEP_DONE = "step_done"
     STEP_UNKNOWN = "step_unknown"
@@ -330,6 +331,7 @@ class EventKind(StrEnum):
     EVOLUTION_VERSION = "evolution_version"
     EVOLUTION_PROMOTED = "evolution_promoted"
     EVOLUTION_ROLLED_BACK = "evolution_rolled_back"
+    EVOLUTION_STAGE = "evolution_stage"  # F23: {cycle_id, stage}
     RESEARCH_CANDIDATE = "research_candidate"
     MEASUREMENT = "measurement"
 

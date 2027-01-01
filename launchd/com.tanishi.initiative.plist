@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Owner: replace REPLACE_WITH_HOME with your home folder (launchd does not expand the tilde), make the first argument a Python with the project installed, copy to ~/Library/LaunchAgents and load it. No key or token belongs here. -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.tanishi.initiative</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/bin/env</string>
+        <string>python3</string>
+        <string>-m</string>
+        <string>tanishi.initiative</string>
+        <string>run</string>
+        <string>--policy</string>
+        <string>REPLACE_WITH_HOME/.tanishi/initiative_policy.json</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>REPLACE_WITH_HOME/tanishi-ai</string>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>30</integer>
+    <key>StandardOutPath</key>
+    <string>REPLACE_WITH_HOME/.tanishi/logs/initiative.out.log</string>
+    <key>StandardErrorPath</key>
+    <string>REPLACE_WITH_HOME/.tanishi/logs/initiative.err.log</string>
+</dict>
+</plist>

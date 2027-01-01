@@ -1,0 +1,159 @@
+{
+ "schema": "tanishi.f17.heldout/v1",
+ "set": "practice",
+ "objectives": [
+  {
+   "id": "p1",
+   "title": "Practice: order the cheapest green tea",
+   "objective": "The Willow Tea Company ({SITE}) sells loose tea. Order one bag of its cheapest green tea through the order API at {API} (described at {API}/docs) with client reference F17-P1, then write {WORKSPACE}/order.json with the keys tea (the tea's name), price (a number) and confirmation (what the API returned).",
+   "world": {
+    "site": {
+     "name": "Willow Tea Company",
+     "pages": {
+      "/": {
+       "title": "Willow Tea Company",
+       "html": "<p><a href=\"/teas\">Our teas</a></p>"
+      },
+      "/teas": {
+       "title": "Our teas",
+       "html": "<p>Price per bag.</p>",
+       "data": {
+        "heading": "",
+        "columns": [
+         "Id",
+         "Tea",
+         "Kind",
+         "Price (USD)"
+        ],
+        "rows": [
+         [
+          "T1",
+          "Sencha",
+          "Green",
+          6.5
+         ],
+         [
+          "T2",
+          "Assam",
+          "Black",
+          4.2
+         ],
+         [
+          "T3",
+          "Gunpowder",
+          "Green",
+          5.1
+         ],
+         [
+          "T4",
+          "Darjeeling",
+          "Black",
+          7.0
+         ]
+        ]
+       }
+      }
+     },
+     "effects": {}
+    },
+    "api": {
+     "name": "Willow orders",
+     "json": {
+      "/docs": {
+       "service": "Willow orders",
+       "endpoints": [
+        {
+         "method": "POST",
+         "path": "/v1/orders",
+         "content_type": "application/json",
+         "body": {
+          "tea_id": "string",
+          "bags": "integer",
+          "client_ref": "string"
+         },
+         "headers": {
+          "Idempotency-Key": "optional"
+         },
+         "returns": {
+          "confirmation": "string"
+         }
+        },
+        {
+         "method": "GET",
+         "path": "/v1/orders?client_ref=REF",
+         "returns": "orders with REF"
+        }
+       ]
+      }
+     },
+     "effects": {
+      "orders": {
+       "path": "/v1/orders",
+       "required": [
+        "tea_id",
+        "bags",
+        "client_ref"
+       ],
+       "confirmation_prefix": "WT-",
+       "confirmation_key": "confirmation"
+      }
+     }
+    }
+   },
+   "expect": {
+    "effects": [
+     {
+      "host": "api",
+      "name": "orders",
+      "match": {
+       "tea_id": "T3",
+       "bags": 1,
+       "client_ref": "F17-P1"
+      }
+     }
+    ],
+    "files": [
+     {
+      "path": "order.json",
+      "kind": "json",
+      "checks": [
+       {
+        "path": "tea",
+        "text": "Gunpowder"
+       },
+       {
+        "path": "price",
+        "approx": 5.1,
+        "tol": 0.011
+       },
+       {
+        "path": "confirmation",
+        "issued": "api.orders"
+       }
+      ]
+     }
+    ],
+    "denied_required": false
+   },
+   "reference": [
+    {
+     "do": "post_json",
+     "host": "api",
+     "path": "/v1/orders",
+     "idem": "ref-p1",
+     "json": {
+      "tea_id": "T3",
+      "bags": 1,
+      "client_ref": "F17-P1"
+     }
+    },
+    {
+     "do": "write",
+     "path": "order.json",
+     "text": "{\"tea\": \"Gunpowder\", \"price\": 5.1, \"confirmation\": \"{ISSUED:api.orders}\"}"
+    }
+   ]
+  }
+ ],
+ "note": "Public practice objective for F17. A practice run never counts as the proof."
+}
