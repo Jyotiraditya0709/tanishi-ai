@@ -4,28 +4,50 @@ A run is open from its `proof_started` until a `proof_ended` with its run_id; th
 """
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
 import re
+import shutil
+import tempfile
+import threading
 import uuid
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from tanishi.core_state import events
-from tanishi.core_state.db import migrate, open_db
+from tanishi.core_state.db import migrate, open_db, tanishi_home
 from tanishi.core_state.l3 import now_iso
 from tanishi.proof import derive as dv
 
 ACTOR = "l3.f26"
 DAYS = (7, 30)
 DEFAULT_TICK_S = 300
+TICK_COVERAGE = 0.02  # of the ticks a never-sleeping runner would write; sleeps and kills cost far more
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 
 
 class Refusal(Exception):
     """A command that was refused: nothing was written."""
+
+
+_thread_lock = threading.RLock()
+
+
+@contextmanager
+def _exclusive():
+    """One harness command writes at a time, across threads and processes (check, then write, under the lock)."""
+    home = tanishi_home()
+    home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with _thread_lock, open(home / "proof.lock", "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
 
 
 def _read_log() -> tuple[list[dict[str, Any]], int]:
@@ -86,18 +108,20 @@ def tick(runner: str) -> int | None:
 
 
 def start(tick_s: float = DEFAULT_TICK_S, kill_plan_sha256: str | None = None) -> str:
-    if isinstance(tick_s, bool) or not isinstance(tick_s, (int, float)) or not tick_s > 0 or tick_s == float("inf"):
-        raise Refusal("tick_s must be a positive number")
+    if isinstance(tick_s, bool) or not isinstance(tick_s, (int, float)) \
+            or not dv.MIN_TICK_S <= tick_s <= dv.MAX_TICK_S:
+        raise Refusal(f"tick_s must be between {dv.MIN_TICK_S} and {dv.MAX_TICK_S} seconds")
     if tick_s == int(tick_s):
         tick_s = int(tick_s)
     if kill_plan_sha256 is not None and not _HEX64.match(kill_plan_sha256.lower()):
         raise Refusal("kill_plan_sha256 must be 64 hex characters")
-    if open_run() is not None:
-        raise Refusal("a run is already open; end it first")
-    run_id = uuid.uuid4().hex
-    events.emit("proof_started",
-                {"run_id": run_id, "started_at": now_iso(), "days": list(DAYS), "tick_s": tick_s,
-                 "kill_plan_sha256": kill_plan_sha256.lower() if kill_plan_sha256 else None}, actor=ACTOR)
+    with _exclusive():
+        if open_run() is not None:
+            raise Refusal("a run is already open; end it first")
+        run_id = uuid.uuid4().hex
+        events.emit("proof_started",
+                    {"run_id": run_id, "started_at": now_iso(), "days": list(DAYS), "tick_s": tick_s,
+                     "kill_plan_sha256": kill_plan_sha256.lower() if kill_plan_sha256 else None}, actor=ACTOR)
     return run_id
 
 
@@ -111,8 +135,9 @@ def _need_open() -> dict[str, Any]:
 def plan(kind: str) -> int:
     if kind not in ("sleep", "restart"):
         raise Refusal("plan kind must be sleep or restart")
-    run = _need_open()
-    return events.emit("proof_planned", {"run_id": run["run_id"], "kind": kind, "at": now_iso()}, actor=ACTOR)
+    with _exclusive():
+        run = _need_open()
+        return events.emit("proof_planned", {"run_id": run["run_id"], "kind": kind, "at": now_iso()}, actor=ACTOR)
 
 
 def _checkpointed(run_id: str) -> set[Any]:
@@ -122,18 +147,23 @@ def _checkpointed(run_id: str) -> set[Any]:
 def checkpoint(day: int) -> int:
     if day not in DAYS:
         raise Refusal("day must be 7 or 30")
-    run = _need_open()
-    age = datetime.now(UTC) - dv._time(run["ts"])
-    if age < timedelta(days=day):
-        raise Refusal(f"day {day} has not ended: the run is {age.total_seconds() / 86400:.3f} days old")
-    if day in _checkpointed(run["run_id"]):
-        raise Refusal(f"day {day} is already checkpointed")
-    return events.emit("proof_checkpoint", {"run_id": run["run_id"], "day": day}, actor=ACTOR)
+    with _exclusive():
+        run = _need_open()
+        age = datetime.now(UTC) - dv._time(run["ts"])
+        if age < timedelta(days=day):
+            raise Refusal(f"day {day} has not ended: the run is {age.total_seconds() / 86400:.3f} days old")
+        done = _checkpointed(run["run_id"])
+        if day in done:
+            raise Refusal(f"day {day} is already checkpointed")
+        if any(d > day for d in done if isinstance(d, int)):  # day 7 must stay a prefix of day 30
+            raise Refusal(f"a later checkpoint exists: day {day} would not be a prefix of it")
+        return events.emit("proof_checkpoint", {"run_id": run["run_id"], "day": day}, actor=ACTOR)
 
 
 def end(reason: str = "ended") -> int:
-    run = _need_open()
-    return events.emit("proof_ended", {"run_id": run["run_id"], "reason": reason}, actor=ACTOR)
+    with _exclusive():
+        run = _need_open()
+        return events.emit("proof_ended", {"run_id": run["run_id"], "reason": reason}, actor=ACTOR)
 
 
 def status(baseline: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -232,6 +262,18 @@ def publish(day: int, out: str | os.PathLike[str], run: str | None = None,
     if cp is None:
         raise Refusal(f"run {run_id} has no day-{day} checkpoint")
     result = dv.derive(rows, run_id, cp["id"], baseline)
+    if result["window_s"] < day * 86400:
+        raise Refusal(f"the log's own timestamps put the day-{day} checkpoint {result['window_s'] / 86400:.3f} "
+                      f"days after the start")
+    ticks = sum(1 for r in rows[result["from_event_id"] - 1:cp["id"]]
+                if r["kind"] == "proof_tick" and dv._payload(r).get("run_id") == run_id)
+    tick_s = dv._payload(rows[result["from_event_id"] - 1]).get("tick_s") or dv.DEFAULT_TICK_S
+    ran = ticks or any(r["kind"] == "runner_started" for r in rows[result["from_event_id"] - 1:cp["id"]])
+    # A log with no runner activity at all claims no uptime (it reports 0), so only a log that shows a runner
+    # is held to the tick count.
+    if ran and ticks < TICK_COVERAGE * day * 86400 / tick_s:
+        raise Refusal(f"only {ticks} proof_tick events cover {day} days at tick_s {tick_s}: the clock may have "
+                      f"been set forward")
     log_bytes = "".join(json.dumps({k: r[k] for k in dv.FIELDS}, sort_keys=True, ensure_ascii=False) + "\n"
                         for r in rows[:cp["id"]]).encode("utf-8")
     report = dict(result)
@@ -243,7 +285,7 @@ def publish(day: int, out: str | os.PathLike[str], run: str | None = None,
     if report["limiting_factor"] is None and not report["pass"]:
         report["limiting_factor"] = {"metric": "baseline", "detail": "the result is not a pass and no factor was found"}
     outdir = Path(out)
-    outdir.mkdir(parents=True, exist_ok=True)
+    outdir.parent.mkdir(parents=True, exist_ok=True)
     files = {
         "events.jsonl": log_bytes,
         "derive.py": Path(dv.__file__).read_bytes(),
@@ -251,8 +293,23 @@ def publish(day: int, out: str | os.PathLike[str], run: str | None = None,
         "report.json": (dv.dumps(report) + "\n").encode("utf-8"),
         "report.md": _report_md(report).encode("utf-8"),
     }
-    for name, data in files.items():
-        tmp = outdir / f".{name}.tmp"
-        tmp.write_bytes(data)
-        os.replace(tmp, outdir / name)
+    # Every file goes into a staging folder first; only a complete folder is renamed into place, so a kill
+    # leaves the old publication or the new one, never a mixture.
+    stage = Path(tempfile.mkdtemp(prefix=f".{outdir.name}.stage-", dir=outdir.parent))
+    old = outdir.parent / f".{outdir.name}.old-{uuid.uuid4().hex}"
+    try:
+        for name, data in files.items():
+            tmp = stage / f".{name}.tmp"
+            tmp.write_bytes(data)
+            os.replace(tmp, stage / name)
+        stage.chmod(0o755)
+        if outdir.exists():
+            os.replace(outdir, old)
+        os.replace(stage, outdir)
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+        if old.exists() and outdir.exists():
+            shutil.rmtree(old, ignore_errors=True)
+        elif old.exists():
+            os.replace(old, outdir)  # the swap failed half way: put the old publication back
     return report
