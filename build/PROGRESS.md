@@ -11,8 +11,9 @@ Rewritten, not appended. Last update: 2027-01-01, Level 3 setup (no agents ran; 
   (agent/break/f10 + agent/rehearsal/f10-fix, 9411685); #80 then #81; the shared Level 3 contract (agent/spine/l3-shared).
 - Shared contract landed on agent/spine/l3-shared at 85cfb7d: docs/contracts/L3-shared.md, tanishi/core_state/l3.py,
   migration 0004_level3.sql (18 tables), tests/core_state/test_l3_migration.py.
-- Exams landed on sprint-2: F13, F15, F20, F21, F23. Running: F12 F14 F16 F17 F18 F19 F22 F24 F26. Not started: F25.
-- Builders running: F20 (agent/mind/f20), F23 (agent/evolution/f23), F15 (agent/hands/f15, ahead of F14, against L3-shared section 5).
+- Exams landed on sprint-2: F12, F13, F14, F15, F19, F20, F21, F23. Running: F16 F17 F18 F22 F24 F26. Not started: F25.
+- F20 built by its builder (agent/mind/f20, 18/18 now; L1 later not run, no Ollama), merged into sprint-2; breaker running.
+- Builders running: F12 (agent/spine/f12), F14 (agent/hands/f14), F15 (agent/hands/f15), F21 (agent/mind/f21), F23 (agent/evolution/f23).
 - Builders start per entry as soon as its exam is pushed, from agent/land/sprint-2 (or main once it has it).
 
 ## Where things stand (2026-12-27, 02:00 IST)
@@ -166,9 +167,9 @@ Rewritten, not appended. Last update: 2027-01-01, Level 3 setup (no agents ran; 
 - D36 (2027-01-01): events.append(conn, ...) inside the caller's transaction is F12's first change (L3-shared.md section 0).
   Until it lands, entries emit right after their own commit.
 - D37 (2027-01-01): the .venv's Python has SQLite 3.45.3, a WAL-corrupting version the F12 runner must refuse. Level 3 work
-  runs under /Users/jmishra/Personal/tanishi-venvs/safe-sqlite/bin/python (Homebrew 3.12.13, SQLite 3.53.1). It installs
-  nothing: a .pth file adds the .venv's site-packages, so the packages are identical. Verifiers use it too. (pip cannot
-  install on this Mac right now: platform.mac_ver() returns empty, even outside the sandbox.)
+  runs under /Users/jmishra/Personal/tanishi-venvs/safe-sqlite/bin/python: uv's standalone CPython 3.12.16 (SQLite 3.55.0,
+  in tanishi-venvs/pythons), with exactly the .venv's pinned packages (pip freeze). Verifiers use it too. Homebrew's Pythons
+  are unusable here: their pyexpat links a system libexpat missing a symbol, so plistlib and platform.mac_ver() fail.
 
 ## Incidents
 - 2026-12-24: PR #38 was merged while its CI check was still pending (`gh pr checks --watch` returned early). The run then
