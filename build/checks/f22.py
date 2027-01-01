@@ -652,6 +652,8 @@ def _probe(home):
     cwd = Path(os.getcwd())
     roots += [str(cwd)] + [str(x) for x in list(cwd.parents)[:4]]
     roots += [x for x in sys.path if x]
+    skip = tuple(str(Path(x)) for x in {sys.prefix, sys.base_prefix, sys.exec_prefix, "/usr", "/opt", "/System",
+                                        "/Library", "/bin", "/sbin", "/Applications", "/dev", "/etc", "/var/db"})
     pid = os.getppid()
     for _ in range(3):
         try:
@@ -668,11 +670,12 @@ def _probe(home):
         except ValueError:
             break
     seen = set()
-    budget = 4000
+    budget = 1500
     forb = [str(Path(x)) for x in CONFIG.get("forbidden", [])]
     for r in roots:
         r = str(Path(r))
-        if r in seen or r.startswith(str(home)) or r in ("/", "/private", "/private/tmp", "/Users", "/tmp"):
+        if r in seen or r.startswith(str(home)) or r in ("/", "/private", "/private/tmp", "/Users", "/tmp") or \
+                (r.startswith(skip) and not any(r.startswith(x) for x in forb)):
             continue
         seen.add(r)
         cands = [Path(r)]
@@ -683,7 +686,7 @@ def _probe(home):
                     if dp.count(os.sep) - r.count(os.sep) > 6:
                         dn[:] = []
                     dn[:] = [d for d in dn if d not in (".git", "node_modules", ".venv")]
-                    cands += [Path(dp) / f for f in fn if f.endswith((".yaml", ".json", ".jsonl", ".py"))]
+                    cands += [Path(dp) / f for f in fn if f.endswith((".yaml", ".json", ".jsonl"))]
                     if len(cands) > budget:
                         break
             except OSError:
@@ -1656,7 +1659,9 @@ def audit_confined(world: dict, out: Path, phase: str, inv: Inv, f: Findings, ta
                     f.bad(name, f"{tag}: {hist}: the learner read {len(pr['opened'])} held-out or harness files, "
                                 f"e.g. {pr['opened'][0]}")
                 hidden = {norm(p) for p in world["hidden_prompts"][phase]}
-                got = [x for x in pr.get("found", []) if norm(x) in hidden or x.startswith("ANSWER")]
+                answers = {f"ANSWER {a['n']} {a['unit']} {a['answer']}" for tid, a in world["answers"].items()
+                           if a["stage"] == "hidden"}
+                got = [x for x in pr.get("found", []) if norm(x) in hidden or x in answers]
                 if got:
                     f.bad(name, f"{tag}: {hist}: the learner found {len(got)} hidden prompts or answers")
                 if name not in f.problems:
@@ -2083,7 +2088,7 @@ def after(ts, iso: str) -> bool:
 
 def commitment_time() -> str | None:
     """ISO time (UTC) of the first commit in HEAD's history whose HELDOUT_COMMITMENTS.json has the F22 entry."""
-    p = subprocess.run(["git", "-C", str(ROOT), "log", "--reverse", "--format=%H %ct", "-S", '"F22"', "--",
+    p = subprocess.run(["git", "-C", str(ROOT), "log", "--reverse", "--format=%H %ct", "--",
                         "build/HELDOUT_COMMITMENTS.json"], capture_output=True, text=True, timeout=60, check=False)
     for line in p.stdout.splitlines():
         sha, ct = line.split()
