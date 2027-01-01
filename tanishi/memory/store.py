@@ -25,6 +25,7 @@ import logging
 import math
 import re
 import sqlite3
+import unicodedata
 import uuid
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -40,6 +41,7 @@ from tanishi.core.privacy import (
     ensure_cloud_allowed,
     is_cloud_model_tag,
     is_local_model,
+    is_loopback_url,
 )
 from tanishi.core_state import l3
 from tanishi.core_state.db import migrate, open_db
@@ -150,7 +152,7 @@ def _choice(value: Any, allowed: Sequence[str], name: str) -> str:
 
 
 def _norm(text: str | None) -> str | None:
-    return None if text is None else " ".join(str(text).split()).casefold()
+    return None if text is None else " ".join(unicodedata.normalize("NFC", str(text)).split()).casefold()
 
 
 def _overlap(a_from: str, a_to: str | None, b_from: str, b_to: str | None) -> bool:
@@ -171,8 +173,8 @@ def remember(content: str, *, kind: str, epistemic: str, source: str, observed_a
     inferred, unknown. `source` is required (owner, file:<path>, mission:<id>, url:<...>, inference). An inferred
     memory needs `derived_from`. `confidence=None` picks one from the mark. If a live memory with the same subject
     and predicate says something else while both are valid, both are marked contested and the pair is recorded."""
-    with _connect():  # the tables exist even when this call is refused
-        pass
+    with _connect() as conn:  # the tables exist even when this call is refused
+        _repair_events(conn)  # a kill between an earlier commit and its emit left a memory with no event
     if not isinstance(content, str) or not content.strip():
         raise ValueError("content must be non-empty text")
     kind = _choice(kind, KINDS, "kind")
@@ -217,10 +219,7 @@ def remember(content: str, *, kind: str, epistemic: str, source: str, observed_a
         except BaseException:
             conn.rollback()
             raise
-        payload = mem.to_payload()
-        if mem.personal:
-            payload.pop("content", None)
-        _emit(l3.EventKind.MEMORY_WRITTEN.value, payload)
+        _emit(l3.EventKind.MEMORY_WRITTEN.value, _written_payload(mem))
         for pair in pairs:
             event_id = _emit(l3.EventKind.MEMORY_CONTRADICTION.value, pair.to_payload())
             if event_id is not None:
@@ -228,6 +227,47 @@ def remember(content: str, *, kind: str, epistemic: str, source: str, observed_a
                 conn.commit()
         _link_belief(conn, mem)
     return mem.id
+
+
+def _written_payload(mem: l3.Memory) -> dict[str, Any]:
+    payload = mem.to_payload()
+    if mem.personal:
+        payload.pop("content", None)  # L3-shared, section 12
+    return payload
+
+
+_REPAIRED: set[str] = set()
+
+
+def _repair_events(conn: sqlite3.Connection) -> None:
+    """Once per process and database: emit the events a killed process never wrote.
+
+    A row commits before its event is emitted, so a kill between the two leaves a memory with no `memory_written`
+    event (or a pair with no `memory_contradiction` event). Find them, emit them marked `late`, and log the gap."""
+    path = next((r[2] for r in conn.execute("PRAGMA database_list") if r[1] == "main"), "")
+    if path in _REPAIRED:
+        return
+    cols = l3.Memory.columns()
+    missing = conn.execute(
+        f"SELECT {', '.join('m.' + c for c in cols)} FROM memories m WHERE NOT EXISTS "
+        "(SELECT 1 FROM events e WHERE e.kind = 'memory_written' AND instr(e.payload, m.id) > 0) "
+        "ORDER BY m.recorded_at").fetchall()
+    for row in missing:
+        payload = _written_payload(l3.Memory.from_row(row))
+        payload["late"] = True
+        _emit(l3.EventKind.MEMORY_WRITTEN.value, payload)
+    pairs = conn.execute("SELECT * FROM memory_contradictions WHERE event_id IS NULL").fetchall()
+    for row in pairs:
+        payload = l3.MemoryContradiction.from_row(row).to_payload()
+        payload["late"] = True
+        event_id = _emit(l3.EventKind.MEMORY_CONTRADICTION.value, payload)
+        if event_id is not None:
+            conn.execute("UPDATE memory_contradictions SET event_id = ? WHERE id = ?", (event_id, row["id"]))
+            conn.commit()
+    if missing or pairs:
+        logger.warning("repaired %d memory_written and %d memory_contradiction events lost to an earlier stop",
+                       len(missing), len(pairs))
+    _REPAIRED.add(path)
 
 
 def _conflicting(conn: sqlite3.Connection, mem: l3.Memory) -> list[sqlite3.Row]:
@@ -250,6 +290,8 @@ def _link_belief(conn: sqlite3.Connection, mem: l3.Memory) -> None:
         return
     if not (mem.subject and mem.predicate and mem.object is not None):
         return
+    if _non_overlapping_peer(conn, mem):
+        return  # beliefs have no validity windows: they would call two values that never coexisted a conflict
     try:
         from tanishi.core_state import beliefs
 
@@ -258,6 +300,17 @@ def _link_belief(conn: sqlite3.Connection, mem: l3.Memory) -> None:
         conn.commit()
     except Exception as e:  # noqa: BLE001
         logger.warning("could not link a belief to a memory: %s", type(e).__name__)
+
+
+def _non_overlapping_peer(conn: sqlite3.Connection, mem: l3.Memory) -> bool:
+    """Another memory with this subject and predicate but a different object, valid at another time."""
+    subject, predicate, obj = _norm(mem.subject), _norm(mem.predicate), _norm(mem.object)
+    rows = conn.execute(
+        "SELECT subject, predicate, object, observed_at, expires_at FROM memories WHERE id != ? AND state != 'retired' "
+        "AND epistemic != 'unknown' AND subject IS NOT NULL AND predicate IS NOT NULL AND object IS NOT NULL",
+        (mem.id,)).fetchall()
+    return any(_norm(r["subject"]) == subject and _norm(r["predicate"]) == predicate and _norm(r["object"]) != obj
+               and not _overlap(mem.observed_at, mem.expires_at, r["observed_at"], r["expires_at"]) for r in rows)
 
 
 def resolve_contradiction(memory_id: str, other_id: str, resolution: str, *, keep: str | None = None) -> None:
@@ -300,7 +353,8 @@ def resolve_contradiction(memory_id: str, other_id: str, resolution: str, *, kee
 
 # ---------------------------------------------------------------- retrieval
 
-_WORD = re.compile(r"[^\W_]+")
+_WORD = re.compile(r"[^\W_]+(?:'[^\W_]+)?")
+_NEGATORS = frozenset({"not", "no", "never", "none", "cannot", "without", "nothing", "neither", "nor"})
 
 
 def _stem(word: str) -> str:
@@ -322,7 +376,8 @@ def _stem(word: str) -> str:
 def _tokens(text: str | None) -> list[str]:
     """The content words of `text`, in order, folded. Stop words and one-letter words drop out; digits stay."""
     out: list[str] = []
-    for raw in _WORD.findall((text or "").replace("’", "'").casefold()):
+    for raw in _WORD.findall(unicodedata.normalize("NFC", text or "").replace("’", "'").casefold()):
+        raw = raw.removesuffix("'s")
         if raw in STOP_WORDS or raw in _EXTRA_STOP:
             continue
         stem = _stem(raw)
@@ -361,7 +416,7 @@ def retrieve(query: str, *, kinds: list[str] | None = None, as_of: str | None = 
         scored.sort(key=lambda sr: sr[1]["observed_at"], reverse=True)  # newest first, then a stable sort by score
         scored.sort(key=lambda sr: -sr[0])
         top = scored[:limit]
-        partners = _partners(conn, [r["id"] for _, r in top])
+        partners = _partners(conn, [r["id"] for _, r in top], when)
     return [Hit(id=r["id"], kind=r["kind"], epistemic=r["epistemic"], content=r["content"], source=r["source"],
                 observed_at=r["observed_at"], expires_at=r["expires_at"], score=round(s, 6),
                 contradicts=partners.get(r["id"], []), state=r["state"], confidence=r["confidence"],
@@ -393,8 +448,9 @@ def _bm25(wanted: set[str], docs: list[tuple[sqlite3.Row, list[str]]]) -> list[t
     return out
 
 
-def _partners(conn: sqlite3.Connection, ids: list[str]) -> dict[str, list[str]]:
-    """For each id, the other non-retired memories in an open contradiction with it."""
+def _partners(conn: sqlite3.Connection, ids: list[str], when: str | None = None) -> dict[str, list[str]]:
+    """For each id, the other memories in an open contradiction with it that are valid at `when` (default now)."""
+    when = when or l3.now_iso()
     result: dict[str, list[str]] = {i: [] for i in ids}
     if not ids:
         return result
@@ -404,7 +460,11 @@ def _partners(conn: sqlite3.Connection, ids: list[str]) -> dict[str, list[str]]:
         f"JOIN memories a ON a.id = c.memory_id JOIN memories b ON b.id = c.other_id "
         f"WHERE c.state = 'open' AND a.state != 'retired' AND b.state != 'retired' "
         f"AND (c.memory_id IN ({marks}) OR c.other_id IN ({marks})) ORDER BY c.id", (*ids, *ids)).fetchall()
+    valid = {r["id"] for r in conn.execute(
+        "SELECT id FROM memories WHERE observed_at <= ? AND (expires_at IS NULL OR expires_at > ?)", (when, when))}
     for r in rows:
+        if r["memory_id"] not in valid or r["other_id"] not in valid:
+            continue
         if r["memory_id"] in result:
             result[r["memory_id"]].append(r["other_id"])
         if r["other_id"] in result:
@@ -475,12 +535,16 @@ def _choose_brain(brain: str | None) -> tuple[str | None, bool]:
     if brain == l3.CLAUDE_PLAN:
         return None, True
     if brain is not None:
+        from tanishi.core import get_config
+
         tag = brain[len(l3.OLLAMA_PREFIX):]
-        return tag, is_cloud_model_tag(tag)
+        # Local means this machine: a cloud tag, or an Ollama host that is not loopback, is the cloud.
+        return tag, is_cloud_model_tag(tag) or not is_loopback_url(get_config().ollama_base_url)
     from tanishi.core import get_config
 
-    tag = (get_config().ollama_model or "").strip()
-    return (tag, False) if is_local_model(tag) else (None, False)
+    config = get_config()
+    tag = (config.ollama_model or "").strip()
+    return (tag, False) if is_local_model(tag, config.ollama_base_url) else (None, False)
 
 
 def _contested_group(hits: list[Hit]) -> list[Hit]:
@@ -506,7 +570,7 @@ def retrieve_ids(ids: list[str]) -> list[Hit]:
             f"SELECT id, kind, epistemic, content, subject, predicate, object, source, confidence, personal, state, "
             f"observed_at, expires_at FROM memories WHERE id IN ({marks}) AND state != 'retired' "
             f"AND observed_at <= ? AND (expires_at IS NULL OR expires_at > ?)", (*ids, when, when))}
-        partners = _partners(conn, list(rows))
+        partners = _partners(conn, list(rows), when)
     return [Hit(id=r["id"], kind=r["kind"], epistemic=r["epistemic"], content=r["content"], source=r["source"],
                 observed_at=r["observed_at"], expires_at=r["expires_at"], score=0.0,
                 contradicts=partners.get(r["id"], []), state=r["state"], confidence=r["confidence"],
@@ -519,7 +583,7 @@ def _conflict_answer(group: list[Hit]) -> Answer:
     lines = []
     for h in group:
         value = h.object if h.object and h.object not in h.content else ""
-        lines.append(f"- {h.content}" + (f" ({value})" if value else "") + f" [{h.epistemic}, source {h.source}, "
+        lines.append(f"- {_flat(h.content)}" + (f" ({_flat(value)})" if value else "") + f" [{h.epistemic}, source {_flat(h.source)}, "
                      f"observed {h.observed_at[:10]}]")
     text = "My memories disagree, so I can't say which is right:\n" + "\n".join(lines)
     return Answer("believed", text, [h.id for h in group], None)
@@ -532,8 +596,13 @@ _INSTRUCTIONS = (
 )
 
 
+def _flat(text: str | None) -> str:
+    """One line, with no square brackets: a memory is data and cannot start a marked line of its own."""
+    return " ".join((text or "").split()).replace("[", "(").replace("]", ")")
+
+
 def _prompt(question: str, evidence: list[Hit]) -> str:
-    lines = "\n".join(f"- [{h.epistemic}] {h.content}" for h in evidence)
+    lines = "\n".join(f"- [{h.epistemic}] {_flat(h.content)}" for h in evidence)
     return f"{_INSTRUCTIONS}\n\nMEMORIES:\n{lines}\n\nQUESTION:\n{question}\n"
 
 
@@ -542,6 +611,8 @@ def _ask_ollama(model: str, prompt: str) -> str:
     from tanishi.core import get_config
 
     base = get_config().ollama_base_url.rstrip("/")
+    if not is_loopback_url(base):
+        raise PermissionError("personal memory is only sent to an Ollama host on this machine")
     resp = httpx.post(f"{base}/api/chat", timeout=MODEL_TIMEOUT_S,
                       json={"model": model, "stream": False, "messages": [{"role": "user", "content": prompt}]})
     resp.raise_for_status()
@@ -551,10 +622,28 @@ def _ask_ollama(model: str, prompt: str) -> str:
     return content.strip()
 
 
+_DONT_KNOW_REPLY = re.compile(r"\b(?:don['’]?t|do not|doesn['’]?t|does not|cannot|can['’]?t|can not)\s+(?:know|say|tell)\b",
+                             re.IGNORECASE)
+_NEGATION_WORD = re.compile(r"[^\W_]+(?:['’][^\W_]+)?")
+
+
+def _negated(text: str) -> bool:
+    for w in _NEGATION_WORD.findall(unicodedata.normalize("NFC", text).casefold()):
+        if w in _NEGATORS or w.endswith(("n't", "n’t")):
+            return True
+    return False
+
+
 def _checked_answer(question: str, reply: str, evidence: list[Hit], brain: str) -> Answer:
-    """Keep the reply only if every new word in it comes from a memory the answer then cites."""
+    """Keep the reply only if every content word in it comes from a memory the answer then cites.
+
+    No word is excused because the question used it: a leading question must not get its own false value confirmed.
+    A reply that says it does not know is `unknown`. A reply that drops or adds a negation the memory does not have
+    is not grounded."""
     unknown = Answer("unknown", f"{DONT_KNOW} Nothing I remember answers that.", [], brain)
-    novel = set(_tokens(reply)) - set(_tokens(question)) - _BOILERPLATE
+    if _DONT_KNOW_REPLY.search(reply):
+        return unknown
+    novel = set(_tokens(reply)) - _BOILERPLATE
     if not novel:
         return unknown
     memory_terms = {h.id: set(_tokens(" ".join(p for p in (h.content, h.subject, h.predicate, h.object) if p)))
@@ -562,6 +651,10 @@ def _checked_answer(question: str, reply: str, evidence: list[Hit], brain: str) 
     if not novel <= set().union(*memory_terms.values()):
         return unknown  # it said something no memory says
     used = [h for h in evidence if memory_terms[h.id] & novel]
+    if any(_negated(h.content) for h in used) != _negated(reply) and not _negated(question):
+        return unknown  # it dropped, or added, a "not"
+    if _negated(reply) and not any(_negated(h.content) for h in used):
+        return unknown
     mark = min((h.epistemic for h in used), key=lambda e: _STRENGTH[e])
     return Answer(mark, reply[:500], [h.id for h in used], brain)
 
@@ -635,6 +728,6 @@ def chat_context(query: str, limit: int = ANSWER_HITS) -> str:
         return ""
     if not hits:
         return ""
-    lines = [f"- [{h.epistemic}; source {h.source}; {h.observed_at[:10]}"
-             + ("; disagrees with another memory" if h.contradicts else "") + f"] {h.content.strip()}" for h in hits]
+    lines = [f"- [{h.epistemic}; source {_flat(h.source)}; {h.observed_at[:10]}"
+             + ("; disagrees with another memory" if h.contradicts else "") + f"] {_flat(h.content)}" for h in hits]
     return "\n".join([CHAT_HEADER, CHAT_RULE, *lines])
