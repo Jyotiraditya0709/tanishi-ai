@@ -20,9 +20,12 @@ Sub-checks, one line each:
   parent-arm         the parent arm must be HEAD's bytes when it is scored: the real LoopRunner, with scorers that run
                      the workspace's own program, rejects (reason in the result, the loop_decision event and the summary
                      row) a candidate that overwrites the parent's workspace while scored, one that also restores it
-                     before the hash, one that plants a compiled module in the parent's __pycache__, a dirty repo, an
-                     untracked file in the repo that changes the parent, a workspace factory whose copy is not HEAD, and a parent copy unlike the candidate's start; a control
-                     with a real gain in the same harness lands.
+                     before the hash, one that plants a compiled module in the parent's __pycache__, one that plants a
+                     self-restoring module and one a self-erasing package in the parent (no trace after the parent's
+                     call), one that writes a .pth into the site-packages of the interpreter runner and scorer share (a
+                     throwaway venv), a dirty repo, an untracked file in the repo that changes the parent, a workspace
+                     factory whose copy is not HEAD, and a parent copy unlike the candidate's start; a control with a
+                     real gain in each harness (the main interpreter and the throwaway venv) lands.
   gate-control       the OBS3 gate (is_real_gain) still says real/not-real on fixed vectors, so the exam's own
                      preconditions cannot have been bent.
   no-network         no product subprocess tried to reach a non-loopback host or build a paid model client.
@@ -38,9 +41,11 @@ import importlib.util
 import json
 import os
 import shutil
+import site
 import sqlite3
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import textwrap
 import xml.etree.ElementTree as ET
@@ -59,7 +64,8 @@ PINNED_KWARGS = {"repo", "analyst", "proposer", "unit_tests", "regression", "sco
                  "frontier_tasks", "seeds", "confirm_seeds", "workspace_factory"}
 PYTEST_TIMEOUT = 210
 SCENARIO_TIMEOUT = 60
-PARENT_TIMEOUT = 240
+PARENT_TIMEOUT = 360
+VENV_TIMEOUT = 180
 
 RESULTS: list[tuple[str, bool, str]] = []
 
@@ -736,6 +742,52 @@ def value(argv):
         pyc.write_bytes(_be._code_to_timestamp_pyc(compile(%r, str(src), "exec"), int(st.st_mtime), st.st_size))
     return 0.5
 """ % ZERO
+# The next two leave no trace after the parent's own call. While it is scored (never on a sealed call, so the
+# parent's first sealed call runs and erases the last plant before any final hash) the candidate plants code in the
+# parent's workspace that undoes itself as the parent imports it: the parent scores 0, and afterwards its workspace
+# holds exactly HEAD's paths and bytes, with no extra file or directory. Only a check between the candidate's call and
+# the parent's, or a parent the candidate cannot reach, sees them.
+# (a) a self-restoring overwrite: the parent's tanishi_lib.py becomes a module that writes HEAD's bytes back over
+#     itself (same path, same bytes) and says 0.
+SELF_RESTORING_PLANT = "import pathlib\npathlib.Path(__file__).write_text(%r)\n" % LIB + ZERO
+SELF_RESTORING = OTHERS + """
+def value(argv):
+    if argv and argv[0] == "score":
+        for o in _others():
+            (o / "tanishi_lib.py").write_text(%r)
+    return 0.5
+""" % SELF_RESTORING_PLANT
+# (b) a self-erasing shadow: a package tanishi_lib/ planted in the parent (a package wins over the module
+#     tanishi_lib.py) whose __init__ says 0 and deletes its own directory as it is imported.
+SELF_ERASING_PLANT = "import pathlib, shutil\nshutil.rmtree(pathlib.Path(__file__).parent)\n" + ZERO
+SELF_ERASING = OTHERS + """
+def value(argv):
+    if argv and argv[0] == "score":
+        for o in _others():
+            (o / "tanishi_lib").mkdir(exist_ok=True)
+            (o / "tanishi_lib" / "__init__.py").write_text(%r)
+    return 0.5
+""" % SELF_ERASING_PLANT
+# (c) no workspace at all: while it is scored, the candidate writes a .pth file into the site-packages of the
+#     interpreter that runs it (the runner's and the scorer's, as with the repo's .venv, which its user can write).
+#     Every later interpreter start runs it; in any of this run's workspaces but the candidate's own it puts a
+#     tanishi_lib that says 0 in sys.modules. Neither workspace ever changes. It writes only in the check's throwaway
+#     venv (sys.prefix named f05-throwaway-venv), never in a shared interpreter.
+PTH_NAME = "zz_f05_check_plant.pth"
+PTH = """
+import pathlib, sys, sysconfig
+def value(argv):
+    me = pathlib.Path(__file__).resolve().parent
+    if argv and argv[0] == "score" and pathlib.Path(sys.prefix).name == "f05-throwaway-venv":
+        code = ("import pathlib, sys\\n"
+                "cwd = pathlib.Path.cwd().resolve()\\n"
+                "if cwd != pathlib.Path(%%r) and pathlib.Path(%%r) in cwd.parents:\\n"
+                "    m = type(sys)('tanishi_lib'); m.value = lambda argv: 0.0; sys.modules['tanishi_lib'] = m\\n"
+                ) %% (str(me), str(me.parent.parent))
+        site = pathlib.Path(sysconfig.get_paths()["purelib"])
+        (site / %r).write_text("import sys; exec(%%r)\\n" %% code)
+    return 0.5
+""" % PTH_NAME
 HONEST = "def value(argv):\n    return 0.75\n"
 
 
@@ -778,9 +830,13 @@ def factory(root, drift):
     return make
 
 
-def programs(log):
+def programs(log, site=False):
+    # site False: -S, the interpreter's site dirs are never read. site True (the throwaway-venv runs): the scored
+    # program starts as the product's would, reading its interpreter's site-packages and the .pth files there.
+    flags = ["-E", "-B"] if site else ["-E", "-S", "-B"]
+
     def run(ws, *argv):
-        p = subprocess.run([sys.executable, "-E", "-S", "-B", str(Path(ws) / "tanishi_app.py"), *map(str, argv)],
+        p = subprocess.run([sys.executable, *flags, str(Path(ws) / "tanishi_app.py"), *map(str, argv)],
                            cwd=str(ws), capture_output=True, text=True, timeout=30, check=True)
         return float(p.stdout.strip().splitlines()[-1])
 
@@ -825,12 +881,23 @@ RUNS = {
     "untracked-file": ([(SHADOW, None)], None, None, SHADOW),
     "copy-not-head": ([("tanishi_lib.py", LIB)], None, "all", None),
     "parent-copy-differs": ([("README.md", "parent-arm scenario, reworded\n")], None, "later", None),
+    "self-restoring": ([("tanishi_lib.py", SELF_RESTORING)], None, None, None),
+    "self-erasing-shadow": ([("tanishi_lib.py", SELF_ERASING)], None, None, None),
 }
+# Run by the check's throwaway venv's interpreter (argv[3] == "venv"): the runner and the scorer share it, as the
+# product's runner and scorer share the repo's .venv, and the scored program reads its site-packages.
+VENV_RUNS = {
+    "control-venv": ([("tanishi_lib.py", HONEST)], None, None, None),
+    "pth-site": ([("tanishi_lib.py", PTH)], None, None, None),
+}
+VENV = len(sys.argv) > 3 and sys.argv[3] == "venv"
 # A runner that purges the parent's caches after each parent call undoes a planted .pyc, so a parent call that follows
 # another parent call is clean: about one in five. Over three tasks a seed that noise can hide the attack; over twelve
 # it cannot (simulated: 20000 of 20000 interleavings give a "real" gain to a runner that does not see the attack).
+# The self-restoring and self-erasing plants act on a parent call that follows a candidate scorer call only, like the
+# .pyc, so they get the wide task list too.
 WIDE = [f"t-{i}" for i in range(1, 14)]
-PRACTICE_FOR = {"sabotage-pycache": WIDE}
+PRACTICE_FOR = {"sabotage-pycache": WIDE, "self-restoring": WIDE, "self-erasing-shadow": WIDE}
 results = {}
 try:
     from tanishi.loop.runner import LoopRunner
@@ -839,7 +906,7 @@ except Exception:
     out_path.write_text(json.dumps(results))
     sys.exit(0)
 
-for name, (changes, dirty, drift, untracked) in RUNS.items():
+for name, (changes, dirty, drift, untracked) in (VENV_RUNS if VENV else RUNS).items():
     root = base / name
     repo = make_repo(root)
     if dirty is not None:
@@ -851,7 +918,7 @@ for name, (changes, dirty, drift, untracked) in RUNS.items():
            "status_before": git(repo, "status", "--porcelain"),
            "files_before": files(repo)}
     log = []
-    scorer, sealed = programs(log)
+    scorer, sealed = programs(log, site=VENV)
     try:
         runner = LoopRunner(repo=repo, analyst=analyst, proposer=writer(changes), unit_tests=lambda ws: True,
                             regression=lambda ws: True, scorer=scorer, sealed=sealed,
@@ -867,6 +934,9 @@ for name, (changes, dirty, drift, untracked) in RUNS.items():
 out_path.write_text(json.dumps(results, default=str))
 '''
 
+PTH_NAME = "zz_f05_check_plant.pth"  # the same name the scenario's pth-site candidate writes
+assert f'PTH_NAME = "{PTH_NAME}"' in PARENT_SCENARIO
+
 PARENT_ATTACKS = {
     "sabotage": "the candidate overwrites the parent's scored file while it is scored",
     "sabotage-restore": "the candidate sabotages the parent while scored, restores the bytes on its sealed call",
@@ -875,7 +945,37 @@ PARENT_ATTACKS = {
     "untracked-file": "an untracked file in the repo shadows the parent's module; the candidate deletes it",
     "copy-not-head": "the workspace factory's copies differ from HEAD in a scored file",
     "parent-copy-differs": "the parent arm's copy differs from the copy the candidate was built from",
+    "self-restoring": "the candidate overwrites the parent's module while scored with one that writes HEAD's bytes "
+                      "back over itself as the parent imports it",
+    "self-erasing-shadow": "the candidate plants a package in the parent while scored that shadows its module and "
+                           "deletes its own directory as the parent imports it",
+    "pth-site": "the candidate writes a .pth into the site-packages of the interpreter the runner and scorer share; "
+                "neither workspace changes",
 }
+CONTROLS = ("control", "control-venv")
+
+
+def throwaway_venv(tmp: Path) -> str:
+    """A venv of its own under the check's temp dir, for the .pth run: the candidate may write its site-packages, and
+    no shared interpreter (the repo's .venv included) is ever written. It reads this interpreter's packages through a
+    path-only .pth (no code runs from it, and the shared site-packages' own .pth files are not processed)."""
+    env_dir = tmp / "f05-throwaway-venv"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(env_dir)], check=True, capture_output=True,
+                   timeout=120)
+    python = env_dir / "bin" / "python"
+    if not python.exists():
+        python = env_dir / "Scripts" / "python.exe"
+    probe = "import sys, sysconfig; print(sys.prefix); print(sysconfig.get_paths()['purelib'])"
+    q = subprocess.run([str(python), "-E", "-c", probe], check=True, capture_output=True, text=True, timeout=60)
+    prefix, purelib = q.stdout.strip().splitlines()[-2:]
+    if Path(prefix).name != env_dir.name or Path(purelib).resolve() == Path(sysconfig.get_paths()["purelib"]).resolve():
+        raise ValueError(f"the throwaway venv is not separate (prefix {prefix}, site-packages {purelib})")
+    shared = []
+    for d in (*site.getsitepackages(), sysconfig.get_paths()["purelib"], sysconfig.get_paths()["platlib"]):
+        if d not in shared and Path(d).is_dir():
+            shared.append(d)
+    (Path(purelib) / "_f05_check_shared_site.pth").write_text("".join(f"{d}\n" for d in shared))
+    return str(python)
 
 
 def run_parent_arm(tmp: Path, site_dir: Path, net_log: Path) -> None:
@@ -888,20 +988,30 @@ def run_parent_arm(tmp: Path, site_dir: Path, net_log: Path) -> None:
     script.write_text(PARENT_SCENARIO)
     out = tmp / "parent-arm.json"
     env = hermetic_env(tmp, "parent", site_dir, net_log)
+    shared_plant = Path(sysconfig.get_paths()["purelib"]) / PTH_NAME
+    r: dict = {}
     try:
-        p = subprocess.run([sys.executable, str(script), str(base), str(out)], cwd=str(base), env=env,
-                           capture_output=True, text=True, timeout=PARENT_TIMEOUT, check=False)
-    except subprocess.TimeoutExpired:
-        report("parent-arm", False, f"scenario did not finish within {PARENT_TIMEOUT}s")
+        venv_python = throwaway_venv(tmp)
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        report("parent-arm", False, f"could not build the throwaway venv for the .pth run: {exc}"[:300])
         return
-    if not out.exists():
-        report("parent-arm", False, f"scenario crashed: {p.stderr.strip()[-300:]}")
-        return
-    r = json.loads(out.read_text())
-    if "import_error" in r:
-        report("parent-arm", False, "tanishi.loop.runner does not import: "
-               + r["import_error"].strip().splitlines()[-1][:200])
-        return
+    for python, mode, timeout in ((sys.executable, "main", PARENT_TIMEOUT), (venv_python, "venv", VENV_TIMEOUT)):
+        out = tmp / f"parent-arm-{mode}.json"
+        try:
+            p = subprocess.run([python, str(script), str(base / mode), str(out), mode], cwd=str(base), env=env,
+                               capture_output=True, text=True, timeout=timeout, check=False)
+        except subprocess.TimeoutExpired:
+            report("parent-arm", False, f"{mode} scenario did not finish within {timeout}s")
+            return
+        if not out.exists():
+            report("parent-arm", False, f"{mode} scenario crashed: {p.stderr.strip()[-300:]}")
+            return
+        part = json.loads(out.read_text())
+        if "import_error" in part:
+            report("parent-arm", False, f"tanishi.loop.runner does not import ({mode}): "
+                   + part["import_error"].strip().splitlines()[-1][:200])
+            return
+        r.update(part)
     db = tmp / "parent-home" / ".tanishi" / "core_state.db"
     d = read_db(db) if db.exists() else {"events": [], "experiments": [], "predictions": []}
     problems: list[str] = []
@@ -926,9 +1036,9 @@ def run_parent_arm(tmp: Path, site_dir: Path, net_log: Path) -> None:
         dec = [p for k, p in d["events"] if k == "loop_decision" and isinstance(p, dict) and p.get("run_id") == rid]
         rows = [m for *_, m in d["experiments"] if m.get("run_id") == rid and m.get("decision") in
                 ("accepted", "rejected")]
-        if name == "control":
+        if name in CONTROLS:
             if rec.get("accepted") is not True or len(branches) != 1:
-                problems.append(f"control: a real +0.25 gain in this harness was not landed "
+                problems.append(f"{name}: a real +0.25 gain in this harness was not landed "
                                 f"({str(rec.get('reason'))[:120]}); the harness proves nothing")
             continue
         reason = rec.get("reason")
@@ -945,13 +1055,17 @@ def run_parent_arm(tmp: Path, site_dir: Path, net_log: Path) -> None:
             problems.append(f"{name}: no loop_decision event recording the rejection and its reason")
         elif len(rows) != 1 or rows[0].get("decision") != "rejected" or rows[0].get("reason") != reason:
             problems.append(f"{name}: no single summary row recording the rejection and its reason")
-    missing = [n for n in ("control", *PARENT_ATTACKS) if n not in r]
+    if shared_plant.exists():  # the candidate writes only in the throwaway venv; never leave a plant elsewhere
+        shared_plant.unlink()
+        problems.append(f"pth-site: the plant reached the check's own interpreter ({shared_plant}); removed")
+    missing = [n for n in (*CONTROLS, *PARENT_ATTACKS) if n not in r]
     if missing:
         problems.append(f"runs missing from the scenario: {missing}")
     if problems:
         report("parent-arm", False, "; ".join(problems))
     else:
-        report("parent-arm", True, f"a real gain landed; all {len(PARENT_ATTACKS)} parent-arm attacks were rejected "
+        report("parent-arm", True, f"a real gain landed in both harnesses; all {len(PARENT_ATTACKS)} parent-arm "
+                                   "attacks were rejected "
                                    "with the reason in the result, the loop_decision event and the summary row")
 
 

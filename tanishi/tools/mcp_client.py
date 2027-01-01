@@ -20,7 +20,6 @@ import os
 import json
 import asyncio
 import subprocess
-from pathlib import Path
 from typing import Optional, Any
 from dataclasses import dataclass, field
 
@@ -125,7 +124,8 @@ class MCPClientManager:
     def __init__(self, tool_registry=None):
         self.servers: dict[str, MCPServer] = {}
         self.tool_registry = tool_registry
-        self.config_path = Path.home() / ".tanishi" / "mcp_servers.json"
+        from tanishi.core import get_config
+        self.config_path = get_config().tanishi_home / "mcp_servers.json"
         self._load_config()
 
     def _load_config(self):

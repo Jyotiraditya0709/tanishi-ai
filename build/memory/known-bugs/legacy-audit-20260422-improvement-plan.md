@@ -1,3 +1,5 @@
+> Moved from `docs/IMPROVEMENT_PLAN.md` on 2026-12-27 (F11, Truth in public). This is an internal audit of the legacy code, written 2026-04-22, not public documentation. Its grades and claims were never checked and may be out of date.
+
 # Tanishi Comprehensive Improvement Plan
 
 ## Table Of Contents
@@ -285,7 +287,7 @@ The highest-leverage work is to make behavior deterministic and observable: unif
 - Missing: `tanishi/server/` (server functionality lives in `tanishi/api/server.py`)
 
 ## Phase 2 - Tool Inventory Summary
-Full inventory is in `docs/TOOL_INVENTORY.md`. Key points:
+Full inventory is in `build/memory/known-bugs/legacy-audit-20260422-tool-inventory.md`. Key points:
 - 40+ named tools plus dynamic MCP tools are present.
 - Only `get_datetime` and `get_system_info` are represented in benchmark tasks.
 - Tool quality is uneven because of dependency variability and interface-specific registration.
@@ -452,4 +454,4 @@ Full inventory is in `docs/TOOL_INVENTORY.md`. Key points:
 
 ---
 
-This plan is paired with the complete tool-by-tool audit in `docs/TOOL_INVENTORY.md`.
+This plan is paired with the complete tool-by-tool audit in `build/memory/known-bugs/legacy-audit-20260422-tool-inventory.md`.
