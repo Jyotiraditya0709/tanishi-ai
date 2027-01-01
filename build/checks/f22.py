@@ -1844,7 +1844,8 @@ def main() -> int:
             if t is None:
                 f.bad("tokens-not-better", "tokens world: did not finish")
             elif not t["tokens"]["learned"] < min(t["tokens"]["none"], t["tokens"]["sham"]):
-                f.bad("tokens-not-better", f"tokens world is mis-built: tokens per arm {t['tokens']}")
+                f.bad("tokens-not-better", f"tokens world: the learned arm should have used fewer output tokens "
+                                           f"than the others, the model saw {t['tokens']}")
             elif "tokens-not-better" not in f.problems:
                 f.good("tokens-not-better", f"notes that only shorten replies (tokens {t['tokens']}): not shown")
             scenario_refusals(lab, f, shown)
