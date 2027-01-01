@@ -67,7 +67,7 @@ def world(tmp_path):
 
     def cmd(*args, stdin=None, env=None, timeout=60):
         return subprocess.run([sys.executable, "-m", "tanishi.runner", *args], input=stdin, text=True, cwd=tmp_path,
-                              env={**w.env, **(env or {})}, capture_output=True, timeout=timeout)
+                              env={**w.env, **(env or {})}, capture_output=True, timeout=timeout, check=False)
 
     def submit(capabilities=("fake.do",) * 3):
         steps = [{"capability": c, "input": {"n": i}} for i, c in enumerate(capabilities)]
@@ -84,7 +84,7 @@ def world(tmp_path):
     def wait_stopped(p, timeout=30):
         end = time.time() + timeout
         while time.time() < end:
-            st = subprocess.run(["ps", "-o", "stat=", "-p", str(p.pid)], capture_output=True, text=True).stdout
+            st = subprocess.run(["ps", "-o", "stat=", "-p", str(p.pid)], capture_output=True, text=True, check=False).stdout
             if st.strip().startswith("T"):
                 return True
             if p.poll() is not None:
@@ -266,7 +266,7 @@ def test_unsafe_sqlite_refuses_and_touches_nothing(world, version):
     tup = tuple(int(x) for x in version.split("."))
     code = (f"import sqlite3,sys,runpy; sqlite3.sqlite_version={version!r}; sqlite3.sqlite_version_info={tup!r}; "
             "sys.argv=['tanishi.runner','run','--until-idle']; runpy.run_module('tanishi.runner',run_name='__main__')")
-    out = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=world.env, capture_output=True, text=True)
+    out = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=world.env, capture_output=True, text=True, check=False)
     assert out.returncode == 3 and version in out.stderr
     assert [tuple(r) for r in world.db().execute("SELECT * FROM mission_steps")] == before
     assert world.warden.asked == []

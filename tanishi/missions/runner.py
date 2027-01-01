@@ -23,11 +23,9 @@ import logging
 import os
 import signal
 import sqlite3
-import threading
 import time
 import uuid
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
 from tanishi.core_state import db, l3
@@ -47,7 +45,7 @@ POINTS = ("after_claim", "after_intent", "after_recheck", "after_act", "in_resul
 class Fenced(Exception):
     """Another runner owns this step now, or the lease ran out. Write nothing more."""
 
-    def __init__(self, step: "Step"):
+    def __init__(self, step: Step):
         super().__init__(f"step {step.id} fenced at fence {step.fence}")
         self.step = step
 

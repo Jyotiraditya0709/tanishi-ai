@@ -25,7 +25,7 @@ def repo_root() -> Path:
 
 def _fixed(python: str) -> bool:
     try:
-        return subprocess.run([python, "-c", _PROBE], capture_output=True, timeout=20).returncode == 0
+        return subprocess.run([python, "-c", _PROBE], capture_output=True, timeout=20, check=False).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
 
