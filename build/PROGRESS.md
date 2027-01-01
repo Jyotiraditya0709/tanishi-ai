@@ -39,6 +39,19 @@ Rewritten, not appended. Last update: 2027-01-01, Level 3 setup (no agents ran; 
 - Running (wave 4): F10 breaker, F11 builder, F07 cross-check, rule-3 tests for F01, F04, F05, F06; F09 sandbox builder and
   integrator.
 
+## Evidence on main (2027-01-02, fresh clones of origin/main c8f6368, verifiers who built none of these)
+- F02: `python build/checks/run.py F02` exit 0, "F02: 21 passed, 0 failed". Integrity clean (#46, #77). Real path yes.
+  Rule 3: running on main (41ff160..4192052).
+- F08: exit 0, "F08: 60/60 sub-checks passed". Integrity clean (#45, #75). Real path yes. Rule 3: running (4192052..5580055).
+- F11: exit 0, "F11: PASS (real pages: 0 finding(s); controls: 66/66 hold)". Real path: no (claims check by design, D10);
+  stays open until the end.
+- F06: exit 0, "F06: 60/60 sub-checks passed in 453s". Integrity clean (#53). Real path yes. Rule 3: queued.
+- F03: exit 1, 38 passed, 31 failed: b10 (held-out folder not owned by a second OS user) and d1-d10, d13-d22, e1-e5, e7,
+  f1-f3, fc1 (the CI exam-guard owner patch is not applied to .github/). Queued: run with the owner patch applied in a
+  scratch copy to confirm every failure is owner-only, then rule 3, then park.
+- F05: exit 1, 9/11: "exam: pytest did not finish within 210s" (alone and under load), so exam-state skipped. Not
+  owner-only. Queued: diagnosis.
+
 ## Evidence so far (round 1, 2026-12-26, verifier who built none of these, fresh clone of origin/main at 55c523b)
 - F02: `python build/checks/run.py F02` exit 0, 21 passed, 0 failed.
 - F08: exit 0, 60/60 sub-checks.
