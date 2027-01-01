@@ -46,6 +46,8 @@ def cmd_run(until_idle: bool) -> int:
     except UnsafeSQLite as exc:
         print(str(exc), file=sys.stderr)
         return EXIT_UNSAFE_SQLITE
+    from tanishi.core_state import db
+    db.set_durable(True)  # registering the tools writes contracts to the Core State: sync like the runner does
     registry, adapters = _build_registry()
     runner = Runner(registry, adapters=adapters, until_idle=until_idle, require_contract=True)
     signal.signal(signal.SIGTERM, lambda *_: runner.stop())  # launchd stops us: claim nothing new, exit 0
