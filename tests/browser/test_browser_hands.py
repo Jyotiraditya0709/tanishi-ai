@@ -13,7 +13,7 @@ from tanishi.browser import contracts, origins, snapshot
 from tanishi.browser import task as task_mod
 from tanishi.browser.tools import Hands
 from tanishi.core import privacy
-from tanishi.core_state import db, l3
+from tanishi.core_state import l3
 from tanishi.tools import register_all_tools
 from tanishi.tools.registry import ToolRegistry
 
@@ -175,10 +175,15 @@ def test_brain_reply_parsing():
 
 # ---------------------------------------------------------------------------------------------- the contract rows
 
-def test_contract_rows_fit_the_migrated_tables(tmp_path):
+def test_contract_rows_fit_the_migrated_tables(tmp_path, monkeypatch):
+    from tanishi.capabilities import store
+    monkeypatch.setenv("TANISHI_CORE_STATE_DB", str(tmp_path / "cs.db"))
+    reg = ToolRegistry()
+    browser.register(reg, allowed_origins=[ORIGIN])
+    browser.close()
+    assert store.persist_contracts(contracts.browser_contracts())  # the same rows again: nothing new
     conn = sqlite3.connect(str(tmp_path / "cs.db"))
-    db.migrate(conn)
-    assert contracts.publish_contracts(conn) == 4 and contracts.publish_contracts(conn) == 0
+    assert conn.execute("select count(*) from capability_contracts").fetchone()[0] == 4
     rows = {r[0]: r for r in conn.execute("select tool_name, adapter, permission, idempotency, args_schema, verify "
                                           "from capability_contracts")}
     assert set(rows) == set(contracts.TOOL_NAMES)

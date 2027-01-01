@@ -330,6 +330,7 @@ class EventKind(StrEnum):
     EVOLUTION_VERSION = "evolution_version"
     EVOLUTION_PROMOTED = "evolution_promoted"
     EVOLUTION_ROLLED_BACK = "evolution_rolled_back"
+    EVOLUTION_STAGE = "evolution_stage"  # F23: {cycle_id, stage}
     RESEARCH_CANDIDATE = "research_candidate"
     MEASUREMENT = "measurement"
 

@@ -223,7 +223,8 @@ class TanishiBrain:
     def _local_model_up(self) -> bool:
         """The local model can be asked: Ollama answers and the configured model really runs here. A cloud-tagged
         Ollama model (`...:cloud`, `...-cloud`) is relayed to ollama.com, so it is a cloud model (D26)."""
-        return bool(getattr(self, "ollama_available", False)) and is_local_model(getattr(self.config, "ollama_model", ""))
+        return bool(getattr(self, "ollama_available", False)) and is_local_model(
+            getattr(self.config, "ollama_model", ""), getattr(self.config, "ollama_base_url", None))
 
     async def local_model_reply(self, prompt: str) -> str | None:
         """The local model's reply to one prompt, or None when there is no local model to ask (down, or the
@@ -235,7 +236,7 @@ class TanishiBrain:
 
     def _refuse_cloud_tagged_model(self) -> None:
         """In offline or privacy mode only a model on this machine may answer, and a cloud-tagged one is not."""
-        if not is_local_model(self.config.ollama_model):
+        if not is_local_model(self.config.ollama_model, self.config.ollama_base_url):
             raise CloudBlockedError(
                 f"{cloud_block_reason(self.config) or 'privacy mode is on'}, and OLLAMA_MODEL "
                 f"({self.config.ollama_model or 'unset'}) is an Ollama cloud model, not a local one. "
@@ -409,7 +410,12 @@ class TanishiBrain:
         """The facts saved with /remember that bear on this message, as a prompt block ("" when none).
 
         Personal data (D24): only a prompt for the local model may carry it (`_system_prompt(saved_facts=...)`)."""
-        return saved_facts_context(getattr(self, "memory_manager", None), user_input)
+        block = saved_facts_context(getattr(self, "memory_manager", None), user_input)
+        # F20: memories in the marked store (known, believed, inferred, unknown), one retrieval interface for chat too.
+        from tanishi.memory.store import chat_context
+
+        stored = chat_context(user_input)
+        return "\n\n".join(b for b in (block, stored) if b)
 
     def _saved_facts_keep_turn_local(self, user_input: str) -> bool:
         """A turn routed to the cloud whose message bears on saved facts goes to the local model instead, when it is

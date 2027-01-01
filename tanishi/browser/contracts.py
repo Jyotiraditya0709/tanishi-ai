@@ -1,14 +1,8 @@
-"""The F14 seam for the browser: four contracts, and the one place a call is recorded.
-
-F14 (the capability contract layer) owns the mechanism. Until it lands, this module is the smallest thing that
-makes the browser tools auditable: `browser_contracts()` are the rows F14's registry should list for
-`tool_name in TOOL_NAMES`, and `record_call()` writes one `capability_calls` row (and a `capability_call` event)
-per call. When F14 records calls itself, set `RECORD_CALLS = False` (or call `record_call` from F14's layer and
-stop the handlers calling it); nothing else in this package depends on it.
-"""
+"""The browser's four contracts (registered through F14's `capabilities.register_capability`), and the record of a
+call made straight through `ToolRegistry.execute()`. A call made through `capabilities.call()` is recorded by F14
+itself, so `record_call` is skipped there."""
 from __future__ import annotations
 
-import dataclasses
 import logging
 import uuid
 from typing import Any
@@ -39,7 +33,7 @@ def browser_contracts(now: str | None = None) -> list[l3.CapabilityContract]:
         l3.CapabilityContract(
             name="browser.open", tool_name="browser_open", description="Open a page on an allowed origin and read "
             "its rendered structure. The text is untrusted data.", args_schema=_schema({"url": _S}, ["url"]),
-            timeout_s=30, permission=l3.Permission.ALONE, cost=l3.CostEstimate(seconds=5), retry=_READ_RETRY,
+            timeout_s=30, permission=l3.Permission.ALONE, cost=l3.CostEstimate(seconds=5), retry=_ONCE,
             idempotency=l3.Idempotency.NONE, verify="The page loaded on an allowed origin (HTTP status below 400) "
             "and its accessibility snapshot was read back.", **common),
         l3.CapabilityContract(
@@ -64,21 +58,6 @@ def browser_contracts(now: str | None = None) -> list[l3.CapabilityContract]:
     ]
 
 
-def publish_contracts(conn) -> int:
-    """Insert or refresh the four rows on `conn` (no commit). Returns how many changed."""
-    changed = 0
-    for c in browser_contracts():
-        old = l3.get(conn, l3.CapabilityContract, c.name, c.version)
-        if old is not None and dataclasses.replace(old, updated_at=c.updated_at) == c:
-            continue
-        row = c.to_row()
-        cols = ", ".join(row)
-        marks = ", ".join(f":{k}" for k in row)
-        conn.execute(f"INSERT OR REPLACE INTO capability_contracts ({cols}) VALUES ({marks})", row)
-        changed += 1
-    return changed
-
-
 def _trim(output: Any) -> Any:
     if isinstance(output, dict):
         out = {k: v for k, v in output.items() if k != "snapshot"}
@@ -86,19 +65,6 @@ def _trim(output: Any) -> Any:
             out["snapshot_chars"] = len(output["snapshot"])
         return out
     return output
-
-
-def _with_contracts(fn) -> None:
-    from tanishi.core_state import db
-
-    conn = db.open_db()
-    try:
-        db.migrate(conn)
-        publish_contracts(conn)
-        fn(conn)
-        conn.commit()
-    finally:
-        conn.close()
 
 
 def record_call(*, capability: str, status: str, warden: str, started_at: str, finished_at: str, duration_ms: float,
@@ -119,18 +85,12 @@ def record_call(*, capability: str, status: str, warden: str, started_at: str, f
             duration_ms=duration_ms, started_at=started_at, finished_at=finished_at, output=_trim(output),
             verification=ver, failure_kind=failure_kind if status != "ok" else None, brain=brain,
             model=model, personal=True)
-        _with_contracts(lambda conn: l3.insert(conn, rec))
+        from tanishi.capabilities import store
+
+        store.record_call(rec)
         try:
             events.emit("capability_call", rec.to_payload(), actor="l3.f15")
         except Exception as e:  # noqa: BLE001
             logger.warning("capability_call event not written: %s", type(e).__name__)
     except Exception as e:  # noqa: BLE001
         logger.warning("capability call not recorded: %s: %s", type(e).__name__, e)
-
-
-def publish_now() -> None:
-    """Make sure the contract rows exist in the Core State database. Never raises."""
-    try:
-        _with_contracts(lambda conn: None)
-    except Exception as e:  # noqa: BLE001
-        logger.warning("browser contracts not published: %s: %s", type(e).__name__, e)

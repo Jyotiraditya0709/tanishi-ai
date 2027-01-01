@@ -347,6 +347,7 @@ All go through `events.emit()` (or F12's `events.append()`, section 0), actor `l
 | `skill_candidate`, `skill_attempt`, `skill_kept`, `skill_revoked` | F21 | `Skill`, `SkillAttempt` |
 | `proposal_made`, `proposal_decided` | F19 | `Proposal` |
 | `evolution_version`, `evolution_promoted`, `evolution_rolled_back` | F23 | `EvolutionVersion` |
+| `evolution_stage` | F23 | `{cycle_id, stage}`, stage one of the ten cycle stages |
 | `research_candidate` | F25 | `ResearchCandidate` |
 | `measurement` | the measuring entry | `Measurement` |
 

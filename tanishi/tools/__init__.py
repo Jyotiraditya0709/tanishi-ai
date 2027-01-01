@@ -80,6 +80,17 @@ def register_all_tools(brain, registry: ToolRegistry) -> dict[str, Any]:
     except ImportError:
         missing_packs.append("mcp_client")
 
+    # F14: every tool gets a capability contract row, migrated or listed as not migrated (and cannot run in a
+    # mission without one). A failure here must not stop the tools loading.
+    try:
+        from tanishi.capabilities.builtin import register_builtin
+
+        register_builtin(registry)
+    except Exception:
+        import logging
+
+        logging.getLogger(__name__).warning("capability contracts could not be registered", exc_info=True)
+
     if brain is not None:
         brain.mcp_manager = mcp_manager
 
