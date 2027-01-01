@@ -44,7 +44,7 @@ def take_through(candidate_id: str, *, export_dir: Path | None = None, **engine_
 
     `engine_kwargs` are the `EvolutionEngine` keyword arguments. `export_dir`, when given, receives
     `<candidate_id>.json` (the final `to_payload()`), the product's `build/research/technologies/`.
-    A cycle that builds no version (idle, stopped) leaves the candidate in `read`: nothing was learned about it.
+    A cycle that builds no version rejects the candidate, with the reason in its evidence.
     """
     from tanishi.evolution import EvolutionEngine
 
@@ -61,8 +61,11 @@ def take_through(candidate_id: str, *, export_dir: Path | None = None, **engine_
         engine = EvolutionEngine(**engine_kwargs)
         cycle = engine.cycle()
         if cycle.version_id is None:
-            out = {**rec.to_payload(), "cycle": {"status": cycle.status, "reason": cycle.reason}}
-            return out
+            reason = (cycle.reason or "").strip() or "F23 built no version"
+            final = _write(conn, candidate_id, state=l3.ResearchState.REJECTED, evidence={
+                "version_id": None, "version_state": None, "cycle_id": cycle.cycle_id, "cycle_status": cycle.status,
+                "reason": f"no version was built to try it: {reason}", "decided_by": "F23 cycle"})
+            return _export(final, candidate_id, export_dir)
         ver = conn.execute("SELECT state, commit_sha, results FROM evolution_versions WHERE id = ?",
                            (cycle.version_id,)).fetchone()
         if ver is None:
@@ -79,6 +82,10 @@ def take_through(candidate_id: str, *, export_dir: Path | None = None, **engine_
                        state=l3.ResearchState.ADOPTED if adopted else l3.ResearchState.REJECTED, evidence=evidence)
     finally:
         conn.close()
+    return _export(final, candidate_id, export_dir)
+
+
+def _export(final: l3.ResearchCandidate, candidate_id: str, export_dir: Path | None) -> dict:
     result = final.to_payload()
     if export_dir is not None:
         export_dir = Path(export_dir)

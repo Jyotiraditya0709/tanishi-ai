@@ -54,6 +54,7 @@ class FakeEngine:
         else:
             extra = dict(state=l3.VersionState.REJECTED, results={"reason": "no gain"})
         conn = db.open_db()
+        db.migrate(conn)
         l3.insert(conn, l3.EvolutionVersion(id=vid, change_kind=l3.ChangeKind.PROMPT, change={"summary": "s", "paths": []},
                                             hypothesis=h["hypothesis"], hypothesis_at=now, created_at=now, **extra))
         conn.commit()

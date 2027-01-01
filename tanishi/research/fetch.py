@@ -7,7 +7,7 @@ tag-stripping tool would ruin it) and enforces the scout rules itself:
 
 - only `http` and `https`, and only an origin (scheme, host, port) the caller listed: the feeds' own origins;
 - the system proxies are never used (`trust_env=False`);
-- a redirect is followed only inside the same origin, at most three times;
+- no redirect is followed (it would be a second fetch the Warden never saw);
 - at most `max_bytes` of body are read, and the body is decoded as UTF-8.
 
 What comes back is text to be read as data. Nothing here interprets it.
@@ -17,14 +17,13 @@ from __future__ import annotations
 import json
 from collections.abc import Iterable
 from dataclasses import dataclass
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urlsplit
 
 import httpx
 
 from tanishi.tools.registry import ToolDefinition, ToolFailure, ToolRegistry
 
 TOOL_NAME = "fetch_webpage"
-MAX_REDIRECTS = 3
 DEFAULT_MAX_BYTES = 1_000_000
 TIMEOUT_S = 15.0
 USER_AGENT = "tanishi-research-scout/1 (+reads primary sources; text is data)"
@@ -64,28 +63,26 @@ def _make_handler(allowed: frozenset[tuple[str, str, int]]):
         if origin_of(url) not in allowed:
             return ToolFailure(f"refused: {url} is not on a configured origin", kind="denied")
         limit = max(1, min(int(max_length), 5_000_000))
-        current = url
-        async with httpx.AsyncClient(timeout=TIMEOUT_S, follow_redirects=False, trust_env=False,
-                                     headers={"User-Agent": USER_AGENT}) as client:
-            for _hop in range(MAX_REDIRECTS + 1):
-                async with client.stream("GET", current) as resp:
-                    if resp.status_code in (301, 302, 303, 307, 308) and resp.headers.get("location"):
-                        nxt = urljoin(current, resp.headers["location"])
-                        if not same_origin(url, nxt):
-                            return ToolFailure(f"refused: a redirect left the origin of {url}", kind="denied")
-                        current = nxt
-                        continue
-                    if resp.status_code >= 400:
-                        return ToolFailure(f"HTTP {resp.status_code} for {current}", kind="bad_status")
-                    body = bytearray()
-                    async for chunk in resp.aiter_bytes():
-                        body += chunk
-                        if len(body) > limit:
-                            del body[limit:]
-                            break
-                    return json.dumps({"url": current, "status": resp.status_code,
-                                       "text": bytes(body).decode("utf-8", errors="replace")})
-        return ToolFailure(f"too many redirects for {url}", kind="other")
+        # One Warden request covers one fetch, so the handler makes exactly one request: no redirect is followed and
+        # nothing here raises (the registry would retry a raised error without asking the Warden again).
+        try:
+            async with httpx.AsyncClient(timeout=TIMEOUT_S, follow_redirects=False, trust_env=False,
+                                         headers={"User-Agent": USER_AGENT}) as client, \
+                    client.stream("GET", url) as resp:
+                if 300 <= resp.status_code < 400:
+                    return ToolFailure(f"refused: {url} redirects; a redirect would be a second fetch", kind="denied")
+                if resp.status_code >= 400:
+                    return ToolFailure(f"HTTP {resp.status_code} for {url}", kind="bad_status")
+                body = bytearray()
+                async for chunk in resp.aiter_bytes():
+                    body += chunk
+                    if len(body) > limit:
+                        del body[limit:]
+                        break
+                return json.dumps({"url": url, "status": resp.status_code,
+                                   "text": bytes(body).decode("utf-8", errors="replace")})
+        except Exception as e:  # noqa: BLE001
+            return ToolFailure(f"request failed: {type(e).__name__}", kind="other")
 
     return fetch_webpage
 

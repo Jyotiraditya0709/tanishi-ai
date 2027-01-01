@@ -13,13 +13,14 @@ import json
 import math
 import os
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from tanishi.core_state import db, l3
+from tanishi.core_state import db, events, l3
 from tanishi.research import scouts
 
 PROCESS_KEYS = ("researcher", "hypothesiser", "proposer")
@@ -66,10 +67,6 @@ def _copy_repo(src: Path, dest: Path) -> None:
     shutil.copytree(src, dest, symlinks=True)
 
 
-def _version_ids(conn) -> set[str]:
-    return {r[0] for r in conn.execute("SELECT id FROM evolution_versions")}
-
-
 def _run_arm(process: Mapping[str, Any], problems: list[dict], budget: dict, work: Path, label: str) -> dict:
     """Run one process over every problem its budget reaches. Returns `{versions, spent_usd, order}`."""
     from tanishi.evolution import EvolutionEngine
@@ -89,14 +86,11 @@ def _run_arm(process: Mapping[str, Any], problems: list[dict], budget: dict, wor
         engine_kwargs["repo"] = repo
         for key in PROCESS_KEYS:
             engine_kwargs[key] = meter.wrap(process[key])
-        engine = EvolutionEngine(**engine_kwargs)
-        conn = db.open_db()
+        arm_db = repo.parent / "core_state.db"
+        main_db = os.environ.get("TANISHI_CORE_STATE_DB")
+        os.environ["TANISHI_CORE_STATE_DB"] = str(arm_db)  # its own lessons, fresh batches and archive
         try:
-            db.migrate(conn)
-            before = _version_ids(conn)
-        finally:
-            conn.close()
-        try:
+            engine = EvolutionEngine(**engine_kwargs)
             for _ in range(cycles):
                 if meter.usd >= usd:
                     break
@@ -107,12 +101,39 @@ def _run_arm(process: Mapping[str, Any], problems: list[dict], budget: dict, wor
                     break  # idle (nothing failing) or nothing built: another cycle would do the same
             engine.monitor()  # "still promoted after F23's monitor tick"
         finally:
-            conn = db.open_db()
-            try:
-                produced.extend(sorted(_version_ids(conn) - before))
-            finally:
-                conn.close()
+            if main_db is None:
+                os.environ.pop("TANISHI_CORE_STATE_DB", None)
+            else:
+                os.environ["TANISHI_CORE_STATE_DB"] = main_db
+        if arm_db.exists():
+            produced.extend(_import_archive(arm_db))
     return {"versions": produced, "spent_usd": round(meter.usd, 10)}
+
+
+def _import_archive(arm_db: Path) -> list[str]:
+    """Copy an arm's archive rows into the main Core State database, with their events. Returns the version ids."""
+    src = sqlite3.connect(arm_db)
+    src.row_factory = sqlite3.Row
+    dst = db.open_db()
+    try:
+        db.migrate(dst)
+        rows = src.execute("SELECT * FROM evolution_versions ORDER BY rowid").fetchall()
+        cols = [d[0] for d in src.execute("SELECT * FROM evolution_versions LIMIT 0").description]
+        for r in rows:
+            dst.execute(f"INSERT INTO evolution_versions ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)})",
+                        tuple(r))
+        dst.commit()
+        for r in rows:
+            rec = l3.get(dst, l3.EvolutionVersion, r["id"])
+            events.emit(l3.EventKind.EVOLUTION_VERSION.value, rec.to_payload(), actor=scouts.ACTOR)
+            if rec.state is l3.VersionState.PROMOTED:
+                events.emit(l3.EventKind.EVOLUTION_PROMOTED.value, rec.to_payload(), actor=scouts.ACTOR)
+            elif rec.state is l3.VersionState.ROLLED_BACK:
+                events.emit(l3.EventKind.EVOLUTION_ROLLED_BACK.value, rec.to_payload(), actor=scouts.ACTOR)
+        return [r["id"] for r in rows]
+    finally:
+        src.close()
+        dst.close()
 
 
 def _accepted(versions: list[str]) -> int:
