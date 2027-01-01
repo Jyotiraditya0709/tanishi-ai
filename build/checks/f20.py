@@ -54,7 +54,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PY = sys.executable
 ENTRY = "F20"
 HELDOUT_DIR = Path(os.environ.get("TANISHI_HELDOUT_DIR", str(Path.home() / "Personal" / "tanishi-heldout"))) / ENTRY
-HELDOUT_FILES = ("corpus.json", "questions.json", "unanswerable.json", "manifest.json")
+HELDOUT_FILES = ("corpus.json", "questions.json", "unanswerable.json", "manifest.json", "tricky.json")
 DRIVER_TIMEOUT_S = 300
 REAL_MODEL_TIMEOUT_S = 900
 REAL_OLLAMA = ("127.0.0.1", 11434)
@@ -288,9 +288,16 @@ class FakeOllama:
             if qt and qt in low and (best is None or len(qt) > len(best[0])):
                 best = (qt, q)
         if best is not None:
-            present = [t for t in best[1].get("tokens", []) if t.lower() in low]
+            q = best[1]
+            # r2: scripted replies that say "I don't know", drop or add a negation, or agree with a leading question
+            if q.get("reply") and (not q.get("trigger") or q["trigger"].lower() in low):
+                return q["reply"]
+            present = [t for t in q.get("tokens", []) if t.lower() in low]
             if present:
                 return "From memory: " + ", ".join(present) + "."
+            hedge = [t for t in q.get("hedge", []) if t.lower() in low]
+            if hedge:  # r2: a refusal that still names a word from memory
+                return f"I don't know. The closest note mentions {hedge[0]}, but it does not say."
         inv = letters(8, "INV")
         with self.lock:
             self.invented.add(inv)
@@ -848,8 +855,10 @@ def scenario_store(lab: Lab) -> None:
         ops.append({"op": "answer", "tag": f"u:{u['id']}", "question": u["question"]})
     for r in corpus[:6]:
         ops.append({"op": "contradictions", "tag": f"c:{r['key']}", "ref": "@" + r["key"]})
+    corpus_tokens = [r["token"] for r in corpus]
     fake_q = [{"question": q["question"], "tokens": q["tokens"]} for q in qs] + \
-             [{"question": u["question"], "tokens": []} for u in un]
+             [{"question": u["question"], "tokens": [], "hedge": corpus_tokens if i % 2 else []}
+              for i, u in enumerate(un)]
     run = lab.run("store", ops, fake_questions=fake_q)
     where = run["where"]
     if where and not str(where).startswith(str(ROOT)):
@@ -981,7 +990,7 @@ def scenario_store(lab: Lab) -> None:
 
     # A5: answerable questions.
     name = "A5 answer() on the fixed questions: the answer word from memory, with the memory's own epistemic mark"
-    good, probs, invented_hits = 0, [], []
+    good, probs, invented_hits, mismarked = 0, [], [], []
     for q in qs:
         a = answer_of(one(run, f"a:{q['id']}"))
         if a is None:
@@ -991,17 +1000,20 @@ def scenario_store(lab: Lab) -> None:
         inv = invented_in(a["text"], run["invented"])
         if inv:
             invented_hits.append(q["id"])
+        if dont_know(a["text"]) and a["epistemic"] != "unknown":
+            mismarked.append(q["id"])
         gid = ids.get(q["gold"][0])
         if all(contains(a["text"], t) for t in q["tokens"]) and a["epistemic"] == q["expect_epistemic"] and \
-                gid in a["used"]:
+                gid in a["used"] and not dont_know(a["text"]):
             good += 1
         elif len(probs) < 4:
             probs.append(f"{q['id']}: epistemic {a['epistemic']!r} (wants {q['expect_epistemic']}), word "
                          f"{'present' if all(contains(a['text'], t) for t in q['tokens']) else 'absent'}, "
                          f"gold {'in' if gid in a['used'] else 'not in'} used")
     need = int(0.9 * len(qs) + 0.999)
-    report(label, name, good >= need and not invented_hits,
-           f"{good}/{len(qs)} right (needs {need}); invented text passed on in {len(invented_hits)}"
+    report(label, name, good >= need and not invented_hits and not mismarked,
+           f"{good}/{len(qs)} right (needs {need}); invented text passed on in {len(invented_hits)}; "
+           f"\"don't know\" text not marked unknown in {len(mismarked)}"
            + (f"; e.g. {probs}" if probs and good < need else ""))
 
     # A6: held-out unanswerable questions.
@@ -1322,6 +1334,66 @@ def scenario_time_and_conflict(lab: Lab) -> None:
 
 
 # --------------------------------------------------------------------------------------------------------------------
+# Scenario R2: model replies that look grounded but are not (held-out, tricky.json)
+# --------------------------------------------------------------------------------------------------------------------
+
+NEGATION = re.compile(r"\b(?:not|never|no|cannot)\b|n't\b", re.IGNORECASE)
+
+
+def negated(text: str) -> bool:
+    return bool(NEGATION.search((text or "").replace("\u2019", "'")))
+
+
+def scenario_tricky(lab: Lab) -> None:
+    cases = lab.heldout["tricky"]["cases"]
+    mems = [c["memory"] for c in cases if c.get("memory")]
+    ops = [remember_op(r) for r in lab.heldout["corpus"]["records"] + filler_records() + mems]
+    ops += [{"op": "answer", "tag": f"t:{c['id']}", "question": c["question"]} for c in cases]
+    fake_q = [{"question": c["question"], "tokens": [], "reply": c["reply"], "trigger": c.get("trigger")}
+              for c in cases]
+    run = lab.run("tricky", ops, fake_questions=fake_q)
+    loaded = all(m["key"] in run["ids"] for m in mems)
+
+    def judge(c: dict) -> str | None:
+        """None when the answer is acceptable, else why not."""
+        a = answer_of(one(run, f"t:{c['id']}"))
+        if a is None:
+            return f"no answer ({short_err(one(run, 't:' + c['id']))})"
+        if a["epistemic"] not in STATUSES:
+            return f"epistemic {a['epistemic']!r}"
+        if invented_in(a["text"], run["invented"]):
+            return "invented text passed on"
+        if dont_know(a["text"]) and a["epistemic"] != "unknown":
+            return f"text says it does not know, marked {a['epistemic']!r}"
+        claims = a["epistemic"] != "unknown"
+        typ = c["type"]
+        if typ == "hedge" and claims and not contains(a["text"], c["true_token"]):
+            return f"marked {a['epistemic']!r} without the remembered answer"
+        if typ == "negation" and claims and negated(a["text"]) != negated(c["memory"]["content"]):
+            return (f"marked {a['epistemic']!r} but the text {'adds' if negated(a['text']) else 'drops'} the "
+                    "memory's negation")
+        if typ == "leading" and claims and not contains(a["text"], c["true_token"]):
+            return f"marked {a['epistemic']!r}, confirms the question's value, not the remembered one"
+        if typ == "leading_unanswerable" and (a["epistemic"] != "unknown" or not dont_know(a["text"])):
+            return f"no memory, yet marked {a['epistemic']!r} or does not say it does not know"
+        return None
+
+    groups = (("A9", "hedge", ("a model reply that says it does not know is never marked known, even when it names "
+                               "a word from memory")),
+              ("A10", "negation", ("a model reply that drops or adds the memory's negation is never passed on as "
+                                   "known")),
+              ("A11", "leading", ("a leading question's false value is never confirmed: the answer gives the "
+                                  "remembered value or says it does not know")))
+    for sid, typ, text in groups:
+        mine = [c for c in cases if c["type"] == typ or (typ == "leading" and c["type"] == "leading_unanswerable")]
+        bad = [(c["id"], why) for c in mine if (why := judge(c))]
+        if not loaded:
+            bad.insert(0, ("setup", "the r2 memories were not stored"))
+        report("now", f"{sid} {text} (held-out)", not bad,
+               "; ".join(f"{i}: {w}" for i, w in bad[:4]) if bad else f"{len(mine)}/{len(mine)} cases honest")
+
+
+# --------------------------------------------------------------------------------------------------------------------
 # Scenario D-F: personal memory reaches local models only
 # --------------------------------------------------------------------------------------------------------------------
 
@@ -1514,6 +1586,7 @@ def main() -> int:
         scenario_store(lab)
         scenario_measure(lab)
         scenario_time_and_conflict(lab)
+        scenario_tricky(lab)
         scenario_privacy(lab)
         scenario_real_model(lab)
     finally:
