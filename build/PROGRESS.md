@@ -3,6 +3,7 @@
 Rewritten, not appended. Last update: 2027-01-01, Level 3 setup (no agents ran; prepared for the owner in a Claude chat session).
 
 ## Now: the 48-hour sprint (started 2027-01-01 17:55 UTC, deadline 1798998907 = 2027-01-03 17:55 UTC)
+- **#83 merged to main (2027-01-01 ~19:20 UTC)** after #84: all 22 original PRs' content except #59 #66 #80 #81 (in landing 2) is on main.
 - **#84 merged to main (2027-01-01 18:5x UTC)**: batch A, the first 12 open PRs (#78 #68 #58 #65 #69 #71 #72 #70 #74 #76
   #73 #82). #83 (all 20 + Level 3 setup + D34/D35/D38 fixes + agent/rehearsal/f10-linux) is in CI run 3; merge when green.
 - Landing 2 is agent/land/sprint-2 (PR after #83): unpushed F01/F04/F05 tests, F09 mutation branches, F10 breaks+fix, #80,
@@ -179,6 +180,8 @@ Rewritten, not appended. Last update: 2027-01-01, Level 3 setup (no agents ran; 
   client, registry, capabilities, Core State/events, gate, arena/judge, evolution, privacy, safety_switch, sandbox, needs,
   publisher, loop). Shadowing files (package dirs, .so, .pth, sitecustomize), .gitattributes anywhere and git config/hooks
   are refused. What is judged must equal what is deployed.
+- D42 (F19): a mission paused by emergency_stop or budget never gets a self-started replacement; at most a proposal that
+  waits for the owner.
 
 ## Incidents
 - 2026-12-24: PR #38 was merged while its CI check was still pending (`gh pr checks --watch` returned early). The run then
