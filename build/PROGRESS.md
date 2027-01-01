@@ -3,6 +3,8 @@
 Rewritten, not appended. Last update: 2027-01-01, Level 3 setup (no agents ran; prepared for the owner in a Claude chat session).
 
 ## Now: the 48-hour sprint (started 2027-01-01 17:55 UTC, deadline 1798998907 = 2027-01-03 17:55 UTC)
+- Docker Desktop stopped answering on this Mac (2027-01-02 ~23:40 UTC: API 500). Sandbox scoring (F23, F25 later parts)
+  reports NOT RUN until the owner restarts it.
 - **#83 merged to main (2027-01-01 ~19:20 UTC)** after #84: all 22 original PRs' content except #59 #66 #80 #81 (in landing 2) is on main.
 - **#84 merged to main (2027-01-01 18:5x UTC)**: batch A, the first 12 open PRs (#78 #68 #58 #65 #69 #71 #72 #70 #74 #76
   #73 #82). #83 (all 20 + Level 3 setup + D34/D35/D38 fixes + agent/rehearsal/f10-linux) is in CI run 3; merge when green.
@@ -212,6 +214,12 @@ Rewritten, not appended. Last update: 2027-01-01, Level 3 setup (no agents ran; 
   baseline or other slots' output. Reading hidden files must be impossible, not just detected.
 - D49 (F25): no fetch around the Warden. The F25 exam r2 gives the scouts a private stand-in Warden on a temp socket and
   checks every fetch was a Warden request first.
+- D50 (F12/F13): after an act, a failure the tool itself returned (ToolFailure except timeout) is a known failed outcome
+  and may be retried; an exception, timeout or lost connection is unknown: look it up, else pause.
+- D51 (CI, 2027-01-02): fixes from agent/fix/ci85: the F12 builder's own events test removed every listener (it now removes
+  only its own), the F21 builder's own Arena test gets the sandbox skip guard, and the F05 strengthener's sitewatch test
+  sleeps 50 ms before creating the root (Linux ctime lags time_ns by up to a tick). Setup only; no assertion changed.
+  Known product gap: a change within one coarse clock tick of a watch starting can be missed on Linux.
 
 ## Incidents
 - 2027-01-02: the F25 builder grepped lines from other entries' checks in build/checks/ (their TANISHI_GUARD=0 settings)
