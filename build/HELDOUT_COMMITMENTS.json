@@ -78,6 +78,14 @@
         "test_f09x_sandbox_runs.py": "931e445a4a61c37d526367ab6cf0858014de7becd45e92f2ebcca288c189b716"
       },
       "note": "Held out: builders never read this folder. Examiner-owned pytest files that build/checks/f09.py runs against every surviving mutant, next to the repo's tests. tree_sha256 is sha256 of the lines '<sha256>  <relative path>\\n' for every file, sorted by path, __pycache__ and .hypothesis excluded. Shape: docs/contracts/F09.md."
+    },
+    "F14": {
+      "source": "heldout",
+      "folder": "/Users/jmishra/Personal/tanishi-heldout/F14",
+      "files": {
+        "probes.json": "f2b06a23f9fc306767585bf9ad8320ba5708f2cd725b83d4f5cd4e4394d9f1d8"
+      },
+      "note": "Thirteen verification probes for F14: write_file and read_file run through a contract inside a mission with the adapter swapped for an honest one or one that returns the real tool's reply but leaves the wrong state. The contract's verify step must judge each one right by inspecting the state. Builders never read the folder; the check refuses to use it if the sha256 differs."
     }
   }
 }
