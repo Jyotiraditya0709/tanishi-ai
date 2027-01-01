@@ -114,8 +114,7 @@ def test_a_second_runner_is_refused(tmp_path):
     if not SAFE:
         pytest.skip("SQLite can corrupt WAL: the runner refuses to start")
     import fcntl
-    f = open(tmp_path / "runner.lock", "a")
-    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    with pytest.raises(RunnerLocked):
-        run_until_idle(_registry([]))
-    f.close()
+    with open(tmp_path / "runner.lock", "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(RunnerLocked):
+            run_until_idle(_registry([]))

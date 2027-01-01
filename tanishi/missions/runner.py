@@ -66,6 +66,8 @@ class Step:
     fence: int
     attempt: int
     brain: str | None
+    model: str | None = None
+    personal: bool = True
 
 
 @dataclass
@@ -143,7 +145,9 @@ def _verification(v: Any, ts: str) -> l3.Verification:
 class Runner:
     def __init__(self, registry: Any, *, adapters: dict[str, Any] | None = None, lease_ms: int | None = None,
                  pause_at: str | None = None, max_wall_s: float | None = None, max_acts: int = DEFAULT_MAX_ACTS,
-                 until_idle: bool = True, db_path: str | None = None) -> None:
+                 until_idle: bool = True, db_path: str | None = None,
+                 require_contract: bool = False) -> None:
+        self.require_contract = require_contract
         self.registry = registry
         self.adapters = adapters or {}
         self.lease_ms = int(lease_ms if lease_ms is not None else os.environ.get("TANISHI_RUNNER_LEASE_MS")
@@ -286,12 +290,13 @@ class Runner:
 
     # ------------------------------------------------------------------ claim and recovery
 
-    _COLS = "id, mission_id, seq, node_id, capability, input, idem_key, fence, attempt, brain"
+    _COLS = "id, mission_id, seq, node_id, capability, input, idem_key, fence, attempt, brain, model, personal"
 
     def _step(self, row: sqlite3.Row) -> Step:
         return Step(id=row["id"], mission_id=row["mission_id"], seq=row["seq"], node_id=row["node_id"],
                     capability=row["capability"], input=json.loads(row["input"]), idem_key=row["idem_key"],
-                    fence=row["fence"], attempt=row["attempt"], brain=row["brain"])
+                    fence=row["fence"], attempt=row["attempt"], brain=row["brain"], model=row["model"],
+                    personal=bool(row["personal"]))
 
     _CLAIM = f"""
     UPDATE mission_steps SET state='claimed', lease_owner=:owner, lease_until_ms=:now + :ttl, fence=fence+1,
@@ -378,7 +383,15 @@ class Runner:
         kind, data = self._act(step)
         self._point("after_act", step)
         if kind == "ok":
-            self._finish_ok(step, data)
+            self._finish_ok(step, *data)
+        elif kind == "plan_limit":  # a pause, never a failure, and never an attempt
+            with tx(self.conn):
+                self._guard(step, "state='ready', attempt=attempt-1, lease_owner=NULL, lease_until_ms=0", ("intent",))
+                m = self.conn.execute("SELECT state FROM missions WHERE id=?", (step.mission_id,)).fetchone()
+                if m["state"] in ("pending", "running"):
+                    self._mission_state(step.mission_id, m["state"], "paused", pause_code="plan_limit", reason=data)
+        elif kind == "verify_failed":
+            self._fail(step, ("intent",), "verify_failed", f"verification failed: {data}"[:300])
         elif kind == "denied":
             self._fail(step, ("intent",), "warden_denied", data)
         elif kind in ("not_sent", "clean"):
@@ -391,12 +404,23 @@ class Runner:
             self._to_unknown(step)
             self._resolve(step)
 
+    def _contracted(self, name: str) -> bool:
+        """Does `name` have an F14 capability contract in this registry?"""
+        contracts = getattr(self.registry, "contracts", None) or {}
+        return name in contracts or any(getattr(e, "contract", None) and e.contract.name == name
+                                        for e in contracts.values())
+
     def _act(self, step: Step) -> tuple[str, Any]:
+        """Run the act. Returns (kind, data): ok -> (output, Verification or None), else a reason string."""
         call = Call(idem_key=step.idem_key)
         token = _CURRENT.set(call)
         try:
             if self._loop is None:
                 self._loop = asyncio.new_event_loop()
+            if self._contracted(step.capability):
+                return self._act_contract(step)
+            if self.require_contract and step.capability not in self.adapters:
+                return "denied", f"{step.capability} has no capability contract, so it cannot run inside a mission"
             result = self._loop.run_until_complete(
                 self.registry.execute(step.capability, step.input, actor=l3_actor(), session_id=step.mission_id))
         except Exception as exc:  # noqa: BLE001 - the registry itself failed mid-call: nothing is known
@@ -405,11 +429,7 @@ class Runner:
         finally:
             _CURRENT.reset(token)
         if result.success:
-            try:
-                out = json.loads(result.output)
-            except ValueError:
-                out = {"text": result.output}
-            return "ok", out if isinstance(out, dict) else {"value": out}
+            return "ok", (_as_dict(result.output), None)
         if result.failure_kind == "refused":
             return "denied", result.error[:300]
         if call.not_sent:
@@ -418,11 +438,36 @@ class Runner:
             return "clean", result.error[:300]
         return "unknown", result.error[:300]
 
-    def _finish_ok(self, step: Step, output: dict[str, Any]) -> None:
+    def _act_contract(self, step: Step) -> tuple[str, Any]:
+        """A contracted capability runs through capabilities.call() inside mission_scope (F14): observe, act through
+        ToolRegistry.execute() and the Warden, verify, record. call() never retries an unknown outcome: we look it up."""
+        from tanishi.capabilities import call, mission_scope
+
+        with mission_scope(step.mission_id):
+            res = self._loop.run_until_complete(call(
+                self.registry, step.capability, step.input, mission_id=step.mission_id, step_id=step.id,
+                idem_key=step.idem_key, brain=step.brain, model=step.model, personal=step.personal))
+        status, kind = str(res.status), res.failure_kind or ""
+        msg = str(res.output)[:300] if res.output is not None else kind
+        if status == "ok":
+            return "ok", (_as_dict(res.output), res.verification)
+        if status == "plan_limit":
+            return "plan_limit", msg
+        if status == "refused":
+            return ("clean", msg) if kind == "invalid_args" else ("denied", msg)
+        if status == "unknown":
+            return "unknown", msg
+        if res.verification is not None and not res.verification.ok:
+            return "verify_failed", res.verification.checked
+        return "clean", msg
+
+    def _finish_ok(self, step: Step, output: dict[str, Any], verified: l3.Verification | None = None) -> None:
         adapter = self.adapters.get(step.capability)
         try:
             fn = getattr(adapter, "verify", None)
-            if callable(fn):
+            if verified is not None:
+                raw = verified
+            elif callable(fn):
                 raw = fn(step.input, output)
                 if inspect.isawaitable(raw):
                     raw = self._loop.run_until_complete(raw)
@@ -447,7 +492,15 @@ class Runner:
 
     def _resolve(self, step: Step) -> None:
         """Look up an unknown outcome and act on the answer (L3-shared section 2)."""
-        res = lookup_dict(self.adapters.get(step.capability), step.idem_key)
+        if self._contracted(step.capability):
+            from tanishi.capabilities import lookup
+            if self._loop is None:
+                self._loop = asyncio.new_event_loop()
+            res = {"status": self._loop.run_until_complete(lookup(self.registry, step.capability, step.idem_key)).value}
+            if res["status"] == "done":
+                res |= {"output": {"recovered_by_lookup": True}, "evidence": {"lookup": "done", "idem_key": step.idem_key}}
+        else:
+            res = lookup_dict(self.adapters.get(step.capability), step.idem_key)
         status = res["status"]
         self._point("after_lookup", step)
         if status == "done":
@@ -551,12 +604,20 @@ class Runner:
         return self.conn.execute(self._BLOCKED, (mission_id,)).fetchall()
 
 
+def _as_dict(text: Any) -> dict[str, Any]:
+    try:
+        out = json.loads(text) if isinstance(text, str) else text
+    except ValueError:
+        out = {"text": text}
+    return out if isinstance(out, dict) else {"value": out}
+
+
 def l3_actor() -> str:
     return "tanishi"
 
 
 def run_until_idle(registry: Any, *, max_wall_s: float = 120.0, adapters: dict[str, Any] | None = None,
-                   db_path: str | None = None) -> Any:
+                   db_path: str | None = None, require_contract: bool = False) -> Any:
     """Take the runner lock, recover, run every step that can run across every mission, and return when idle.
 
     Calls tools only through `registry.execute()`. Raises `UnsafeSQLite` (its last line names SQLite and the version)
@@ -564,7 +625,8 @@ def run_until_idle(registry: Any, *, max_wall_s: float = 120.0, adapters: dict[s
     a running event loop it returns an awaitable instead (the work runs in a worker thread).
     """
     def work() -> None:
-        if Runner(registry, adapters=adapters, max_wall_s=max_wall_s, db_path=db_path).run() == EXIT_LOCKED:
+        if Runner(registry, adapters=adapters, max_wall_s=max_wall_s, db_path=db_path,
+                  require_contract=require_contract).run() == EXIT_LOCKED:
             raise RunnerLocked("another runner holds the lock")
 
     try:

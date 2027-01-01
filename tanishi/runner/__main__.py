@@ -47,7 +47,7 @@ def cmd_run(until_idle: bool) -> int:
         print(str(exc), file=sys.stderr)
         return EXIT_UNSAFE_SQLITE
     registry, adapters = _build_registry()
-    runner = Runner(registry, adapters=adapters, until_idle=until_idle)
+    runner = Runner(registry, adapters=adapters, until_idle=until_idle, require_contract=True)
     signal.signal(signal.SIGTERM, lambda *_: runner.stop())  # launchd stops us: claim nothing new, exit 0
     return runner.run()
 
