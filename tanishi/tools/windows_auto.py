@@ -5,19 +5,14 @@ Open apps, manage clipboard, control windows, monitor processes.
 Works on Windows. Partial support for Mac/Linux.
 """
 
-import os
-import sys
-import platform
-import subprocess
 import asyncio
+import platform
 import re
 import shlex
 import shutil
 import tempfile
-from pathlib import Path
 
 from tanishi.tools.registry import ToolDefinition, ToolFailure
-
 
 # ============================================================
 # App Launcher
@@ -86,20 +81,26 @@ async def open_app(app_name: str) -> str:
                 f"open {app_name}" if platform.system() == "Darwin" else f"xdg-open {app_name}",
             )
             return f"Opened {app_name}"
-    except asyncio.TimeoutError:
+    except TimeoutError:
         return f"Opened {app_name} (still loading)"
     except Exception as e:
-        return ToolFailure(f"Failed to open {app_name}: {str(e)}")
+        return ToolFailure(f"Failed to open {app_name}: {e!s}")
 
 
 async def open_url(url: str) -> str:
-    """Open a URL in the default browser."""
+    """Open a URL in the default browser (the owner's own, with his sign-ins). Refused in privacy or offline mode."""
     import webbrowser
+
+    from tanishi.core.privacy import web_block_reason
+
+    blocked = web_block_reason("Opening a URL in the browser")
+    if blocked:
+        return ToolFailure(blocked, kind="denied")
     try:
         webbrowser.open(url)
         return f"Opened {url} in browser"
     except Exception as e:
-        return ToolFailure(f"Failed to open URL: {str(e)}")
+        return ToolFailure(f"Failed to open URL: {e!s}")
 
 
 # ============================================================
@@ -125,7 +126,7 @@ async def get_clipboard() -> str:
             content = subprocess.check_output(["xclip", "-selection", "clipboard", "-o"]).decode()
             return f"Clipboard contents:\n{content[:2000]}"
     except Exception as e:
-        return ToolFailure(f"Can't read clipboard: {str(e)}")
+        return ToolFailure(f"Can't read clipboard: {e!s}")
 
 
 CLIPBOARD_TIMEOUT_S = 10.0
@@ -225,7 +226,7 @@ async def list_processes(filter_name: str = "") -> str:
             stdout, _ = await process.communicate()
             return stdout.decode()
     except Exception as e:
-        return ToolFailure(f"Process list error: {str(e)}")
+        return ToolFailure(f"Process list error: {e!s}")
 
 
 _ERE_SPECIAL = re.compile(r"([\\.\[\]{}()*+?^$|])")
@@ -308,7 +309,7 @@ async def control_system(action: str) -> str:
             await process.communicate()
             return f"Done: {action}"
         except Exception as e:
-            return ToolFailure(f"Failed: {str(e)}")
+            return ToolFailure(f"Failed: {e!s}")
 
     return ToolFailure(f"Unknown action: {action}. Available: {', '.join(commands.keys())}")
 

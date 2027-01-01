@@ -2,6 +2,19 @@
 
 Newest first. One short entry after each merged entry, written for the owner, without jargon.
 
+## 2027-01-02, about 2 hours into the sprint: the waiting work is on main, and half of Level 3 has a first version
+- All 20 pull requests that had been waiting since December are now on main. One test had never run on GitHub's
+  computers and failed there, because a safety tool it needs exists only on Macs. The run now refuses to start on
+  such a computer, instead of reporting a false result.
+- All 15 Level 3 jobs have their exams written, by agents who will not build them.
+- First versions exist for 10 of them: capability contracts, browser hands, Mac hands (against a fake so far), memory
+  that knows what it knows, skills from experience, finding her own work, the self-improvement engine, and the test
+  harnesses for the learning experiment and the 30-day run. Still being built: the mission runner and the speed work.
+- Attackers broke every version they tried, 44 ways so far. The worst: a candidate change that quietly switched off
+  the safety guard, and lessons that could be judged again and again until they passed. Each break is now a test,
+  and most are fixed. Nothing counts as built until a separate checker confirms it.
+- Waiting on you, as before: the two Warden patches, and the things in "Needs the owner" in PROGRESS.md.
+
 ## 2027-01-01: the 48-hour sprint is ready to start
 - Level 3 is now 15 jobs, F12 to F26. The plan is to build all of them in 48 hours. None is built yet.
 - 20 of your 22 waiting pull requests are combined into one, so one green check and one merge can land them.

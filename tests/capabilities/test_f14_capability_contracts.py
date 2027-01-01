@@ -49,13 +49,13 @@ def conn():
 
 
 def _contract(name="f14_probe", **kw):
-    base = dict(
-        name=name, version=1, tool_name=name, adapter="fake", description="probe",
-        args_schema={"type": "object", "properties": {"n": {"type": "integer"}}, "required": ["n"],
+    base = {
+        "name": name, "version": 1, "tool_name": name, "adapter": "fake", "description": "probe",
+        "args_schema": {"type": "object", "properties": {"n": {"type": "integer"}}, "required": ["n"],
                      "additionalProperties": False},
-        timeout_s=2, permission=l3.Permission.ALONE, cost=l3.CostEstimate(), retry=l3.RetryPolicy(),
-        idempotency=l3.Idempotency.PURE, has_lookup=False, verify="the probe log holds the call",
-        migrated=l3.MigrationStatus.CONTRACT, updated_at=l3.now_iso(), personal=False)
+        "timeout_s": 2, "permission": l3.Permission.ALONE, "cost": l3.CostEstimate(), "retry": l3.RetryPolicy(),
+        "idempotency": l3.Idempotency.PURE, "has_lookup": False, "verify": "the probe log holds the call",
+        "migrated": l3.MigrationStatus.CONTRACT, "updated_at": l3.now_iso(), "personal": False}
     base.update(kw)
     return l3.CapabilityContract(**base)
 
@@ -126,7 +126,7 @@ def test_cycle_order_record_and_event(warden, conn):
     evs = list(events.iter_events())
     kinds = [e.kind for e in evs]
     assert kinds.index("capability_call") > kinds.index("tool_result")
-    assert [e for e in evs if e.kind == "capability_call"][0].payload["id"] == res.id
+    assert next(e for e in evs if e.kind == "capability_call").payload["id"] == res.id
     assert events.verify_chain(db.open_db())[0]
 
 

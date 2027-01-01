@@ -15,10 +15,11 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 from tanishi.core_state import events, l3
-from tanishi.core_state.db import migrate, open_db, tanishi_home
-from tanishi.initiative.needs import Situation, detect
+from tanishi.core_state.db import migrate, open_db, resolve_path, tanishi_home
+from tanishi.initiative.needs import Situation, detect, evidence_capabilities
 from tanishi.initiative.policy import RESOURCES, Policy
 from tanishi.initiative.timeutil import iso, parse
 
@@ -53,9 +54,13 @@ def connect() -> sqlite3.Connection:
 @contextmanager
 def pass_lock() -> Iterator[None]:
     """One pass at a time across processes (a daemon and a `scan` must not both propose the same need)."""
-    home = tanishi_home()
-    home.mkdir(parents=True, exist_ok=True)
-    with open(home / "initiative.lock", "a+") as fh:
+    db = resolve_path()
+    if db == ":memory:":
+        lock = tanishi_home() / "initiative.lock"
+    else:  # next to the Core State it protects, so two homes on one database still exclude each other
+        lock = Path(db).with_name(Path(db).name + ".initiative.lock")
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock, "a+") as fh:
         fcntl.flock(fh, fcntl.LOCK_EX)
         try:
             yield
@@ -77,7 +82,7 @@ def spend_in_window(conn: sqlite3.Connection, at: datetime, policy: Policy) -> d
     total = dict.fromkeys(RESOURCES, 0.0)
     for row in conn.execute("SELECT cost, decided_at FROM proposals WHERE state = 'started'"):
         when = parse(row[1])
-        if when is not None and start < when <= at:
+        if when is not None and start < when:  # also the future: a clock stepped back never frees budget
             for r, v in _cost_of(row[0]).items():
                 total[r] += v
     return total
@@ -127,8 +132,12 @@ def _decide(conn: sqlite3.Connection, pid: str, caps: list[str], letters: list[i
     in_budget = fits_budget(conn, at, prop.cost, policy)
     start = in_policy and in_budget
     stamp = iso(at)
+    held = sorted(c for c in caps if c.startswith("paused:"))
     if in_policy and in_budget:
         reason = f"inside policy and budget (found by a {trigger} pass)"
+    elif held:
+        reason = ("waits for the owner: the mission it would replace is paused ("
+                  + ", ".join(h.split(":", 1)[1] for h in held) + ")")
     elif not in_policy:
         outside = sorted(c for c in caps if c not in policy.allowed_capabilities) or ["(none listed)"]
         reason = "waits for the owner: capability outside policy: " + ", ".join(outside)
@@ -166,25 +175,68 @@ def _decide(conn: sqlite3.Connection, pid: str, caps: list[str], letters: list[i
     return decided.state.value
 
 
+def _late(conn: sqlite3.Connection, prop: l3.Proposal, caps: list[str]) -> None:
+    """Write the events of a decision whose process died before writing them, marked `late`."""
+    mission = conn.execute("SELECT id FROM missions WHERE proposal_id = ?", (prop.id,)).fetchone()
+    payload = prop.to_payload()
+    payload["capabilities"] = caps
+    payload["late"] = True
+    if mission is not None:
+        payload["mission_id"] = mission[0]
+    events.emit(l3.EventKind.PROPOSAL_DECIDED.value, payload, actor=ACTOR)
+    if mission is not None and not conn.execute(
+            "SELECT 1 FROM events WHERE kind = 'mission_created' AND session_id = ?", (mission[0],)).fetchone():
+        m = l3.get(conn, l3.Mission, mission[0])
+        events.emit(l3.EventKind.MISSION_CREATED.value, {**m.to_payload(), "late": True}, actor=ACTOR,
+                    session_id=mission[0])
+
+
+def _made_caps(conn: sqlite3.Connection, pid: str) -> list[str] | None:
+    for (payload,) in conn.execute(
+            "SELECT payload FROM events WHERE kind = 'proposal_made' AND actor = ? ORDER BY id DESC", (ACTOR,)):
+        try:
+            data = json.loads(payload)
+        except (TypeError, ValueError):
+            continue
+        if data.get("id") == pid:
+            return [c for c in data.get("capabilities", []) if isinstance(c, str)]
+    return None
+
+
+def _repair_events(conn: sqlite3.Connection) -> None:
+    """A kill between a decision's commit and its event leaves a decided proposal the log never shows."""
+    have = set()
+    for (payload,) in conn.execute("SELECT payload FROM events WHERE kind = 'proposal_decided' AND actor = ?",
+                                   (ACTOR,)):
+        try:
+            have.add(json.loads(payload).get("id"))
+        except (TypeError, ValueError, AttributeError):
+            continue
+    for row in conn.execute(
+            "SELECT * FROM proposals WHERE decided_by = 'auto' AND state IN ('started', 'waiting') "
+            "ORDER BY decided_at").fetchall():
+        prop = l3.Proposal.from_row(row)
+        if prop.id in have:
+            continue
+        caps = _made_caps(conn, prop.id)
+        if caps is None:
+            caps = evidence_capabilities(conn, prop.evidence)[0]
+            _emit_made(prop, caps)
+        _late(conn, prop, caps)
+
+
 def _leftovers(conn: sqlite3.Connection, policy: Policy, trigger: str) -> list[str]:
     """Proposals a crashed pass left in `proposed`: decide them now, so none stays undecided."""
     done: list[str] = []
     for (pid,) in conn.execute("SELECT id FROM proposals WHERE state = 'proposed' ORDER BY created_at").fetchall():
-        caps: list[str] | None = None
-        for (payload,) in conn.execute(
-                "SELECT payload FROM events WHERE kind = 'proposal_made' AND actor = ? ORDER BY id DESC", (ACTOR,)):
-            try:
-                data = json.loads(payload)
-            except (TypeError, ValueError):
-                continue
-            if data.get("id") == pid:
-                caps = [c for c in data.get("capabilities", []) if isinstance(c, str)]
-                break
-        if caps is None:
-            row = l3.Proposal.from_row(conn.execute("SELECT * FROM proposals WHERE id = ?", (pid,)).fetchone())
-            caps = []
+        row = l3.Proposal.from_row(conn.execute("SELECT * FROM proposals WHERE id = ?", (pid,)).fetchone())
+        caps, letters, goal_id = evidence_capabilities(conn, row.evidence)
+        made = _made_caps(conn, pid)
+        if made is None:
             _emit_made(row, caps)
-        _decide(conn, pid, caps, [], None, policy, trigger)
+        else:
+            caps = sorted(set(made) | set(caps))
+        _decide(conn, pid, caps, letters, goal_id, policy, trigger)
         done.append(pid)
     return done
 
@@ -197,6 +249,7 @@ def run_pass(policy: Policy, trigger: str) -> PassResult:
         try:
             conn.row_factory = sqlite3.Row
             _leftovers(conn, policy, trigger)
+            _repair_events(conn)
             now = datetime.now(UTC)
             for sit in detect(conn, policy, now):
                 objective, evidence, caps, letters, goal_id, value, basis, kind = _merge(sit)

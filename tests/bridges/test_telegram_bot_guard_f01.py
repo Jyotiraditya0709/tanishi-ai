@@ -9,6 +9,8 @@ import asyncio
 import types
 
 import pytest
+
+pytest.importorskip("telegram.ext", reason="python-telegram-bot is not installed (CI does not install it)")
 import telegram.ext
 
 import tanishi.core.brain as brain_mod
@@ -84,7 +86,7 @@ def handle(monkeypatch):
     reply: dict = {}
 
     class AutoMemory:
-        def __init__(self, memory, client):
+        def __init__(self, memory, client=None, local_chat=None):
             pass
 
         async def extract_and_store(self, user_input, content):
@@ -92,6 +94,7 @@ def handle(monkeypatch):
             return []
 
     class Brain:
+        local_model_reply = None
         claude_client = object()
 
         def __init__(self, *args, **kwargs):

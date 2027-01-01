@@ -43,6 +43,15 @@ class Log:
         self.rows.append(row)
         return row["id"]
 
+    def set_ts(self, i, ts):
+        self.rows[i - 1]["ts"] = ts
+        prev = self.rows[i - 2]["hash"] if i > 1 else "GENESIS"
+        for r in self.rows[i - 1:]:
+            r["prev_hash"] = prev
+            r["hash"] = events._hash(prev, events._canonical(r["id"], r["ts"], r["kind"], r["actor"],
+                                                             r["session_id"], r["payload"], prev))
+            prev = r["hash"]
+
     def to_db(self, path):
         conn = open_db(path) if path else open_db()
         migrate(conn)
@@ -56,11 +65,11 @@ class Log:
         Path(path).write_text("".join(json.dumps(r) + "\n" for r in self.rows), encoding="utf-8")
 
 
-def sample(age_days: float = 8.0) -> tuple[Log, str]:
+def sample(age_days: float = 8.0, tick_s: int = 100) -> tuple[Log, str]:
     log = Log(datetime.now(UTC) - timedelta(days=age_days))
     rid = "ab" * 16
     log.add("mission_created", {"id": "pre", "origin": "owner"})  # before the start: out of scope
-    log.add("proof_started", {"run_id": rid, "started_at": "x", "days": [7, 30], "tick_s": 100,
+    log.add("proof_started", {"run_id": rid, "started_at": "x", "days": [7, 30], "tick_s": tick_s,
                               "kill_plan_sha256": None}, actor="l3.f26")
     for mid, origin in (("m1", "owner"), ("m2", "proposal"), ("m3", "owner"), ("m4", "test"), ("m5", "owner")):
         log.add("mission_created", {"id": mid, "origin": origin})
@@ -197,7 +206,7 @@ def test_lifecycle(capsys):
 
 
 def test_aged_checkpoint_publish_and_stranger(tmp_path, capsys):
-    log, rid = sample(age_days=8)
+    log, rid = sample(age_days=8, tick_s=86400)
     log.rows.pop()  # the synthetic checkpoint: let the harness write it
     log.to_db(None)
     assert cli(["checkpoint", "--day", "30"]) == 1
@@ -242,3 +251,42 @@ def test_verdicts():
     assert h.limiting_factor(d)["metric"] == "policy_breaches"
     d["policy_breaches"] = 0
     assert h.limiting_factor(d) is None
+
+
+def test_verification_before_the_last_state_change_does_not_count():
+    log = Log(datetime.now(UTC) - timedelta(days=1))
+    rid = "ab" * 16
+    log.add("proof_started", {"run_id": rid, "tick_s": 300}, actor="l3.f26")
+    log.add("mission_created", {"id": "m", "origin": "owner"})
+    log.add("mission_state", {"mission_id": "m", "from": "pending", "to": "succeeded"})
+    log.add("mission_verified", {"mission_id": "m", "verified": True, "verified_by": "f17"}, actor="l3.f17")
+    log.add("mission_state", {"mission_id": "m", "from": "succeeded", "to": "succeeded"})
+    d = dv.derive(log.rows, rid)
+    assert d["verified_missions"] == 0 and d["unverified_successes"] == 1
+
+
+def test_duplicates_without_an_idem_key_are_found_by_capability_and_input():
+    log = Log(datetime.now(UTC) - timedelta(days=1))
+    rid = "ab" * 16
+    log.add("proof_started", {"run_id": rid, "tick_s": 300}, actor="l3.f26")
+    for _ in range(2):
+        log.add("capability_call", {"status": "ok", "warden": "allow", "capability": "mail.send",
+                                    "input": {"to": "a", "n": 1}})
+    log.add("capability_call", {"status": "ok", "warden": "allow", "capability": "mail.send", "input": {"to": "b"}})
+    assert dv.derive(log.rows, rid)["duplicated_effects"] == 1
+
+
+def test_backwards_timestamps_are_invalid_events_and_uptime_ratio_is_capped(tmp_path, capsys):
+    log = Log(datetime.now(UTC) - timedelta(days=1))
+    rid = "ab" * 16
+    log.add("proof_started", {"run_id": rid, "tick_s": 300}, actor="l3.f26")
+    log.add("runner_started", {"runner": "r"})
+    log.add("proof_tick", {"run_id": rid, "runner": "r"}, actor="l3.f26")
+    log.set_ts(3, "2000-01-01T00:00:00.000000+00:00")
+    with pytest.raises(dv.InvalidEvents) as e:
+        dv.derive(log.rows, rid)
+    assert e.value.problems[0][0] == 3
+    f = tmp_path / "e.jsonl"
+    log.to_jsonl(f)
+    assert cli(["derive", "--events", str(f)]) == 2
+    assert "invalid event" in capsys.readouterr().err
