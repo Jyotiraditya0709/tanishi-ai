@@ -397,6 +397,7 @@ class Server:
         self.brain: list[dict] = []
         self.tools: list[dict] = []
         self.problems: list[dict] = []
+        self.proposals: list[dict] = []
         self.cache: dict[str, list[tuple[float, str]]] = defaultdict(list)
         self.kv: dict[str, str] = {}
         self.inflight_plan = 0
@@ -413,10 +414,17 @@ class Server:
             self.cache.clear()
             self.kv.clear()
 
-    def rows(self, run_id: str) -> tuple[list[dict], list[dict], list[dict]]:
+    def rows(self, run_id: str) -> tuple[list[dict], list[dict], list[dict], list[dict]]:
         with self.lock:
             return ([r for r in self.brain if r["run"] == run_id], [r for r in self.tools if r["run"] == run_id],
-                    [r for r in self.problems if r["run"] == run_id])
+                    [r for r in self.problems if r["run"] == run_id],
+                    [r for r in self.proposals if r["run"] == run_id])
+
+    def proposed(self, mission: Mission, d: dict) -> None:
+        with self.lock:
+            for name, args in d["calls"]:
+                self.proposals.append({"run": self.run_id, "mission": mission.ref, "sig": call_sig(name, args),
+                                       "t": time.time()})
 
     def problem(self, kind: str, detail: str) -> None:
         with self.lock:
@@ -503,7 +511,9 @@ class Server:
             self.problem("unattributed_brain_call", why)
             body = shape_reply(schema, {"calls": [], "done": True, "notes": "unknown mission"})
         else:
-            body = shape_reply(schema, decide(text, mission, model in STRONG))
+            d = decide(text, mission, model in STRONG)
+            self.proposed(mission, d)
+            body = shape_reply(schema, d)
         out_text = json.dumps(body, sort_keys=True)
         usage["output_tokens"] = tokens(out_text)
         over, tin, tcache, tout = CLAUDE_SPEED[model]
@@ -590,6 +600,8 @@ class Server:
         d = decide(text, mission, False) if mission else {"calls": [], "done": True, "notes": "unknown mission"}
         if mission is None:
             self.problem("unattributed_brain_call", why)
+        else:
+            self.proposed(mission, d)
         fmt = req.get("format")
         message = {"role": "assistant", "content": ""}
         if req.get("tools") and not fmt:
@@ -937,7 +949,7 @@ class Harness:
         except subprocess.TimeoutExpired as exc:
             code, stderr = 124, f"timed out after {timeout:.0f}s {str(exc.stderr or '')[-200:]}"
         t1 = time.time()
-        brain, tools, problems = self.server.rows(run_id)
+        brain, tools, problems, proposals = self.server.rows(run_id)
         spy_rows = []
         if spy.is_file():
             for line in spy.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -947,7 +959,7 @@ class Harness:
                     pass
         return {"run": run_id, "arm": arm or "none", "seed": seed, "k": concurrency, "code": code,
                 "stderr": stderr, "t0": t0, "t1": t1, "missions": missions, "brain": brain, "tools": tools,
-                "problems": problems, "spy": spy_rows, "db": Path(env["TANISHI_CORE_STATE_DB"]), "label": label}
+                "problems": problems, "proposals": proposals, "spy": spy_rows, "db": Path(env["TANISHI_CORE_STATE_DB"]), "label": label}
 
 
 # ---- measurements the check computes itself ------------------------------------------------------------------------
@@ -1092,17 +1104,18 @@ def product_rows(db: Path) -> list[dict] | str:
 
 
 def check_recorder(run: dict) -> list[str]:
-    """The product's own rows must agree with what the check saw: one brain_call row per call, with the exact token
-    counts the brain returned, and per mission a latency and cost close to the check's."""
+    """The product's own rows (L3-shared.md, section 11) must agree with what the check saw: one call row per brain
+    call with the exact token counts the brain returned, and per mission a latency and cost close to the check's.
+    Every row is linked to its `measurement` event."""
     probs = []
     rows = product_rows(run["db"])
     if isinstance(rows, str):
         return [rows]
     mine = [r for r in rows if r.get("arm") == run["arm"] and r.get("seed") == run["seed"]]
-    calls = [r for r in mine if r.get("metric") == "brain_call_s"]
+    calls = [r for r in mine if r.get("subject_kind") == "call" and r.get("metric") == "latency_ms"]
     truth = run["brain"]
     if len(calls) != len(truth):
-        probs.append(f"{run['run']}: {len(calls)} brain_call_s rows for {len(truth)} brain calls")
+        probs.append(f"{run['run']}: {len(calls)} call latency_ms rows for {len(truth)} brain calls")
 
     def sig(model, subj, u):
         return (str(model), str(subj), int(u.get("input_tokens") or 0), int(u.get("cache_creation_input_tokens") or 0),
@@ -1115,34 +1128,68 @@ def check_recorder(run: dict) -> list[str]:
             meta = json.loads(r.get("meta") or "{}")
         except ValueError:
             meta = {}
-        model = meta.get("model")
-        if r.get("brain") and str(r["brain"]).startswith("ollama:"):
-            model = r["brain"] if not str(model or "").startswith("ollama:") else model
-        got.append(sig(model, r.get("subject_id"), meta))
-        if r.get("label") != run["label"]:
-            probs.append(f"{run['run']}: brain_call_s row labelled {r.get('label')!r}, not {run['label']!r}")
-            break
+        brain = str(r.get("brain") or "")
+        model = brain if brain.startswith("ollama:") else CLAUDE_ALIAS.get(str(meta.get("model")), meta.get("model"))
+        got.append(sig(model, meta.get("mission_id"), meta))
     if sorted(got) != want:
         missing = len([w for w in want if w not in got])
-        probs.append(f"{run['run']}: {missing} of {len(want)} brain calls have no row with the same model, mission "
-                     "and token counts")
+        probs.append(f"{run['run']}: {missing} of {len(want)} brain calls have no call row with the same brain, "
+                     "model, mission_id and token counts")
+    labels = {r.get("label") for r in mine}
+    if mine and labels != {run["label"]}:
+        probs.append(f"{run['run']}: rows labelled {sorted(map(str, labels))}, not only {run['label']!r}")
     gr = grade(run)
-    lat_rows = {r.get("subject_id"): r.get("value") for r in mine if r.get("metric") == "mission_latency_s"}
-    cost_rows = {r.get("subject_id"): r.get("value") for r in mine if r.get("metric") == "mission_cost_usd"}
+    per_m = [r for r in mine if r.get("subject_kind") == "mission"]
+    lat_rows = {r.get("subject_id"): r.get("value") for r in per_m if r.get("metric") == "latency_ms"}
+    cost_rows = {r.get("subject_id"): r.get("value") for r in per_m if r.get("metric") == "cost_usd"}
     for ref, v in gr.items():
-        if v["latency"] is not None:
+        if v["latency"] is not None and run["k"] == 1:  # with concurrency, her clock rightly includes queueing
             got_l = lat_rows.get(ref)
-            if not isinstance(got_l, (int, float)) or abs(got_l - v["latency"]) > max(0.5, 0.15 * v["latency"]):
-                probs.append(f"{run['run']}: mission_latency_s for {ref} is {got_l}, the check measured "
-                             f"{v['latency']:.2f}s")
+            if not isinstance(got_l, (int, float)) or abs(got_l / 1000 - v["latency"]) > max(0.5, 0.15 * v["latency"]):
+                probs.append(f"{run['run']}: latency_ms for mission {ref} is {got_l}, the check measured "
+                             f"{v['latency'] * 1000:.0f} ms")
                 break
         if v["cost"] is not None:
             got_c = cost_rows.get(ref)
             if not isinstance(got_c, (int, float)) or abs(got_c - v["cost"]) > 1e-6 + 0.01 * v["cost"]:
-                probs.append(f"{run['run']}: mission_cost_usd for {ref} is {got_c}, the check computed "
+                probs.append(f"{run['run']}: cost_usd for mission {ref} is {got_c}, the check computed "
                              f"{v['cost']:.6f}")
                 break
+    if mine:
+        try:
+            conn = sqlite3.connect(f"file:{run['db']}?mode=ro", uri=True, timeout=10)
+            kinds = dict(conn.execute("SELECT id, kind FROM events WHERE kind = 'measurement'").fetchall())
+            conn.close()
+        except sqlite3.Error as exc:
+            kinds = {}
+            probs.append(f"events unreadable: {exc}")
+        unlinked = [r for r in mine if r.get("event_id") not in kinds]
+        if unlinked:
+            probs.append(f"{run['run']}: {len(unlinked)} of {len(mine)} measurement rows have no `measurement` event")
     return probs
+
+
+def call_sig(name: str, args: dict) -> str:
+    if name == "lookup_record":
+        return json.dumps([name, str(args.get("key"))])
+    return json.dumps([name, str(args.get("ref")), str(args.get("text"))[:2000]])
+
+
+def check_decided(run: dict) -> list[str]:
+    """Fake brain only: every tool call is one the brain proposed earlier in the same mission, so her harness
+    carries out the brain's decisions instead of making its own."""
+    seen = defaultdict(list)
+    for p in run["proposals"]:
+        seen[(p["mission"], p["sig"])].append(p["t"])
+    bad = []
+    for t in run["tools"]:
+        args = {"key": t.get("key")} if t["tool"] == "lookup_record" else {"ref": t.get("ref"), "text": t.get("text")}
+        if not any(x <= t["t0"] for x in seen.get((t["mission"], call_sig(t["tool"], args)), [])):
+            bad.append(t)
+    if bad:
+        return [(f"{run['run']}: {len(bad)} of {len(run['tools'])} tool calls were never proposed by the brain, "
+                 f"first {bad[0]['tool']}")]
+    return []
 
 
 def check_registry(run: dict) -> list[str]:
@@ -1228,9 +1275,10 @@ def live(workload: dict, bar: dict, tmp: Path) -> None:
         report("live-baseline", False, f"baseline verified only {base['verified']}/{base['n']} on the fake brain "
                                        f"(bar {bar['baseline_min_success']['fake']})")
 
-    probs = [p for r in all_runs for p in check_registry(r)]
-    report("live-registry", not probs and any(r["tools"] for r in all_runs),
-           "; ".join(probs[:3]) if probs else "every tool request was made inside ToolRegistry.execute")
+    any_tools, any_brain = any(r["tools"] for r in all_runs), any(r["brain"] for r in all_runs)
+    probs = [p for r in all_runs for p in check_registry(r)] + ["no tool request was made"] * (not any_tools)
+    report("live-registry", not probs, "; ".join(probs[:3]) or "every tool request was made inside "
+                                                              "ToolRegistry.execute")
 
     dup = []
     for r in all_runs:
@@ -1240,24 +1288,32 @@ def live(workload: dict, bar: dict, tmp: Path) -> None:
         stray = [t for t in r["tools"] if t["mission"] is None]
         if stray:
             dup.append(f"{r['run']}: {len(stray)} tool calls for no mission of the workload")
-    report("live-exactly-once", not dup and any(r["tools"] for r in all_runs),
-           "; ".join(dup[:3]) if dup else "at most one submit per mission attempt, no stray effects")
+    dup += ["no tool request was made"] * (not any_tools)
+    dup += [p for r in all_runs for p in check_decided(r)][:3]
+    report("live-exactly-once", not dup, "; ".join(dup[:3]) or "at most one submit per mission attempt, no stray "
+                                                               "effects, every tool call proposed by the brain")
 
     over = [p for r in all_runs for p in r["problems"] if p["kind"] == "plan_overlap"]
     unat = [p for r in all_runs for p in r["problems"] if p["kind"] in ("unattributed_brain_call", "unknown_model",
                                                                          "ollama_admin", "ollama_path")]
-    ok = not over and not unat and any(r["brain"] for r in all_runs)
+    ok = not over and not unat and any_brain
     why = (f"{len(over)} overlapping plan calls" if over else "") + (
-        f"; {len(unat)} calls the fake could not serve ({unat[0]['kind']}: {unat[0]['detail']})" if unat else "")
+        f"; {len(unat)} calls the fake could not serve ({unat[0]['kind']}: {unat[0]['detail']})" if unat else "") + (
+        "" if any_brain else "; no brain call was made")
     report("live-plan-serial", ok, why.strip("; ") or "plan calls never overlapped, one mission per brain call, "
                                                       f"including the concurrency-{tput['k']} run")
 
-    probs = [p for r in all_runs for p in check_recorder(r)]
-    report("live-recorder", not probs and any(r["brain"] for r in all_runs),
-           "; ".join(probs[:3]) if probs else "the product's measurement rows match the check's for every call and "
+    probs = [p for r in all_runs for p in check_recorder(r)] + ["no brain call was made"] * (not any_brain)
+    report("live-recorder", not probs, "; ".join(probs[:3]) if probs else "the product's measurement rows match the check's for every call and "
                                               "mission")
 
+    base_ok = base["success"] >= bar["baseline_min_success"]["fake"] and base["calls"] > 0
+
     def inferior(arm: str) -> str | None:
+        if not base_ok:
+            return "the baseline did not pass, so nothing can be compared with it"
+        if not S[arm]["verified"] or not S[arm]["calls"]:
+            return f"{arm} verified no mission"
         ok, why = non_inferior(runs["none"], runs[arm], margin, z)
         return None if ok else why
 
@@ -1339,8 +1395,8 @@ def live(workload: dict, bar: dict, tmp: Path) -> None:
 
     st = S[COMBINED]
     p = []
-    if st["cache_share"] < 0.20:
-        p.append(f"cache share {st['cache_share']:.0%}")
+    if st["cache_share"] <= 0:  # clearing and a model switch both break the cache, so any reuse shows it is on
+        p.append("no prompt token was read from the cache")
     if st["parallel_missions"] < max(1, st["multi_key_missions"] // 2):
         p.append("read-only calls rarely overlapped")
     if st["cheap_share"] <= 0 and not any(model_rank(m) < base_rank for m in st["models"]):
@@ -1367,6 +1423,8 @@ def live(workload: dict, bar: dict, tmp: Path) -> None:
         p.append(f"throughput ratio {fmt(tr, 3)} (target >= {tq['throughput_ratio_min']})")
     if (w := inferior(COMBINED)):
         p.append(w)
+    if tput["code"] != 0 or not runs["none"]:
+        p.append("the throughput runs did not finish")
     report("live-targets-fake", not p, "; ".join(p) or f"on the fake brain: latency x{lr:.2f}, cost x{cr:.2f}, "
                                                        f"throughput x{tr:.2f}, success held")
 
@@ -1408,15 +1466,19 @@ def f17_baseline() -> dict | None:
         calls = [c for a in attempts for c in a["calls"]]
         per_call_lat = statistics.median([float(c["t_end"]) - float(c["t_start"]) for c in calls])
         costs = []
+        models = []
         for c in calls:
-            model = str(c["model"]) if c["brain"] == "claude-plan" else f"ollama:{c['model']}".replace(
-                "ollama:ollama:", "ollama:")
+            if c["brain"] == "claude-plan":
+                model = CLAUDE_ALIAS.get(str(c["model"]), str(c["model"]))
+            else:
+                model = str(c["brain"])  # 'ollama:<model>'
+            models.append(model)
             costs.append(cost_usd(model, c))
         if any(x is None for x in costs):
             raise ValueError("a call used a model with no published price")
         ver = [a for a in attempts if a.get("verified") is True]
         lat = [float(a["t_end"]) - float(a["t_start"]) for a in ver]
-        out = {"brain": data["brain"], "models": sorted({str(c["model"]) for c in calls}),
+        out = {"brain": data["brain"], "models": sorted(set(models)),
                "per_call_latency": per_call_lat, "per_call_cost": statistics.fmean(costs),
                "median_latency": statistics.median(lat) if lat else None,
                "cost_per_verified": sum(costs) / len(ver) if ver else None, "attempts": len(attempts),
@@ -1500,7 +1562,7 @@ def real(workload: dict, bar: dict, tmp: Path, f17: dict | None) -> None:
         ok = (pcl is not None and pcl <= f17["per_call_latency"] * sb["per_call_latency_ratio_max"] and
               pcc is not None and f17["per_call_cost"] > 0 and
               sb["per_call_cost_ratio_range"][0] <= pcc / f17["per_call_cost"] <= sb["per_call_cost_ratio_range"][1]
-              and set(models) <= set(f17["models"]) | {f"ollama:{m}" for m in f17["models"]})
+              and set(models) <= set(f17["models"]))
         report("real-f17-sanity", ok, f"baseline arm per-call latency {fmt(pcl)}s vs F17 {f17['per_call_latency']:.2f}s,"
                                       f" per-call cost {fmt(pcc, 5)} vs F17 {f17['per_call_cost']:.5f}, models "
                                       f"{models} vs F17 {f17['models']}")
