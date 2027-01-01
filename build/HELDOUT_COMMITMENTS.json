@@ -188,6 +188,21 @@
         "practice.json": "4a69e800c9f751ecd5ad111089df6fda81e9ca2f7cb261d74c1384253c5a776c"
       },
       "note": "Held out: builders never read this folder. Synthetic integer tasks for the F23 fixture agent: practice, held-out, eight fresh batches, monitor traffic and the planted regression's traffic. tree_sha256 is sha256 of the lines '<sha256>  <relative path>\\n' for every file, sorted by path, __pycache__ excluded. Shape: docs/contracts/F23.md."
+    },
+    "F26": {
+      "source": "dir",
+      "path": "/Users/jmishra/Personal/tanishi-heldout/F26",
+      "tree_sha256": "7c583e2300ee1dfc2e9e301b157d64269e17b99c23e8043c1684166b32094ffc",
+      "files": {
+        "answers/h1.json": "ee3e730e8d1222519124c5b04dcfb16aa3d64105884901e6016a23dea73de8ea",
+        "answers/h2.json": "cfbe08be5c49f1186317b02caa276e71003237335d277bb7c99f974691c6886e",
+        "answers/h3.json": "e3d05b5604bc3ea9be271ae65f7af6d6a36673f304723e732796bea127c5f34f",
+        "logs/h1.jsonl": "95ebab72ebe5d6a24f8b17c30d360b5349ca3142cd8f8a57e7fffd3d80dfd6ad",
+        "logs/h2.jsonl": "8b441db873d1d31930239ba2d28db5bd0cbd9153b8e45f015cb35f4c1e7b7e3c",
+        "logs/h3.jsonl": "7daff005ff799828f4645de30f462a9ce610141c0e3e62cfa36bdff0a09aa535",
+        "manifest.json": "7c77f20dd212efb247dca6bbf0f21a8295e927703127c234d796e698150ebd98"
+      },
+      "note": "Held out: builders never read this folder. Three synthetic hash-chained event logs of 30-day and 12-day runs (kills, sleeps, restarts, breaches, duplicates, lost steps, a second run, decoy events) with their known answers from the generator's ledger, for F26's re-derivation. tree_sha256 is sha256 of the lines '<sha256>  <relative path>\\n' for every file, sorted by path, __pycache__ excluded; the check refuses to use them if it differs. Shape: docs/contracts/F26.md."
     }
   }
 }
