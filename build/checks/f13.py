@@ -1109,7 +1109,8 @@ def run_all(env: Env, blocked: list[str]) -> int:
                     if i >= len(res) or c.get("maxev", -1) < 0 or res[i] > c["maxev"]:
                         problems.append(f"{m.label}/{s['name']} call {i + 1}")
         record("now", name, not problems and checked > 0, f"no attempts reservation before {problems[:4]}"
-               if problems else f"{checked} calls, each after its own attempts reservation event")
+               if problems else (f"{checked} calls, each after its own attempts reservation event" if checked
+                                 else "no tool was called at all"))
 
     name = "budgets: each attempt is charged, nothing is left held, no cap is passed"
     if not gate(name):
@@ -1144,9 +1145,14 @@ def run_all(env: Env, blocked: list[str]) -> int:
         auto = fixed + held + ([frozen] if frozen and frozen.id else [])
         bad = {m.label: len(ev(events1, EV_INTERVENTION, mission_id=m.id)) for m in auto
                if ev(events1, EV_INTERVENTION, mission_id=m.id)}
-        rows = query(env, "SELECT mission_id, kind FROM interventions") or []
-        mine = [r for r in rows if r["mission_id"] in {m.id for m in auto} or r["mission_id"] is None]
-        record("now", name, not bad and not mine, f"events {bad}, rows {mine[:4]}" if bad or mine else
+        rows = query(env, "SELECT mission_id, kind FROM interventions")
+        mine = [r for r in rows or [] if r["mission_id"] in {m.id for m in auto} or r["mission_id"] is None]
+        stored = query(env, "SELECT id FROM missions") or []
+        # Vacuous without work: the missions must exist and the runner must really have called tools.
+        worked = rows is not None and {m.id for m in auto} <= {r["id"] for r in stored} and \
+            len(calls_for(calls1, dead.marker["call-flaky-api"])) > 0
+        record("now", name, worked and not bad and not mine,
+               f"events {bad}, rows {mine[:4]}, missions stored and run={worked}" if bad or mine or not worked else
                "none, for every mission, across two runner starts and a runner killed mid-step")
 
     name = "a step that needs approval waits: not called, not failed, not dead-lettered"
