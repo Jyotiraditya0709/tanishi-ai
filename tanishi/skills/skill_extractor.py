@@ -29,14 +29,16 @@ SIDE_EFFECT_TOOLS = frozenset(
 
 
 def should_extract_skill(conversation_history: list[dict], tools_used: list[str]) -> bool:
+    """Is this turn a procedure worth keeping? Only a turn that did something: two or more different tools, or one
+    tool with a side effect.
+
+    A long conversation alone is not a procedure. That rule (three assistant replies) is how a made-up answer to a
+    personal question became a "skill" (audit ASSISTANT-3). Whether the turn was also right is decided by the user,
+    not here: see tanishi/skills/skill_feedback.py and TanishiBrain._settle_skill_candidate."""
+    del conversation_history  # kept for callers; the decision rests on what the turn did
     if len(set(tools_used)) >= 2:
         return True
-    n_assistant = sum(1 for m in conversation_history if m.get("role") == "assistant")
-    if n_assistant >= 3:
-        return True
-    if any(t in SIDE_EFFECT_TOOLS for t in tools_used):
-        return True
-    return False
+    return any(t in SIDE_EFFECT_TOOLS for t in tools_used)
 
 
 def _ollama_json(prompt: str) -> Optional[str]:
@@ -47,6 +49,10 @@ def _ollama_json(prompt: str) -> Optional[str]:
         cfg = get_config()
         base = os.getenv("OLLAMA_BASE_URL", cfg.ollama_base_url).rstrip("/")
         model = os.getenv("OLLAMA_MODEL", cfg.ollama_model)
+        from tanishi.core.privacy import is_local_model
+
+        if not is_local_model(model):  # D26: a turn of the user's goes to a local model only, never a cloud tag
+            return None
         with httpx.Client(timeout=90.0) as client:
             r = client.post(
                 f"{base}/api/chat",

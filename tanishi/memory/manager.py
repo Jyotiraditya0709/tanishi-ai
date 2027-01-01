@@ -11,6 +11,8 @@ Inspired by Letta/MemGPT's self-managing memory architecture.
 
 import json
 import sqlite3
+import time
+import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
@@ -18,6 +20,18 @@ from dataclasses import dataclass, field
 
 from tanishi.core import get_config
 from tanishi.memory.embeddings import get_local_embedder
+from tanishi.memory.relevance import rank as _rank_relevance
+
+# How many of the newest memories relevant() looks through. A personal store is small; this bounds the work anyway.
+RELEVANCE_SCAN = 5000
+
+
+def new_memory_id(prefix: str = "mem") -> str:
+    """A memory id that is unique even for many facts saved in one second.
+
+    `remember()` replaces a row with the same id (that is how a caller updates a memory on purpose), so ids built
+    from the time alone made facts saved in the same second overwrite each other (F07 a0)."""
+    return f"{prefix}_{time.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:12]}"
 
 @dataclass
 class MemoryEntry:
@@ -185,6 +199,24 @@ class MemoryManager:
         conn.close()
         return results
 
+    def relevant(self, query: str, limit: int = 8) -> list[MemoryEntry]:
+        """The saved memories that share content words with `query` (a chat message), most relevant first.
+
+        Unlike search(), which looks for the whole query as one phrase, this finds "My parrot is called Quillbert"
+        for "What is my parrot called?". Keyword scoring only (tanishi/memory/relevance.py), so it needs no
+        embedding model and no network. Does not count as an access: offering a fact to the model is not using it."""
+        if limit <= 0 or not (query or "").strip():
+            return []
+        conn = sqlite3.connect(self.db_path)
+        try:
+            rows = conn.execute(
+                "SELECT * FROM memories ORDER BY created_at DESC, rowid DESC LIMIT ?", (RELEVANCE_SCAN,)
+            ).fetchall()
+        finally:
+            conn.close()
+        texts = [f"{row[1]} {' '.join(json.loads(row[4] or '[]'))}" for row in rows]
+        return [self._row_to_memory(rows[i]) for i, _ in _rank_relevance(query, texts, limit)]
+
     def search_local(self, query: str, top_k: int = 5) -> list[MemoryEntry]:
         """Offline local retrieval using sentence-transformers with fallback scoring."""
         conn = sqlite3.connect(self.db_path)
@@ -272,11 +304,12 @@ class MemoryManager:
         conn = sqlite3.connect(self.db_path)
         cursor = conn.cursor()
         cursor.execute("""
-            SELECT role, content, timestamp FROM conversations
+            SELECT role, content, timestamp, model_used FROM conversations
             WHERE session_id = ?
             ORDER BY timestamp ASC
         """, (session_id,))
-        results = [{"role": r[0], "content": r[1], "timestamp": r[2]} for r in cursor.fetchall()]
+        results = [{"role": r[0], "content": r[1], "timestamp": r[2], "model_used": r[3] or ""}
+                   for r in cursor.fetchall()]
         conn.close()
         if limit is not None and limit > 0:
             results = results[-limit:]

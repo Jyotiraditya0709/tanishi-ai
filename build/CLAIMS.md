@@ -14,3 +14,4 @@ Release a claim by deleting its line in the commit that finishes or parks the en
 | F04 | builder | agent/judge/f04 | 2026-12-24 |
 | F06 | builder | agent/publish/f06 | 2026-12-24 |
 | F10 | builder | agent/rehearsal/f10 | 2026-12-27 |
+| F07 | builder | agent/assistant/f07 | 2026-12-26 |

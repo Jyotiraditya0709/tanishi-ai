@@ -34,9 +34,10 @@ from typing import Optional
 from tanishi import __version__
 from tanishi.core import get_config
 from tanishi.core.chat_context import chat_extra_context
-from tanishi.core.brain import TanishiBrain
+from tanishi.core.brain import NoModelAvailableError, TanishiBrain
+from tanishi.core.privacy import CloudBlockedError
 from tanishi.tools import register_all_tools
-from tanishi.tools.registry import ToolRegistry
+from tanishi.tools.registry import REFUSED, ToolRegistry
 from tanishi.memory.manager import MemoryManager
 from tanishi.core.autonomy import AutonomyEngine
 from tanishi.skills.skill_loader import SkillLoader
@@ -281,11 +282,16 @@ async def chat(request: ChatRequest):
     brain.switch_session(session_id, max_turns=30)
     extra_context = chat_extra_context(memory, brain.tool_registry)
 
-    response = await brain.think(
-        user_input=request.message,
-        mood=request.mood,
-        extra_context=extra_context,
-    )
+    try:
+        response = await brain.think(
+            user_input=request.message,
+            mood=request.mood,
+            extra_context=extra_context,
+        )
+    except (NoModelAvailableError, CloudBlockedError) as e:
+        # No model can answer this (none configured or reachable, or the cloud is off limits): say so plainly.
+        # The server itself is fine, so this is "unavailable", not an internal error.
+        raise HTTPException(status_code=503, detail=f"No language model can answer right now: {e}") from None
 
     if memory:
         memory.log_message(session_id, "user", request.message)
@@ -298,7 +304,8 @@ async def chat(request: ChatRequest):
     try:
         if not response.failed:
             from tanishi.memory.auto_learn import AutoMemory
-            auto = AutoMemory(memory, brain.claude_client)
+            # D26: extraction runs on the local model, or not at all; never on a cloud model.
+            auto = AutoMemory(memory, local_chat=brain.local_model_reply)
             await auto.extract_and_store(request.message, response.content)
     except Exception:
         pass
@@ -392,8 +399,8 @@ async def remember(body: dict):
     fact = body.get("fact", "")
     if not fact:
         raise HTTPException(status_code=400, detail="No fact provided")
-    from tanishi.memory.manager import MemoryEntry
-    entry_id = f"api_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+    from tanishi.memory.manager import MemoryEntry, new_memory_id
+    entry_id = new_memory_id("api")
     entry = MemoryEntry(id=entry_id, content=fact, category="fact", importance=0.7, source="api")
     memory.remember(entry)
     return {"status": "remembered", "id": entry_id}
@@ -465,14 +472,32 @@ async def mark_read():
 # Screenshot Endpoint
 # ============================================================
 
+DEFAULT_SCREEN_QUESTION = "What's on my screen?"
+
+
 @app.post("/screenshot")
-async def screenshot(body: dict = {}):
-    try:
-        from tanishi.tools.screenshot import take_screenshot
-        result = await take_screenshot(save=True)
-        return {"status": "captured", "result": result[:200]}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+async def screenshot(body: dict | None = None):
+    """Capture the screen and describe it, as the `take_screenshot` tool.
+
+    The capture is a tool call like any other, so it goes through ToolRegistry.execute(): the Warden is asked first
+    (when the guard is on, the default) and nothing is captured unless it allows the call. A refusal (the Warden
+    denied it, could not be reached, or asked for an approval this API cannot give) is 403; a capture or
+    description that failed is 502."""
+    if not brain:
+        raise HTTPException(status_code=503, detail="Brain not initialized")
+    body = body if isinstance(body, dict) else {}
+    question = body.get("question", DEFAULT_SCREEN_QUESTION)
+    if not isinstance(question, str):
+        raise HTTPException(status_code=400, detail="'question' must be a string")
+    question = question.strip() or DEFAULT_SCREEN_QUESTION
+    if "take_screenshot" not in brain.tool_registry.tools:
+        raise HTTPException(status_code=501, detail="The screenshot tool is not available in this install")
+    result = await brain.tool_registry.execute("take_screenshot", {"question": question})
+    if result.success:
+        return {"status": "captured", "result": result.output}
+    if result.failure_kind == REFUSED:
+        raise HTTPException(status_code=403, detail=f"Screenshot not allowed: {result.error}")
+    raise HTTPException(status_code=502, detail=f"Screenshot failed: {result.error}")
 
 
 # ============================================================

@@ -196,8 +196,7 @@ async def run_telegram_bot():
         # Show typing indicator
         await update.message.chat.send_action("typing")
 
-        # Build context
-        core_context = memory.build_core_context()
+        # Build context (core memory is added by the brain, for a local model only: D26)
         tool_context = f"\n\nYou have {len(registry.tools)} tools. Use them when helpful."
 
         # One tool-capable turn at a time on the shared registry (personal bot).
@@ -208,7 +207,7 @@ async def run_telegram_bot():
             try:
                 response = await brain.think(
                     user_input=user_text,
-                    extra_context=core_context + tool_context,
+                    extra_context=tool_context,
                 )
             finally:
                 registry.set_approval_callback(None)
@@ -222,7 +221,7 @@ async def run_telegram_bot():
         try:
             if not response.failed:
                 from tanishi.memory.auto_learn import AutoMemory
-                auto = AutoMemory(memory, brain.claude_client)
+                auto = AutoMemory(memory, local_chat=brain.local_model_reply)  # local model only (D26)
                 await auto.extract_and_store(user_text, response.content)
         except Exception:
             pass

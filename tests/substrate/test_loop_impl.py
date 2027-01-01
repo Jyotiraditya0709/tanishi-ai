@@ -597,4 +597,7 @@ def test_both_paths_build_the_same_system_prompt(brain, monkeypatch):
     monkeypatch.setenv(L.FLAG, "1")
     asyncio.run(brain.think("hello", extra_context="EXTRA"))
     assert prompts["loop"] == prompts["legacy"]
-    assert all(m in prompts["loop"] for m in ("SKILL-BLOCK", "DREAM-MEMORY", "EXTRA"))
+    # D26 (lead, replacing the old assertion that the dream block reached this prompt): both prompts here are for
+    # Claude, and dream-cycle memories are personal memory, which goes only into a prompt for a local model.
+    assert all(m in prompts["loop"] for m in ("SKILL-BLOCK", "EXTRA"))
+    assert "DREAM-MEMORY" not in prompts["loop"]

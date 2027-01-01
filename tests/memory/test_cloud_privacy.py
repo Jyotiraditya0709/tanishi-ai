@@ -110,10 +110,20 @@ def test_auto_learn_makes_no_cloud_call(config, mode):
 
 
 def test_auto_learn_still_works_with_both_modes_off(config):
-    """The control: without it, a broken auto-learner would pass every test above."""
-    auto = AutoMemory(MemoryManager(config.db_path), FakeClaude())
+    """The control: without it, a broken auto-learner would pass every test above.
+
+    D26 (lead, replacing the old control that expected the paid client): extraction runs on the local model only, so
+    the control is a local model that answers; the paid client is never called."""
+    asked = []
+
+    async def local_chat(prompt):
+        asked.append(prompt)
+        return json.dumps([{"content": "User has a bank password"}])
+
+    auto = AutoMemory(MemoryManager(config.db_path), FakeClaude(), local_chat=local_chat)
     assert len(asyncio.run(auto.extract_and_store(SECRET, "Noted."))) == 1
-    assert len(FakeClaude.calls) == 1
+    assert len(asked) == 1
+    assert FakeClaude.calls == []
 
 
 @pytest.mark.parametrize("mode", MODES)
