@@ -23,6 +23,14 @@ LOWER_BETTER_METRICS = {"latency_ms", "cost_usd", "tokens", "interventions", "du
 _CLIP = 120
 
 
+HELD_PAUSES = ("emergency_stop", "budget")  # decision D42: never a self-started replacement for these
+
+
+def held_marker(pause_code: str) -> str:
+    """A capability no policy allows: the proposal can only wait for the owner, and its reason names the pause."""
+    return f"paused:{pause_code}"
+
+
 @dataclass
 class Need:
     kind: str
@@ -104,7 +112,8 @@ def detect(conn: sqlite3.Connection, policy: Policy, now: datetime) -> list[Situ
 
     goals = conn.execute("SELECT id, title, rank, status, created_at FROM goals").fetchall()
     missions = conn.execute(
-        "SELECT id, objective, goal_id, proposal_id, state, deadline_at, created_at, finished_at FROM missions"
+        "SELECT id, objective, goal_id, proposal_id, state, pause_code, deadline_at, created_at, finished_at "
+        "FROM missions"
     ).fetchall()
     steps = conn.execute("SELECT id, mission_id, capability, state FROM mission_steps").fetchall()
     letters = conn.execute(
@@ -156,9 +165,14 @@ def detect(conn: sqlite3.Connection, policy: Policy, now: datetime) -> list[Situ
         if m["goal_id"]:
             by_goal.setdefault(m["goal_id"], []).append(m)
 
+    mission_by_id = {m["id"]: m for m in missions}
+
     def mission_caps(mid: str) -> list[str]:
         caps = [s["capability"] for s in steps_of.get(mid, []) if s["state"] != "dropped"]
         caps += [n["capability"] for n in nodes_of.get(mid, []) if n["state"] != "dropped"]
+        m = mission_by_id.get(mid)
+        if m is not None and m["state"] == "paused" and m["pause_code"] in HELD_PAUSES:
+            caps.append(held_marker(m["pause_code"]))
         return _caps(*caps) or ["plan"]
 
     found: list[Need] = []
@@ -301,3 +315,51 @@ def _performance(meas: list[sqlite3.Row], policy: Policy, now: datetime) -> list
             f"{r0['metric']} got worse by {rel * 100:.1f} percent (recent mean {mr:.4g}, earlier mean {me:.4g}); "
             "value 4 plus 5 times the relative drop, capped"))
     return needs
+
+
+def evidence_capabilities(conn: sqlite3.Connection, evidence: list[dict[str, Any]]) -> tuple[list[str], list[int], str | None]:
+    """(capabilities, open dead-letter ids, goal id) recomputed from what a proposal cites.
+
+    Used to finish a proposal a killed pass left undecided, when its `proposal_made` event never got written.
+    """
+    caps: set[str] = set()
+    letters: list[int] = []
+    goal_id: str | None = None
+
+    def of_mission(mid: Any) -> None:
+        nonlocal goal_id
+        m = conn.execute("SELECT goal_id, state, pause_code FROM missions WHERE id = ?", (mid,)).fetchone()
+        found = [r[0] for r in conn.execute("SELECT capability FROM mission_steps WHERE mission_id = ? "
+                                            "AND state <> 'dropped'", (mid,))]
+        found += [r[0] for r in conn.execute("SELECT capability FROM plan_nodes WHERE mission_id = ? "
+                                             "AND state <> 'dropped'", (mid,))]
+        if m is not None:
+            goal_id = goal_id or m[0]
+            if m[1] == "paused" and m[2] in HELD_PAUSES:
+                found.append(held_marker(m[2]))
+        caps.update(_caps(*found) or ["plan"])
+
+    for it in evidence:
+        kind, ref = it.get("kind"), it.get("ref")
+        if kind == "dead_letter":
+            r = conn.execute("SELECT capability, resolved_at FROM dead_letters WHERE id = ?", (ref,)).fetchone()
+            if r is not None:
+                caps.add(r[0])
+                if r[1] is None:
+                    letters.append(int(ref))
+        elif kind == "step":
+            r = conn.execute("SELECT capability FROM mission_steps WHERE id = ?", (ref,)).fetchone()
+            if r is not None:
+                caps.add(r[0])
+        elif kind == "mission":
+            of_mission(ref)
+        elif kind in ("goal", "plan_node"):
+            p = conn.execute("SELECT mission_id, capability FROM plan_nodes WHERE goal_id = ?", (ref,)).fetchone()
+            if p is not None:
+                caps.add(p[1] or "plan")
+            elif kind == "goal":
+                caps.add("plan")
+                goal_id = goal_id or str(ref)
+        elif kind == "measurement":
+            caps.add("research")
+    return sorted(caps), letters, goal_id
