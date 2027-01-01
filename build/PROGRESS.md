@@ -13,7 +13,12 @@ Rewritten, not appended. Last update: 2027-01-01, Level 3 setup (no agents ran; 
   F14 (27/27 now; 7 breaks fixed 05b020b; cross-check running), F15 (31/31, whole check passes; breaker running),
   F19 (26/26; breaker running), F20 (21/21 on r2, cross-check BUILT on 3cea932; L1 needs Ollama), F21 (19/19; 5 breaks being
   fixed), F23 (25/25; 8 breaks being fixed, D41), F26 harness (9/9; breaker running).
-- Builders running: F12, F18, F22.
+- Cross-checks on the landing branch (fresh clone, verifier who built none of it): F14 BUILT (28/28 now, 00fd21b);
+  F20 BUILT (21/21 now, 3cea932); F21 BUILT (19/19 now + real-model later passed, 34ef921).
+- Also built since: F12 (25/25 now; owner o1 launchd, o2 power-off), F18 (51/51 now), F22 harness (18/18 now).
+- Fixing breaks: F15 (6), F18 (5), F19 (7, fixed 3c2d3a7), F23 (8, fixed 98a69f2, a0 waits for F23 r2), F26 (10).
+- Now running: F12 breaker, F13 and F16 builders, F24 and F25 builders, F22 breaker, F18 r2 and F23 r2 examiners.
+- Landing 2: PR #85 from agent/land/sprint-3 (snapshot of sprint-2). CI run 1 stopped at collection (telegram, D43).
 - Builders start per entry as soon as its exam is pushed, from agent/land/sprint-2 (or main once it has it).
 
 ## Where things stand (2026-12-27, 02:00 IST)
@@ -182,6 +187,12 @@ Rewritten, not appended. Last update: 2027-01-01, Level 3 setup (no agents ran; 
   are refused. What is judged must equal what is deployed.
 - D42 (F19): a mission paused by emergency_stop or budget never gets a self-started replacement; at most a proposal that
   waits for the owner.
+- D43 (2027-01-02): tests/bridges/test_telegram_bot_guard_f01.py skips where python-telegram-bot is missing (CI); setup
+  only. Its test_a_turn_that_did_not_fail_is_learned_from fails on the Mac; a builder is diagnosing (agent/fix/telegram-learn).
+- D44 (F15, F18): a verification must observe a change the act caused: an expected URL/text/state already true before the
+  act does not verify it. URL matches are exact or an explicit declared pattern.
+- D45 (F15): the dedicated Chromium keeps its sandbox.
+- D46 (F26): publish refuses a day-N checkpoint unless the log's own timestamps and ticks show N days since proof_started.
 
 ## Incidents
 - 2026-12-24: PR #38 was merged while its CI check was still pending (`gh pr checks --watch` returned early). The run then
