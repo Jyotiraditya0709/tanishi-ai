@@ -1,7 +1,7 @@
 # F03 owner patch: the protected-path and exam check runs from the base branch
 
 Patch: `build/owner-patches/F03-ci-exam-guard.patch` (one `git format-patch` commit) against `tanishi-ai` main at
-`55c523b` (regenerated 2026-12-26 for the F03 breaks and D17). It touches only owner paths: `scripts/check_protected_paths.py`, `.github/workflows/ci.yml`, and a new
+`55c523b` (regenerated 2026-12-26 for the F03 breaks and D17, and 2026-12-27 for D25). It touches only owner paths: `scripts/check_protected_paths.py`, `.github/workflows/ci.yml`, and a new
 `.github/workflows/exam-guard.yml`.
 
 ## What it does
@@ -17,6 +17,15 @@ Patch: `build/owner-patches/F03-ci-exam-guard.patch` (one `git format-patch` com
     open, so dependencies can still be added); touch `build/checks/` (new files too), `build/HELDOUT_COMMITMENTS.json`,
     `build/FEATURES.json`, `tanishi/observability/causal.py`, `tanishi/observability/attribution.py`, the held-out
     gate `tanishi/needs/` or `.github/`.
+  - D25: builders also may not add a new top-level module or package whose import name shadows pytest, `_pytest`,
+    `pluggy`, a stdlib module (`sys.stdlib_module_names`), a builtin, or an installed distribution's top-level module
+    (`importlib.metadata.packages_distributions()`, plus a fixed list for what CI installs, since exam-guard runs
+    with only PyYAML). "Top-level" means the first path component at the repo root (pyproject's pytest `pythonpath`
+    puts the root on sys.path), and every new path component under `tests/` (pytest's `prepend` import mode puts
+    the directory of each test file on sys.path). A directory counts by its name, a file by its name before the
+    first dot when it ends in `.py`, `.pyc`, `.pyo`, `.pyw`, `.pyd` or `.so`. Names already on the base are not
+    judged. A helper with a name of its own (`tests/arena/judge_fakes.py`) is fine. False positive to know: a new
+    data folder under `tests/` named like a stdlib module (`tests/fixtures/email/`) is refused too; pick another name.
   - Every git call passes `--no-replace-objects`.
   - The protected list is `build/graph.yaml`'s `protected_paths` as committed on the base (`git show`, never the
     working tree), joined with the fixed list in the script. An emptied or replaced list in a PR changes nothing.
@@ -36,6 +45,13 @@ Patch: `build/owner-patches/F03-ci-exam-guard.patch` (one `git format-patch` com
   a pytest invocation of their own, by name, so a test file the PR adds is never collected there and cannot end or
   skip that run. It fails when pytest fails, when the JUnit report is missing (pytest ended early with exit 0) or
   when the report counts no test. Then the full suite runs as before.
+- `.github/workflows/ci.yml` (D25): both pytest steps, and the helper that reads the JUnit report, run with
+  `python -P` (Python 3.11+; CI uses 3.12), so the checkout is not first on `sys.path`: a top-level `pytest.py` the PR
+  adds is never what `-m pytest` runs, and a `subprocess.py` or `xml/` cannot replace what the helper imports. The
+  product is still found: pyproject's `pythonpath = ["."]` adds the root once pytest has loaded, and `pip install -e .`
+  installs it in CI. Both test steps also run when an earlier step failed (`if: ${{ !cancelled() ... }}`), so a
+  PR the checker refuses still gets its base tests run, and each defence reports on its own (the exam's f3 wants the
+  red from a pytest step).
 
 ## Why
 
@@ -56,6 +72,15 @@ allowed and the new CI step covers it instead (left for the lead). The `Tests th
 by hand on a toy repo: a new `tests/zz/test_zz.py` with `os._exit(0)` is not collected and the base test passes;
 an edited base test fails the step; a base test that imports a new helper calling `os._exit(0)` fails the step
 (no report). The patched checker refuses PR #62 itself (it adds `tanishi/needs/`), hence the order below.
+
+2026-12-27 (fixer-f03b, D25): the F03 r3 exam's f3 put a top-level `pytest.py` in the PR that writes a passing JUnit
+report and exits 0; with `python -m pytest` both pytest steps were green with the base test broken. Regression tests:
+`tests/needs/test_ci_patch_shadowing.py` (the patched ci.yml's pytest steps run for real on a toy repo, install
+steps never; and the patched checker on 14 shadowing paths and 3 controls). On a scratch clone of `agent/intake/f03`
+merged with `agent/exam/f03-r3` (389ad97) with this patch applied by `git am`, `python build/checks/run.py F03` prints
+`F03: 68 passed, 1 failed`; the only failure is b10 (the second OS user). f1, f2, f3, fc1, fc2 and fs pass, as do
+the controls dc1 to dc6. Before the `!cancelled()` change, f3 failed with "red, but not from a pytest step": the
+checker refused the pytest.py and GitHub skipped the later steps.
 
 ## How to apply
 
