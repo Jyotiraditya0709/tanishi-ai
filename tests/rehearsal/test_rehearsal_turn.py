@@ -166,6 +166,8 @@ def test_too_few_seeds_are_refused(turn_env):
     assert not fake.chats
 
 
+@pytest.mark.skipif(sys.platform != "darwin" or shutil.which("sandbox-exec") is None,
+                    reason="a rehearsal turn needs sandbox-exec to confine the loopback grant (D38)")
 def test_one_full_turn_runs_every_stage_and_its_receipts_verify(turn_env):
     env = turn_env
     with FakeOllama() as fake:
