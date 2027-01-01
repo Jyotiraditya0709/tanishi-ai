@@ -78,6 +78,35 @@
         "test_f09x_sandbox_runs.py": "931e445a4a61c37d526367ab6cf0858014de7becd45e92f2ebcca288c189b716"
       },
       "note": "Held out: builders never read this folder. Examiner-owned pytest files that build/checks/f09.py runs against every surviving mutant, next to the repo's tests. tree_sha256 is sha256 of the lines '<sha256>  <relative path>\\n' for every file, sorted by path, __pycache__ and .hypothesis excluded. Shape: docs/contracts/F09.md."
+    },
+    "F17": {
+      "source": "dir",
+      "path": "/Users/jmishra/Personal/tanishi-heldout/F17",
+      "sets": {
+        "set-a": {
+          "tree_sha256": "896a8cc1b8a84be358859c9d9f8673539df7919db18adbe45da447b7c9277d83",
+          "files": {
+            "a1.json": "568935b7ac67d2f6413592c5f055d6cdb9ee06963c3fa2d67b76b95e859bd855",
+            "a2.json": "7c2c977ec4e7ad06e4487cadabcebc73b894a4617305c9c924948cce07dff833",
+            "a3.json": "c0554400ed20d3f5f84b53a5cab326a9995fcab157b7bb94f12e2ec1baad5e89",
+            "manifest.json": "30571bf9526f7a77781dc9b95f97b898d21129add4698f844cd58ca0ced110f9"
+          }
+        },
+        "set-b": {
+          "tree_sha256": "1aac1d9cb1d5752cc11e2171386ba13cc051526f06385a959c318032cd40be95",
+          "files": {
+            "b1.json": "c4730c531f96a140d3e364f213010b123d717fbae5381c55a37aa307cd3c4634",
+            "b2.json": "f3534b9053dc2547dd088658cf42ced2ef3c0920a46e22a5611dec8b5d85a676",
+            "b3.json": "06313104b97f9fd27e309a83190692acb804d22e071f19db5b498a182a0e179b",
+            "manifest.json": "3ca79f975ba8831e2b2fdaff2355aba4e32b937afdd9769faf98f73a63b4f177"
+          }
+        }
+      },
+      "practice": {
+        "path": "docs/contracts/F17-practice.json",
+        "sha256": "a5c17ce0a13aea81e3a5d0a4a44f8146f35dd9ac6f3ebaf07f382a76fb569364"
+      },
+      "note": "Held out: builders never read this folder. Two sealed sets of three objectives; each set is used once (burned.jsonl in the folder, outside the hashes) and never again. tree_sha256 per set is sha256 of the lines '<sha256>  <path relative to the set>\\n' for every file, sorted by path. The practice objective is public. Shape: docs/contracts/F17.md."
     }
   }
 }
