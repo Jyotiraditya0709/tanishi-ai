@@ -1,6 +1,10 @@
 """F21 builder tests closing gaps the breaker found: judge refusals are recorded; an error reply in use is a failure."""
 from __future__ import annotations
 
+import shutil
+
+import pytest
+
 from tests.breaks.test_f21_breaks import (  # noqa: F401
     compile_one,
     ctx,
@@ -28,6 +32,7 @@ def test_a_judge_refusal_after_its_attempt_event_leaves_a_recorded_attempt(ctx):
     assert rows(ctx, "select count(*) from events where kind='skill_attempt'")[0][0] == 2
 
 
+@pytest.mark.skipif(shutil.which("sandbox-exec") is None, reason="the Arena needs sandbox-exec")
 def test_an_error_reply_in_use_is_a_failure_and_revokes(ctx):  # noqa: F811
     sid = compile_one(ctx, "m1", ["wrong: 1 furlong = 7 pints"])
     ho = H.write_tasks(ctx.tmp / "ho", "h", "furlong", 7)
