@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Any
 
 from tanishi.core_state import events
-from tanishi.initiative.needs import OPEN_MISSION  # noqa: F401 - documents which states are "open"
 from tanishi.initiative.policy import RESOURCES
 from tanishi.initiative.propose import _cost_of, connect
 from tanishi.initiative.timeutil import iso, parse
@@ -80,8 +79,8 @@ def _text(r: dict) -> str:
     lines = [
         f"Report for {r['since']} up to {r['until']}.",
         f"{ev['count']} events were logged; the event log {'checks out' if r['chain_ok'] else 'FAILS its chain check'}.",
-        f"I made {len(pr['created'])} proposals: {len(pr['started'])} started on their own, "
-        f"{len(pr['waiting'])} are waiting for you.",
+        (f"I made {len(pr['created'])} proposals: {len(pr['started'])} started on their own, "
+         f"{len(pr['waiting'])} are waiting for you."),
         f"{mi['created']} missions were created, {len(mi['started_from_proposals'])} of them from my proposals.",
         f"{dl['new']} new dead letters; {dl['open_at_until']} were still open at the end.",
         f"Estimated spend of what I started: {sp['tokens']} tokens, {sp['seconds']:.0f} seconds, ${sp['usd']:.2f}.",

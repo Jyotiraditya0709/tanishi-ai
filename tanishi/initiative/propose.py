@@ -18,7 +18,7 @@ from datetime import UTC, datetime, timedelta
 
 from tanishi.core_state import events, l3
 from tanishi.core_state.db import migrate, open_db, tanishi_home
-from tanishi.initiative.needs import Need, Situation, detect
+from tanishi.initiative.needs import Situation, detect
 from tanishi.initiative.policy import RESOURCES, Policy
 from tanishi.initiative.timeutil import iso, parse
 
