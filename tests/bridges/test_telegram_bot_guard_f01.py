@@ -9,6 +9,8 @@ import asyncio
 import types
 
 import pytest
+
+pytest.importorskip("telegram.ext", reason="python-telegram-bot is not installed (CI does not install it)")
 import telegram.ext
 
 import tanishi.core.brain as brain_mod
