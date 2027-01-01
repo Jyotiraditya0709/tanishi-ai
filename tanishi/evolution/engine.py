@@ -139,7 +139,7 @@ def review_changes(changes: Sequence[workspace.Change], before: Mapping[str, wor
 def _materialize(repo: Path, commit: str, dest: Path) -> None:
     """Write exactly the files of `commit` into `dest` (no .git), through `git archive`."""
     proc = subprocess.run(["git", "-C", str(repo), "archive", "--format=tar", commit], capture_output=True,
-                          check=False, env={**land._env()})  # noqa: SLF001
+                          check=False, env={**land._env()})
     if proc.returncode != 0:
         raise land.GitError(f"git archive failed: {proc.stderr.decode('utf-8', 'replace')[:300]}")
     with tarfile.open(fileobj=io.BytesIO(proc.stdout)) as tar:

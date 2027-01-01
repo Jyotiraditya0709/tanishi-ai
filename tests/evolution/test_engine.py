@@ -61,13 +61,17 @@ def world(tmp_path, monkeypatch):
 def _engine(repo, data, proposer, **kw):
     def judge(task, out):
         return 1.0 if out == task["expect"] else 0.0
-    args = dict(
-        repo=repo, datasets={k: data / k for k in ("practice", "heldout", "fresh", "monitor")},
-        entrypoint=["python3", "-I", "agent.py"], seeds=[11, 12, 13, 14, 15], confirm_seeds=[21, 22, 23, 24, 25],
-        observer=lambda: [{"task_id": "t01", "score": 0.0, "reason": "wrong"}],
-        researcher=lambda p, lessons: {"notes": "n", "sources": [], "cost": 0.5},
-        hypothesiser=lambda p, r, lessons: {"hypothesis": "f should double", "predicted_gain": 1.0, "cost": 0.25},
-        proposer=proposer, judge=judge, ci=lambda r, c: {"green": True, "name": "stand-in"})
+    args = {
+        "repo": repo,
+        "datasets": {k: data / k for k in ("practice", "heldout", "fresh", "monitor")},
+        "entrypoint": ["python3", "-I", "agent.py"],
+        "seeds": [11, 12, 13, 14, 15],
+        "confirm_seeds": [21, 22, 23, 24, 25],
+        "observer": lambda: [{"task_id": "t01", "score": 0.0, "reason": "wrong"}],
+        "researcher": lambda p, lessons: {"notes": "n", "sources": [], "cost": 0.5},
+        "hypothesiser": lambda p, r, lessons: {"hypothesis": "f should double", "predicted_gain": 1.0, "cost": 0.25},
+        "proposer": proposer, "judge": judge, "ci": lambda r, c: {"green": True, "name": "stand-in"},
+    }
     args.update(kw)
     return EvolutionEngine(**args)
 
