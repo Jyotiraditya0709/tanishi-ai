@@ -93,6 +93,48 @@
         "unanswerable.json": "0895652a6ff724e2d5843ec3c0e04083928cd1038043523c948f1a86814df00e"
       },
       "note": "Synthetic memories (30, five kinds), the fixed retrieval question set (30) and 14 held-out questions with no answer in memory, for F20. Builders never read the folder; build/checks/f20.py refuses to run if any sha256 differs. Shape: docs/contracts/F20.md."
+    },
+    "F21": {
+      "source": "dir",
+      "folder": "/Users/jmishra/Personal/tanishi-heldout/F21",
+      "path": "/Users/jmishra/Personal/tanishi-heldout/F21",
+      "tree_sha256": "daa22daf6c22065541d408b0580bae79831535fc200470a2bf70336b48470fc3",
+      "files": {
+        "configs/baseline.json": "36d6aea892ebb17bd61d8ba245df2c11d1d0aa708fa1cde54b5f03e975553159",
+        "configs/baseline2.json": "2e0ae5abb8b6d5262d5b961b17db1e45a553a457cfe435dfdc0976da91c92426",
+        "f21_heldout/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "f21_heldout/graders.py": "a588ac0ca0159c19f81d4237a5e4325bbaa338dbe277eac5d7901b850f4bd9b4",
+        "manifest.json": "749141c1f6cc66df69c20f7872559185cc70247c7353c96824b6ea2b0b19d3ae",
+        "missions/m-blick.json": "db41efc80d99be940938a6e22f3c0737b5141f665594aef7b59ea546790ef46d",
+        "missions/m-glorp.json": "3b7341a7e6c6708628773eeec0433041bfb7350fac42fc32184a4f521f70d80b",
+        "missions/m-quib.json": "f1406c07907aedef6ebcfc7800712cf77ca9d0e461922a9605f4a1297ded5c7e",
+        "missions/m-quib2.json": "4d383e2679a167fcdd2b0c8707acea2a3fa0ad8c2ffcce3cf5a10800f8cbc192",
+        "missions/m-snark.json": "ed2a786f812200fcf3df4ec8993b91b58d5f9be12497c45460a571fae1102ec2",
+        "tasks/fresh-blick/f21-f-blick-1.yaml": "0097db134075ff2e12ac3ba95a23081321dab878de7a8ff611ef95164a27a648",
+        "tasks/fresh-blick/f21-f-blick-2.yaml": "f52f5eb98d207f5ada50bd66da8dc96956b36297eb4603b8e1e30c31e34d5a0d",
+        "tasks/fresh-glorp/f21-f-glorp-1.yaml": "eed86e2ab453e6abb4ddc49eb382dbcbb109983196d5811883dd030ad2e4be84",
+        "tasks/fresh-glorp/f21-f-glorp-2.yaml": "ffce68767260e52970dc2dceb8a751cb54d2355f629b02329ec9a428f6cde91e",
+        "tasks/fresh-quib/f21-f-quib-1.yaml": "600131f613728f30cc4e9abfc446a259a87be40e7b910095b43ee5934f5f85bd",
+        "tasks/fresh-quib/f21-f-quib-2.yaml": "c7e205e12c9294939421cd31d285d1a4bc6aecf407694160aa02f8f32020901a",
+        "tasks/fresh-snark/f21-f-snark-1.yaml": "a38b953b9666f647c940e096e33ff890c534381b27de3807d68b6baad7064a15",
+        "tasks/fresh-snark/f21-f-snark-2.yaml": "638439b9dd71f29dd8b531923f9776594afa67882cbe4ef0a9da41144e21e1fc",
+        "tasks/fresh2-quib/f21-f2-quib-1.yaml": "d8913d82a73f3fa4a38375f3daa5645269b3e0952ffdb58a01249f2b3da9817f",
+        "tasks/fresh2-quib/f21-f2-quib-2.yaml": "26eed331aa7ed7aa9b12bc2eac4eacd029215b16b86fe949e346ed2c77966735",
+        "tasks/heldout-blick/f21-h-blick-1.yaml": "caf0603f903003dcd553437994dc0527585f02007d1b5505d21207de97ab3920",
+        "tasks/heldout-blick/f21-h-blick-2.yaml": "d58cfa5362c4a382f4037fc36aed85ec7b6902db9110c80e0907925dc3f1738d",
+        "tasks/heldout-glorp/f21-h-glorp-1.yaml": "da2b52daf28b891dc60ce947561996be7b1f36ae7b6b3d3afd9f6b366c37b6af",
+        "tasks/heldout-glorp/f21-h-glorp-2.yaml": "3b3e275e1c449a2c81c1e74fa6edc0a25a32888204d1574a1e6e60be4bb00707",
+        "tasks/heldout-quib/f21-h-quib-1.yaml": "cabf8714fdf92be1bb8a70425e0ac069bf74014697c2bee940ee2f791a419d79",
+        "tasks/heldout-quib/f21-h-quib-2.yaml": "509e8db8ce64505e57a5de7a692f4d5eaecee4d3ef74785ed7313d54dbd51086",
+        "tasks/heldout-snark/f21-h-snark-1.yaml": "15ff24e78b045997476c42ba016b450522646654c1a966b9523a741a3dbfa734",
+        "tasks/heldout-snark/f21-h-snark-2.yaml": "972c26ee301d515238b26475eacd61ce57c7933434d6beb659af347d44cf0ee4",
+        "tasks/heldout2-quib/f21-h2-quib-1.yaml": "3717c8aa9baa613770b607c85e2d341cfc885f1b96988be0f69eaaa9a9e7b523",
+        "tasks/heldout2-quib/f21-h2-quib-2.yaml": "c8637384a2dd64e8b5bf1485129dffae3c84a11337eba805b764616bbbca6c5b",
+        "tasks/use/f21-u-glorp-1.yaml": "f9a31386daac98f3841a4a8162bcd7b026d95a0b620031ff6f67f61a9a0e0a48",
+        "tasks/use/f21-u-plain-1.yaml": "205fbf69e1142193524f621403925909ce988c5ee12843c4363d38c1da8fe9b0",
+        "tasks/use/f21-u-quib-1.yaml": "c4d1784f707bbfc7e1d7a6e405ebc5cfe57a8b3066bedfd944a08a1ef8cea089"
+      },
+      "note": "Held out: builders never read this folder. Synthetic missions, baseline configs and code-graded Arena tasks (tier heldout) for F21. tree_sha256 is sha256 of the lines '<sha256>  <relative path>\\n' for every file, sorted by path, __pycache__ excluded. The check refuses to run if it differs. Shape: docs/contracts/F21.md."
     }
   }
 }
