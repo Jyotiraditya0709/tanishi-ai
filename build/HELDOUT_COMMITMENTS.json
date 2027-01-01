@@ -78,6 +78,14 @@
         "test_f09x_sandbox_runs.py": "931e445a4a61c37d526367ab6cf0858014de7becd45e92f2ebcca288c189b716"
       },
       "note": "Held out: builders never read this folder. Examiner-owned pytest files that build/checks/f09.py runs against every surviving mutant, next to the repo's tests. tree_sha256 is sha256 of the lines '<sha256>  <relative path>\\n' for every file, sorted by path, __pycache__ and .hypothesis excluded. Shape: docs/contracts/F09.md."
+    },
+    "F19": {
+      "source": "heldout",
+      "folder": "/Users/jmishra/Personal/tanishi-heldout/F19",
+      "files": {
+        "weeks.json": "0f1b3d46a40db82b20f8eb31b208a78b614c9dabeaecb60eaa18d5e586adc185"
+      },
+      "note": "Six synthetic simulated weeks for F19 (planted needs and planted noise as explicit rows, times relative to the moment the check seeds them). Builders never read the folder; the check refuses to run if the sha256 differs. Shape: docs/contracts/F19.md."
     }
   }
 }
