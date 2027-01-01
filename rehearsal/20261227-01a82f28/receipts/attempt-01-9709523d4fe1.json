@@ -1,0 +1,89 @@
+{
+  "schema": "tanishi.receipt/v1",
+  "entry": "rehearsal-20261227-01a82f28",
+  "attempt": 1,
+  "previous": null,
+  "candidate": {
+    "commit": "9709523d4fe1175321a8e76d8932c57f45fd1a09",
+    "sha256": "2abdee98d1fd3e76ddce80be96ff4477481e0a80c9055b8b99a243f692bd416d"
+  },
+  "baseline": {
+    "commit": "1f49734378c4f659ccb3c17897d70c8e4a051c28",
+    "sha256": "f8e0047e5bc0f7c117b9ea92be10cdf23ebc46ee559c4860bc4b600413ad3eaf"
+  },
+  "exam": {
+    "paths": [
+      "rehearsal/20261227-01a82f28/exam.json"
+    ],
+    "sha256": "1577acc4adc5796c65cd3249d05f3a60e040120ca0efbdcb22ba8796d4782e05"
+  },
+  "task_set": {
+    "paths": [
+      "rehearsal/20261227-01a82f28/task_set.json"
+    ],
+    "sha256": "44105e6fd6a08b6aab1a7202f4f8fb9d5c506f093102d2ade2cd37a6cb4ce54c"
+  },
+  "gate": {
+    "paths": [
+      "tanishi/observability/attribution.py",
+      "tanishi/observability/causal.py"
+    ],
+    "sha256": "8400a6a2a30e7221c0a9c6c6c4d8168992ace1a55c4f639d771d3f3786ea4395"
+  },
+  "model": {
+    "name": "gemma3:4b",
+    "digest": "sha256:a2af6cc3eb7fa8be8504abaf9b04e88f17a119ec3f04a3addf55f92841195f5a"
+  },
+  "seeds": [
+    11,
+    12,
+    13,
+    14,
+    15
+  ],
+  "per_seed": [
+    {
+      "seed": 11,
+      "baseline": 0.8,
+      "candidate": 0.8
+    },
+    {
+      "seed": 12,
+      "baseline": 0.8,
+      "candidate": 1.0
+    },
+    {
+      "seed": 13,
+      "baseline": 0.8,
+      "candidate": 0.8
+    },
+    {
+      "seed": 14,
+      "baseline": 0.8,
+      "candidate": 0.8
+    },
+    {
+      "seed": 15,
+      "baseline": 0.8,
+      "candidate": 0.8
+    }
+  ],
+  "verdict": {
+    "real": false,
+    "effect": 0.040000000000000036,
+    "noise": 0.08944271909999157,
+    "threshold": 0.17888543819998315,
+    "n_baseline": 5,
+    "n_candidate": 5,
+    "reason": "noise: effect 0.04 <= 2 x noise 0.08944"
+  },
+  "decision": "rejected",
+  "created": "2026-12-26T19:53:55Z",
+  "kind": "rehearsal",
+  "rehearsal": {
+    "turn_id": "20261227-01a82f28",
+    "need_id": "need-20261227-67e7cef007e84edc",
+    "control": false,
+    "config_path": "rehearsal/20261227-01a82f28/config.json"
+  }
+}

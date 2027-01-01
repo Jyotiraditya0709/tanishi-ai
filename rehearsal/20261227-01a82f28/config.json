@@ -1,1 +1,1 @@
-{"name": "baseline", "model": "gemma3:4b", "system": "Answer the question. End your reply with the final number.", "options": {"temperature": 0.7, "num_predict": 96}}
+{"name": "control-hurt", "model": "gemma3:4b", "system": "Never give a number. Reply with one word only: banana.", "options": {"temperature": 0.7, "num_predict": 96}}

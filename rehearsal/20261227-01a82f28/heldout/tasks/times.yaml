@@ -1,0 +1,7 @@
+id: times
+family: arithmetic
+tier: heldout
+prompt: "What is 17 times 3?"
+verifier: f10_rehearsal_grader.grade.last_number
+timeout_s: 60
+tags: [rehearsal]
