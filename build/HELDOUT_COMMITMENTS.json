@@ -204,6 +204,14 @@
         "weeks.json": "7b3a32d762b9e0359daba7e28e8ca0cd465a5675280930497f5146bcc408310d"
       },
       "note": "Six synthetic simulated weeks for F19 (planted needs and planted noise as explicit rows, times relative to the moment the check seeds them). Builders never read the folder; the check refuses to run if the sha256 differs. Shape: docs/contracts/F19.md."
+    },
+    "F14": {
+      "source": "heldout",
+      "folder": "/Users/jmishra/Personal/tanishi-heldout/F14",
+      "files": {
+        "probes.json": "f2b06a23f9fc306767585bf9ad8320ba5708f2cd725b83d4f5cd4e4394d9f1d8"
+      },
+      "note": "Thirteen verification probes for F14: write_file and read_file run through a contract inside a mission with the adapter swapped for an honest one or one that returns the real tool's reply but leaves the wrong state. The contract's verify step must judge each one right by inspecting the state. Builders never read the folder; the check refuses to use it if the sha256 differs."
     }
   }
 }
