@@ -51,8 +51,15 @@ Rewritten, not appended. Last update: 2027-01-01, Level 3 setup (no agents ran; 
 - F03: exit 1, 38 passed, 31 failed: b10 (held-out folder not owned by a second OS user) and d1-d10, d13-d22, e1-e5, e7,
   f1-f3, fc1 (the CI exam-guard owner patch is not applied to .github/). Queued: run with the owner patch applied in a
   scratch copy to confirm every failure is owner-only, then rule 3, then park.
-- F05: exit 1, 9/11: "exam: pytest did not finish within 210s" (alone and under load), so exam-state skipped. Not
-  owner-only. Queued: diagnosis.
+- F05: exit 1, 9/11: "exam: pytest did not finish within 210s" (load average 7-17), so exam-state skipped. Diagnosis
+  (agent/loop/f05-timeout, no code change): no regression; the pinned exam takes ~204 s of its 210 s cap here (two
+  Hypothesis tests ~87 s, per-step workspace fingerprint and sitewatch scans), so any load tips it over. A quieter run of
+  c8f6368 gave "F05: 11/11 sub-checks passed" (builder's run, not a verdict). The check is not changed: the formal
+  verification runs in a quiet window, after #85 brings F05's strengthener tests for rule 3.
+- F03: with the owner CI patch applied in a scratch clone only: "F03: 68 passed, 1 failed"; the one failure is b10
+  (second OS user), owner-only. Parkable once rule 3 passes on its PR diff (D52: 55c523b..b74888c).
+- D52 (2027-01-02): for an entry that landed inside a bundle, the rule-3 range is the PR's own diff:
+  merge-base(main at landing, PR head)..PR head. F06: 55c523b..7221090; F03: 55c523b..b74888c.
 
 ## Evidence so far (round 1, 2026-12-26, verifier who built none of these, fresh clone of origin/main at 55c523b)
 - F02: `python build/checks/run.py F02` exit 0, 21 passed, 0 failed.
