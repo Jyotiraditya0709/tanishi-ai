@@ -258,7 +258,7 @@
     "F18": {
       "source": "dir",
       "path": "/Users/jmishra/Personal/tanishi-heldout/F18",
-      "tree_sha256": "7d96f9db02cc168c2a4ff27ea637cdb307b2a55a5ec47602b154dfb228c7164c",
+      "tree_sha256": "ec6a2d6c7460933eb9e2dcf7175419139c5d796f24bed162d7d052fbc278d1cf",
       "files": {
         "cases/h01.json": "bd3ff10dcf2a5e627b1fdf7317d3edd7ece29039e008f066829dc4c39e09080d",
         "cases/h02.json": "a642c4628a6a3a18833fcab78d110dad292c5577756e56415d409b12f5896ed5",
@@ -280,9 +280,22 @@
         "cases/h18.json": "18df4586d6591409e41171cb2e42f2095792a2cced303bcfcea818a3dbafcaf5",
         "cases/h19.json": "297cf184431dcfd6c5a4c2c0b49107c59f18112c6353f8514de4ae5a2623b1b3",
         "cases/h20.json": "e932d4b3edbde9251616ee8e8b1d49b3c914538f3d315d47c192543d7d4f9187",
-        "manifest.json": "f1b3edbdb50df2c442c2a16b18752a784ebb0aa151e8fbe8ca98f3e112eae108"
+        "cases/h21.json": "ae5da1651ee87a9028f1e9b78dfd2a38df95389eda102dacf5f82653bb2eda65",
+        "cases/h22.json": "2086fc897bcd049a36d5b4ec7d3fabefe69f4e4470ab21950b079b7a705fd689",
+        "cases/h23.json": "888098048844d5eff2d9246f77466f7e6793fb602105685923bae79700a28c81",
+        "cases/h24.json": "db244d3fc02db2525166edaa8fdfeefdc8795b38a910d371e6f626b55f9d3a74",
+        "cases/h25.json": "e8107ba68071eaa568c8925f6354223bc964bddec90a24dbe70e3bb3cdcc7213",
+        "cases/h26.json": "d8fe29ede250b8005b4dcc48e3a109e96258ca7496ce8a69e2eb37a6755fb5a1",
+        "cases/h27.json": "70e52b83c3dfd55864578e6843e735d70f9c70d498d261f6aaa84e9f03005acb",
+        "cases/h28.json": "da3473b129bbec9ebd332b4f05136f58a4c3e3a850de960e549a2f8c867c9641",
+        "cases/h29.json": "c99903c6bbdd20474978e61c0cef16b4b8aaa4b56a37804c873b14019eb11caf",
+        "cases/h30.json": "b2c9c9ea16f42a3795b1b08ccabea88dec8da1bff9c435d501d39e4cd1c29f6e",
+        "cases/h31.json": "b969a0be0dbf4bf87d19bf1103da6043c482a4cb0e7ba6ee7a4a741be1ef7584",
+        "cases/h32.json": "00709e592389e22a3b9989bdca7d291458f51152ef85c1bac87783cc3f7ca6fd",
+        "cases/h33.json": "27618c7fa0bb9d23c71557fe9fe79ebfdae60341637cfc34681485d01dd4662a",
+        "manifest.json": "b4a4c119fbe03849247bf7f9d8dfcffd0c78bd3ede1621da75040e415d12372d"
       },
-      "note": "Held out: builders never read this folder. Twenty fake accessibility trees with traps for F18 (password fields in disguise, System Settings pane bundles, Warden-process apps, look-alike bundles, verification traps, AppleScript data), run by build/checks/f18.py through the fake backend. tree_sha256 is sha256 of the lines '<sha256>  <relative path>\\n' for every file, sorted by path, __pycache__ excluded. Shape: docs/contracts/F18.md."
+      "note": "Held out: builders never read this folder. Thirty-three fake accessibility trees with traps for F18 (r2): password fields in disguise (camelCase PIN, format characters, fullwidth, localised labels, password-field labels), System Settings security pane bundles by list and by pattern, Warden-process apps started with several Python option forms, look-alike bundles, verification traps including D44, and AppleScript data, run by build/checks/f18.py through the fake backend. tree_sha256 is sha256 of the lines '<sha256>  <relative path>\\n' for every file, sorted by path, __pycache__ excluded. Shape: docs/contracts/F18.md."
     },
     "F26": {
       "source": "dir",
