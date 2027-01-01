@@ -24,5 +24,6 @@ F23 | builder | agent/evolution/f23 | 2027-01-01
 | F19 | builder | agent/mind/f19 | 2027-01-02 |
 | F26 | builder | agent/measure/f26 | 2027-01-02 |
 | F18 | builder | agent/hands/f18 | 2027-01-02 |
+| F25 | builder | agent/evolution/f25 | 2027-01-02 |
 | F22 | builder | agent/measure/f22 | 2027-01-02 |
 | F13 | builder | agent/spine/f13 | 2027-01-02 |

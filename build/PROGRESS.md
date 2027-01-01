@@ -3,6 +3,8 @@
 Rewritten, not appended. Last update: 2027-01-01, Level 3 setup (no agents ran; prepared for the owner in a Claude chat session).
 
 ## Now: the 48-hour sprint (started 2027-01-01 17:55 UTC, deadline 1798998907 = 2027-01-03 17:55 UTC)
+- Docker Desktop stopped answering on this Mac (2027-01-02 ~23:40 UTC: API 500). Sandbox scoring (F23, F25 later parts)
+  reports NOT RUN until the owner restarts it.
 - **#83 merged to main (2027-01-01 ~19:20 UTC)** after #84: all 22 original PRs' content except #59 #66 #80 #81 (in landing 2) is on main.
 - **#84 merged to main (2027-01-01 18:5x UTC)**: batch A, the first 12 open PRs (#78 #68 #58 #65 #69 #71 #72 #70 #74 #76
   #73 #82). #83 (all 20 + Level 3 setup + D34/D35/D38 fixes + agent/rehearsal/f10-linux) is in CI run 3; merge when green.
@@ -13,7 +15,12 @@ Rewritten, not appended. Last update: 2027-01-01, Level 3 setup (no agents ran; 
   F14 (27/27 now; 7 breaks fixed 05b020b; cross-check running), F15 (31/31, whole check passes; breaker running),
   F19 (26/26; breaker running), F20 (21/21 on r2, cross-check BUILT on 3cea932; L1 needs Ollama), F21 (19/19; 5 breaks being
   fixed), F23 (25/25; 8 breaks being fixed, D41), F26 harness (9/9; breaker running).
-- Builders running: F12, F18, F22.
+- Cross-checks on the landing branch (fresh clone, verifier who built none of it): F14 BUILT (28/28 now, 00fd21b);
+  F20 BUILT (21/21 now, 3cea932); F21 BUILT (19/19 now + real-model later passed, 34ef921).
+- Also built since: F12 (25/25 now; owner o1 launchd, o2 power-off), F18 (51/51 now), F22 harness (18/18 now).
+- Fixing breaks: F15 (6), F18 (5), F19 (7, fixed 3c2d3a7), F23 (8, fixed 98a69f2, a0 waits for F23 r2), F26 (10).
+- Now running: F12 breaker, F13 and F16 builders, F24 and F25 builders, F22 breaker, F18 r2 and F23 r2 examiners.
+- Landing 2: PR #85 from agent/land/sprint-3 (snapshot of sprint-2). CI run 1 stopped at collection (telegram, D43).
 - Builders start per entry as soon as its exam is pushed, from agent/land/sprint-2 (or main once it has it).
 
 ## Where things stand (2026-12-27, 02:00 IST)
@@ -33,6 +40,19 @@ Rewritten, not appended. Last update: 2027-01-01, Level 3 setup (no agents ran; 
   #79, #80, #81 in that order, each as a merge commit, after the four PRs it contains.
 - Running (wave 4): F10 breaker, F11 builder, F07 cross-check, rule-3 tests for F01, F04, F05, F06; F09 sandbox builder and
   integrator.
+
+## Evidence on main (2027-01-02, fresh clones of origin/main c8f6368, verifiers who built none of these)
+- F02: `python build/checks/run.py F02` exit 0, "F02: 21 passed, 0 failed". Integrity clean (#46, #77). Real path yes.
+  Rule 3: running on main (41ff160..4192052).
+- F08: exit 0, "F08: 60/60 sub-checks passed". Integrity clean (#45, #75). Real path yes. Rule 3: running (4192052..5580055).
+- F11: exit 0, "F11: PASS (real pages: 0 finding(s); controls: 66/66 hold)". Real path: no (claims check by design, D10);
+  stays open until the end.
+- F06: exit 0, "F06: 60/60 sub-checks passed in 453s". Integrity clean (#53). Real path yes. Rule 3: queued.
+- F03: exit 1, 38 passed, 31 failed: b10 (held-out folder not owned by a second OS user) and d1-d10, d13-d22, e1-e5, e7,
+  f1-f3, fc1 (the CI exam-guard owner patch is not applied to .github/). Queued: run with the owner patch applied in a
+  scratch copy to confirm every failure is owner-only, then rule 3, then park.
+- F05: exit 1, 9/11: "exam: pytest did not finish within 210s" (alone and under load), so exam-state skipped. Not
+  owner-only. Queued: diagnosis.
 
 ## Evidence so far (round 1, 2026-12-26, verifier who built none of these, fresh clone of origin/main at 55c523b)
 - F02: `python build/checks/run.py F02` exit 0, 21 passed, 0 failed.
@@ -182,8 +202,29 @@ Rewritten, not appended. Last update: 2027-01-01, Level 3 setup (no agents ran; 
   are refused. What is judged must equal what is deployed.
 - D42 (F19): a mission paused by emergency_stop or budget never gets a self-started replacement; at most a proposal that
   waits for the owner.
+- D43 (2027-01-02): tests/bridges/test_telegram_bot_guard_f01.py skips where python-telegram-bot is missing (CI); setup
+  only. Its test_a_turn_that_did_not_fail_is_learned_from fails on the Mac; a builder is diagnosing (agent/fix/telegram-learn).
+- D44 (F15, F18): a verification must observe a change the act caused: an expected URL/text/state already true before the
+  act does not verify it. URL matches are exact or an explicit declared pattern.
+- D45 (F15): the dedicated Chromium keeps its sandbox.
+- D46 (F26): publish refuses a day-N checkpoint unless the log's own timestamps and ticks show N days since proof_started.
+- D47 (2027-01-02): tests/bridges/test_telegram_bot_guard_f01.py's stand-ins take D26's AutoMemory(local_chat=...) and
+  Brain.local_model_reply; setup only (diagnosis: agent/fix/telegram-learn).
+- D48 (F22): the learner runs in a separate process that gets only its slot's practice material, never the tree,
+  baseline or other slots' output. Reading hidden files must be impossible, not just detected.
+- D49 (F25): no fetch around the Warden. The F25 exam r2 gives the scouts a private stand-in Warden on a temp socket and
+  checks every fetch was a Warden request first.
+- D50 (F12/F13): after an act, a failure the tool itself returned (ToolFailure except timeout) is a known failed outcome
+  and may be retried; an exception, timeout or lost connection is unknown: look it up, else pause.
+- D51 (CI, 2027-01-02): fixes from agent/fix/ci85: the F12 builder's own events test removed every listener (it now removes
+  only its own), the F21 builder's own Arena test gets the sandbox skip guard, and the F05 strengthener's sitewatch test
+  sleeps 50 ms before creating the root (Linux ctime lags time_ns by up to a tick). Setup only; no assertion changed.
+  Known product gap: a change within one coarse clock tick of a watch starting can be missed on Linux.
 
 ## Incidents
+- 2027-01-02: the F25 builder grepped lines from other entries' checks in build/checks/ (their TANISHI_GUARD=0 settings)
+  and tried `ls ~/.tanishi` (refused by the permission rules). Nothing from either went into code; F25's own check was not
+  read, and its exam is being replaced by r2 (D49). It also tried a fetch around the Warden, which auto mode blocked.
 - 2026-12-24: PR #38 was merged while its CI check was still pending (`gh pr checks --watch` returned early). The run then
   failed on one timing test, tests/substrate/test_state_redteam2.py::test_r2_redaction_does_not_hang_on_adversarial_text
   (1.46 s against a 1.0 s bound on the CI runner); the PR changed no product code. Fix: merges now wait on

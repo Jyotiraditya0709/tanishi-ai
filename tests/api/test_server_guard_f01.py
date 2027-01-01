@@ -48,6 +48,7 @@ def test_main_says_nothing_about_the_guard_when_it_is_on(configured, monkeypatch
 
 
 class _Brain:
+    local_model_reply = None
     claude_client = object()
     tool_registry = None
 
@@ -66,7 +67,7 @@ def chat(configured, monkeypatch):
     learned: list = []
 
     class AutoMemory:
-        def __init__(self, memory, client):
+        def __init__(self, memory, client=None, local_chat=None):
             pass
 
         async def extract_and_store(self, user_input, content):

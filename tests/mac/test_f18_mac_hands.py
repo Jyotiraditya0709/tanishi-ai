@@ -382,3 +382,16 @@ def test_pattern_words():
     assert not policy._texts_flag("Spinner") and not policy._texts_flag("Pinterest") and not policy._texts_flag(None)
     assert policy.runs_warden_module(["python", "-m", "warden.killswitch"])
     assert not policy.runs_warden_module(["python", "-m", "wardenx"])
+
+
+@pytest.mark.parametrize("label", ["Kennwort", "Contraseña", "Mot de passe", "パスワード", "पासवर्ड", "pinCode",
+                                   "PINCode", "pin_code", "passcodeField", "Pass\u200bword"])
+def test_localised_and_identifier_password_words(label):
+    assert policy._texts_flag(label)
+
+
+def test_already_true_expected_state_is_not_verified(env):
+    fake, btn, status = tree()
+    status.attrs["AXValue"] = "done"
+    res = run(build(fake), "mac_press", press_args())
+    assert res.status != l3.CallStatus.OK and btn.presses <= 1

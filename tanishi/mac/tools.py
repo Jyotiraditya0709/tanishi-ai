@@ -238,6 +238,7 @@ def make_adapters(get_backend: Callable[[], Any]) -> dict[str, Callable[..., Any
             if policy.is_password(be, el):
                 raise Refused("an expected state that names a password field is refused")
         el = one_control(be, app_el, a["role"], a["name"])
+        already = _state_matches(be, app_el, expect)[0]
         if policy.is_password(be, el):  # again, immediately before the act
             raise Refused("password fields are refused by policy")
         unknown = False
@@ -246,6 +247,9 @@ def make_adapters(get_backend: Callable[[], Any]) -> dict[str, Callable[..., Any
         except AxUnknown:
             unknown = True
         ok, why = _poll(lambda: _state_matches(be, _fresh(be, a["app"]), expect), WAIT_S)
+        if ok and already:  # D44: the verification must observe a change the press caused
+            return _fail("pressed once, but the expected state was already true before the press, so no change "
+                         "was observed and the press is not verified")
         if ok:
             return json.dumps({"verified": True, "pressed": True, "lost_reply": unknown,
                                "expect": {k: v for k, v in expect.items() if k != "value"}})

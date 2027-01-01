@@ -50,7 +50,10 @@ def test_redacts_like_emit(conn):
 
 def test_listeners_fire_after_commit_not_before(conn):
     seen = []
-    events.add_listener(lambda i, k, p: seen.append((i, k)))
+    def listener(i, k, p):
+        seen.append((i, k))
+
+    events.add_listener(listener)
     try:
         conn.execute("BEGIN IMMEDIATE")
         i = events.append(conn, "t_l", {}, "test", None)
@@ -64,7 +67,7 @@ def test_listeners_fire_after_commit_not_before(conn):
         assert events.flush(conn) == 0
         assert ("t_l2" not in [k for _, k in seen])
     finally:
-        events._listeners.clear()
+        events.remove_listener(listener)  # only ours: clearing the list also removed the trace listener for later tests
 
 
 def test_needs_an_open_transaction_and_a_plain_payload(conn):

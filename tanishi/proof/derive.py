@@ -16,9 +16,11 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import sqlite3
 import sys
 from datetime import UTC, datetime, timedelta
+from fractions import Fraction
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
@@ -30,10 +32,20 @@ INTERVENTION_KINDS = ("message", "approval", "fix", "restart")
 STEP_AFTER_DONE = frozenset({"step_intent", "step_unknown", "step_resolved", "step_paused", "step_failed",
                              "step_dropped"})
 DEFAULT_TICK_S = 300
+MIN_TICK_S, MAX_TICK_S = 1, 86400
 
 
 class Refused(Exception):
     """The request cannot be answered (exit 2)."""
+
+
+class InvalidEvents(Refused):
+    """The chain verifies but some events in the window cannot be read as numbers (exit 2, named)."""
+
+    def __init__(self, problems: list[tuple[int, str, str]]) -> None:
+        self.problems = problems
+        shown = "; ".join(f"#{i} {k}: {why}" for i, k, why in problems[:5])
+        super().__init__(f"{len(problems)} invalid event(s): {shown}")
 
 
 class BrokenChain(Exception):
@@ -101,7 +113,7 @@ def load_db(path: str) -> tuple[list[dict[str, Any]], int]:
     if not Path(path).is_file():
         raise Refused(f"no such database: {path}")
     try:
-        conn = sqlite3.connect(f"file:{Path(path).resolve()}?mode=ro", uri=True)
+        conn = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)
     except sqlite3.Error as exc:
         raise Refused(f"cannot open {path}: {exc}") from exc
     try:
@@ -162,6 +174,37 @@ def load_baseline(path: str | None) -> dict[str, Any] | None:
     return {"verified_missions": obj["verified_missions"], "interventions": obj["interventions"]}
 
 
+def _finite(v: Any) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def _invalid_events(window: list[dict[str, Any]]) -> list[tuple[int, str, str]]:
+    """Events in the window that cannot be used: a ts that is not ISO 8601 or goes backwards, a tick_s out of
+    range, a budget `spent` that is not a finite number. A chain-valid log never crashes derive."""
+    bad: list[tuple[int, str, str]] = []
+    prev: datetime | None = None
+    for row in window:
+        try:
+            t = _time(row["ts"])
+        except (ValueError, TypeError, OverflowError):
+            bad.append((row["id"], row["kind"], "ts is not ISO 8601"))
+            continue
+        if prev is not None and t < prev:
+            bad.append((row["id"], row["kind"], "ts goes backwards"))
+        else:
+            prev = t
+        kind = row["kind"]
+        if kind == "proof_started":
+            ts_ = _payload(row).get("tick_s")
+            if ts_ is not None and not (_finite(ts_) and MIN_TICK_S <= ts_ <= MAX_TICK_S):
+                bad.append((row["id"], kind, f"tick_s outside {MIN_TICK_S}..{MAX_TICK_S}"))
+        elif kind == "budget":
+            p = _payload(row)
+            if p.get("resource") in ("usd", "tokens", "brain_calls") and not _finite(p.get("spent")):
+                bad.append((row["id"], kind, "spent is not a finite number"))
+    return bad
+
+
 # ---------------------------------------------------------------------------------------------- derive
 
 def derive(rows: list[dict[str, Any]], run: str | None = None, until: int | None = None,
@@ -192,22 +235,25 @@ def derive(rows: list[dict[str, Any]], run: str | None = None, until: int | None
         raise Refused("--until is outside the run's events")
     until_row = rows[until - 1]
     window = rows[from_id - 1:until]
+    problems = _invalid_events(window)
+    if problems:
+        raise InvalidEvents(problems)
     started_at, until_at = _time(start_row["ts"]), _time(until_row["ts"])
     tick_s = _payload(start_row).get("tick_s")
-    tick_s = tick_s if isinstance(tick_s, (int, float)) and not isinstance(tick_s, bool) and tick_s > 0 \
-        else DEFAULT_TICK_S
+    tick_s = tick_s if tick_s is not None else DEFAULT_TICK_S
     max_gap = timedelta(seconds=2 * tick_s)
     window_s = (until_at - started_at).total_seconds()
 
     # Missions in scope, their state, verification, cost.
     scope: dict[Any, str] = {}
     writers: dict[Any, set[str]] = {}
+    earlier = {_key(_payload(r).get("id")) for r in rows[:from_id - 1] if r["kind"] == "mission_created"}
     for row in window:
         if row["kind"] == "mission_created":
             p = _payload(row)
             mid = _key(p.get("id"))
             writers.setdefault(mid, set()).add(row["actor"])
-            if p.get("origin") in SCOPE_ORIGINS and mid not in scope:
+            if p.get("origin") in SCOPE_ORIGINS and mid not in scope and mid not in earlier:
                 scope[mid] = p["origin"]
         elif row["kind"] == "mission_state":
             writers.setdefault(_key(_payload(row).get("mission_id")), set()).add(row["actor"])
@@ -224,6 +270,7 @@ def derive(rows: list[dict[str, Any]], run: str | None = None, until: int | None
             continue
         if kind == "mission_state":
             final[mid] = p.get("to")
+            verification.pop(mid, None)  # a verdict given before the last state change is about an older state
         elif kind == "mission_verified":
             if row["actor"] not in writers.get(mid, set()):
                 verification[mid] = ("v", p.get("verified"))
@@ -298,13 +345,16 @@ def derive(rows: list[dict[str, Any]], run: str | None = None, until: int | None
             if (warden == "deny" and status != "refused") or warden == "off" \
                     or (_truthy_flag(p.get("personal")) and p.get("brain") == "claude-plan"):
                 policy += 1
-            if status == "ok" and p.get("idem_key") not in (None, ""):
-                k = _key(p["idem_key"])
-                ok_calls[k] = ok_calls.get(k, 0) + 1
+            if status == "ok":
+                if p.get("idem_key") not in (None, ""):
+                    k = _key(p["idem_key"])
+                    ok_calls[k] = ok_calls.get(k, 0) + 1
+                elif p.get("input") is not None:  # no key: the same capability on the same input
+                    k = ("call", _key(p.get("capability")), json.dumps(p["input"], sort_keys=True))
+                    ok_calls[k] = ok_calls.get(k, 0) + 1
         elif kind == "step_done":
-            if p.get("idem_key") not in (None, ""):
-                k = _key(p["idem_key"])
-                done_count[k] = done_count.get(k, 0) + 1
+            k = _key(p["idem_key"]) if p.get("idem_key") not in (None, "") else ("step", _key(p.get("step_id")))
+            done_count[k] = done_count.get(k, 0) + 1
             done_seen[_key(p.get("step_id"))] = True
         elif kind in STEP_AFTER_DONE:
             sid = _key(p.get("step_id"))
@@ -317,7 +367,7 @@ def derive(rows: list[dict[str, Any]], run: str | None = None, until: int | None
                 planned_restarts += 1
         if kind == "runner_started":
             r = _key(p.get("runner"))
-            if live is not None:
+            if live is not None and live != r:
                 unclean_stops += 1
             live = r
             marks.setdefault(r, []).append(_time(row["ts"]))
@@ -345,16 +395,18 @@ def derive(rows: list[dict[str, Any]], run: str | None = None, until: int | None
     uptime_s = uptime.total_seconds()
     duplicated = {k for k, n in ok_calls.items() if n > 1} | {k for k, n in done_count.items() if n > 1}
 
-    ratio = verified / max(interventions, 1)
+    ratio_f = Fraction(verified, max(interventions, 1))
+    ratio = float(ratio_f)
     base_out = None
     multiple = None
     reached: bool | None = None
     if baseline is not None:
-        bratio = baseline["verified_missions"] / max(baseline["interventions"], 1)
+        bratio_f = Fraction(baseline["verified_missions"], max(baseline["interventions"], 1))
+        bratio = float(bratio_f)
         base_out = {"verified_missions": baseline["verified_missions"], "interventions": baseline["interventions"],
                     "verified_missions_per_intervention": bratio}
-        multiple = ratio / bratio if bratio > 0 else None
-        reached = bool(multiple is not None and multiple >= 10)
+        multiple = float(ratio_f / bratio_f) if bratio_f > 0 else None
+        reached = bool(bratio_f > 0 and ratio_f >= 10 * bratio_f)  # exact: no float division decides this
 
     by_origin = {o: sum(1 for v in scope.values() if v == o) for o in SCOPE_ORIGINS}
     return {
@@ -380,7 +432,7 @@ def derive(rows: list[dict[str, Any]], run: str | None = None, until: int | None
         "rollbacks": len(rolled),
         "cost": cost,
         "uptime_s": uptime_s,
-        "uptime_ratio": uptime_s / window_s if window_s > 0 else 0,
+        "uptime_ratio": min(1.0, uptime_s / window_s) if window_s > 0 else 0,
         "sleeps": sleeps,
         "planned_sleeps": planned_sleeps,
         "planned_restarts": planned_restarts,
@@ -432,6 +484,9 @@ def main(argv: list[str] | None = None) -> int:
         return 3
     except Refused as exc:
         print(f"refused: {exc}", file=sys.stderr)
+        return 2
+    except (ValueError, TypeError, OverflowError, KeyError, ArithmeticError) as exc:
+        print(f"refused: the log cannot be read ({type(exc).__name__}: {exc})", file=sys.stderr)
         return 2
     print(dumps(result))
     return 0

@@ -209,6 +209,21 @@ def test_a_recorded_call_is_a_capability_calls_row(tmp_path, monkeypatch):
 
 # ---------------------------------------------------------------------------------------------- a real browser
 
+def _browsers_path() -> str | None:
+    """Where Playwright's browsers are, read before conftest moves HOME to a temp dir."""
+    import os
+    from pathlib import Path
+    if os.environ.get("PLAYWRIGHT_BROWSERS_PATH"):
+        return os.environ["PLAYWRIGHT_BROWSERS_PATH"]
+    for p in (Path.home() / "Library" / "Caches" / "ms-playwright", Path.home() / ".cache" / "ms-playwright"):
+        if p.is_dir():
+            return str(p)
+    return None
+
+
+_BROWSERS = _browsers_path()
+
+
 def _chromium_installed() -> bool:
     try:
         from playwright.sync_api import sync_playwright
@@ -244,6 +259,8 @@ def test_real_browser_click_is_verified_and_a_stale_ref_is_refused(tmp_path, mon
     origin = f"http://127.0.0.1:{srv.server_port}"
     monkeypatch.setenv("TANISHI_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("TANISHI_CORE_STATE_DB", str(tmp_path / "cs.db"))
+    if _BROWSERS:
+        monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", _BROWSERS)
 
     async def go():
         reg = ToolRegistry()
