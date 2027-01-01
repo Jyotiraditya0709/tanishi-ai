@@ -150,6 +150,8 @@ Rewritten, not appended. Last update: 2027-01-01, Level 3 setup (no agents ran; 
 - D30 (2027-01-01): D20 ends when the owner sets required approvals on main to 0, which is what build/README.md step B1 says to
   do, because GitHub does not let him approve PRs opened from his own account. Green `gates` and build/merge_pr.sh stay
   required. While approvals are above 0, D20 stands. Agents never change branch protection.
+- D32 (owner, 2027-01-01): no API credits. Tanishi's brain is the owner's Claude subscription through `claude -p` for steps without
+  personal data, and Ollama for the rest (D24 and D26 stand). Rules: "Her brain" in build/l3/SPRINT.md.
 - D31 (2027-01-01): one agent writes the single Level 3 migration before any builder starts. Only the lead hands out a later
   migration number.
 

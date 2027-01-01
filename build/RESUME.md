@@ -46,7 +46,8 @@ as they earn it."
   check has finished green and the head has not moved. Never call `gh pr merge` yourself.
 - New capability ideas go to IDEAS.md, not into the build.
 - Protected paths (CLAUDE.md) and the separate Warden repo are owner-only: write patches under build/owner-patches/.
-- No paid API calls (the cap is $0). Local Ollama only.
+- No paid API calls and no API key (the cap is $0). Model-backed work uses local Ollama, or the owner's Claude plan through
+  `claude -p` exactly as "Her brain" in build/l3/SPRINT.md says. Personal data: Ollama only.
 - Never touch ~/.tanishi, any .env, the live Warden or its checkout, or tanishi-builder-vault.
 - One full test run at a time on this machine: CI is the full run.
 - Workers use only their own scratch folder: /private/tmp/tanishi-scratch/<role>-<entry>/.

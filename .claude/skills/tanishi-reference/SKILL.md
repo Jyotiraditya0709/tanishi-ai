@@ -12,7 +12,8 @@ Checked against official docs and source on 1 January 2027. Read the one file yo
 | F14: typed tools, parallel calls, retries | `references/models-and-cost.md`, "Request shape" and "Errors and retries" |
 | F15: browser | `references/playwright-python.md` |
 | F18: native Mac apps | `references/macos-accessibility.md`. Section 2 first: macOS 27.3 changed the permission |
-| F16, F19, F20, F21: anything that calls a model | `references/models-and-cost.md` |
+| Tanishi's own brain on the owner's Claude subscription (F14 first, then anything that plans) | `references/claude-plan-brain.md` |
+| F16, F19, F20, F21: anything else that calls a model | `references/models-and-cost.md` |
 | F17, F22, F23, F24, F26: baselines, comparisons, promotions | `references/evals-and-tests.md` |
 | Any test: fakes, Hypothesis state machines, parallel runs, "Event loop is closed" | `references/evals-and-tests.md` |
 | Lead only: waves, worktrees, limits, landing | `references/swarm-mechanics.md` |
@@ -21,6 +22,7 @@ Checked against official docs and source on 1 January 2027. Read the one file yo
 
 - `durable-sqlite.md`: the crash-recovery code was run on Linux. `kill -9` at all six points gave exactly one effect per step, and a runner with a stale lease was refused. The macOS, launchd and sleep parts were not run.
 - `evals-and-tests.md`: the statistics were reproduced with 4,000 simulated worthless candidates. The test snippets were not run.
+- `claude-plan-brain.md`: the call was run against a stand-in `claude`, not the real one.
 - The other notes follow documented APIs but were not run. Test a snippet before building on it.
 
 ## Facts that are easy to get wrong here

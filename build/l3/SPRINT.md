@@ -29,6 +29,21 @@ Fifteen builders can only work in parallel if they agree on the shapes first. On
 
 The lead reads it, pushes it, and only then starts builders. Examiners may start at once from the specs and adjust names when it lands.
 
+## Her brain
+
+The owner's decision, 1 January 2027: no API credits, only his Claude subscription. So Tanishi has two brains:
+
+| Step | Brain |
+|---|---|
+| Planning, research and other steps with **no personal data** | His Claude plan, through the `claude` he installed and signed in to (`claude -p`) |
+| Anything with his memory, saved facts or private files | Ollama, on the Mac |
+| Experiments with hundreds of runs (F21, F22, the F04 judge) | Ollama, one fixed model |
+
+- The F14 builder builds this adapter **first**, from `references/claude-plan-brain.md` in the `tanishi-reference` skill. It is off by default and turned on by the owner's own setting.
+- Claude returns the next action as JSON with every one of its own tools removed. Tanishi runs the action through `ToolRegistry.execute()` and the Warden. Nothing else is acceptable.
+- No API key is ever used. The API spend cap stays $0.
+- His plan's limits are shared with the agents that build her. One call at a time, and run F17 when few builders are working. Reaching a limit pauses a mission; it does not fail it.
+
 ## Tracks
 
 Each track has one builder at a time. Tracks run side by side and use small fakes for parts that do not exist yet.
@@ -79,7 +94,7 @@ If the sprint falls behind, make entries thinner, not fewer: fewer browser actio
 - **`anthropic`:** CI installs 2.x and the Mac's `.venv` had 1.12.1. Pin one version in `pyproject.toml` in the first landing.
 - **CI has no browser, no Mac and no Ollama**, and `.github/` is protected. Tests use fakes; the entry's check uses the real thing. If CI needs a browser, write an owner patch.
 - **F18 needs a macOS permission** only the owner can give. Build it against a fake, and label the real run `owner`.
-- **The model is small.** With the spend cap at $0 every mission runs on a local 4B model. If F17 fails because of the model, report that cause and show the trace.
+- **Two brains, two results.** F17's objectives contain no personal data, so they run on his Claude plan. Record the brain on every step and name it in the report. If the plan brain does not work in time, run F17 on Ollama and say so; a 4B model will probably fail long missions.
 
 ## What does not bend for the deadline
 
@@ -87,7 +102,7 @@ If the sprint falls behind, make entries thinner, not fewer: fewer browser actio
 - No loosened test, no `--admin`, no merge before `gates` is green.
 - The Warden, its keys, the gate, the exams, the logs and the emergency stop stay out of reach.
 - F17 objectives are never reused. A second attempt gets new ones.
-- No paid API call while the cap is $0.
+- No paid API call, and no API key. His Claude plan through `claude -p` is allowed as described in "Her brain".
 - The owner's real data is never opened: `~/.tanishi`, `tanishi-private`, any `.env`.
 
 ## At the deadline

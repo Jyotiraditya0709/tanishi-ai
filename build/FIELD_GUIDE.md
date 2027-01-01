@@ -30,7 +30,8 @@ scripts/check_protected_paths.py, .github/. A diff touching these fails the entr
   build/graph.yaml, build/agents/, scripts/check_protected_paths.py): agents never edit them. A change there is written
   as a patch under build/owner-patches/ and parked for the owner.
 - Tests use a temp TANISHI_HOME. Never touch ~/.tanishi, data/db.sqlite or .env.
-- No real API spend: the cap is $0. Model-backed work uses local Ollama (gemma3:4b, gemma4:e4b are installed).
+- No real API spend: the cap is $0. Model-backed work uses local Ollama (gemma3:4b, gemma4:e4b are
+  installed), or the owner's Claude plan as "Her brain" in build/l3/SPRINT.md says.
 - Never connect to, signal or restart the live Warden (launchd com.tanishi.warden, com.tanishi.killswitch).
 - Push and PR with the owner account: `GH_TOKEN=$(gh auth token -u Jyotiraditya0709)`; the active gh account is read-only.
   For git push: `git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push`.

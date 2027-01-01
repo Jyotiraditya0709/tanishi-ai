@@ -100,12 +100,14 @@ What the self-improvement papers teach:
 
 **The acceptance rule needs one addition.** If noise means the seed standard deviation, a worthless candidate passes about 0.7% of the time. If it means the standard error, it is about 4%, so 20 candidates give a 56% chance of at least one false promotion (simulated by the scout, to be reproduced by the Measurer). State which one the gate uses. Every candidate that passes is then confirmed once on fresh held-out tasks before promotion.
 
-## The brain: the real ceiling
+## The brain
 
-With the spend cap at $0, Tanishi thinks with a local model of roughly 4 to 12B. That is enough to test the machinery. It is unlikely to be enough for long missions. This needs the owner's decision, not more code:
+The owner decided on 1 January 2027: no API credits, only his Claude subscription. Anthropic's help pages say `claude -p` draws from the plan's limits when he is signed in with it. `SPRINT.md` ("Her brain") has the rules. In short:
 
-- Record an API spend cap in `FEATURES.json`. Until it is set, treat it as $0.
-- Decisions D24 and D26 stand: personal memory goes only to local models. Missions that need personal facts run locally, and a cloud model sees none of them.
+- Steps without personal data use his Claude plan. Claude only proposes the next action; Tanishi and the Warden carry it out.
+- Decisions D24 and D26 stand: personal memory goes only to local models through Ollama.
+- The API spend cap stays $0 and no API key is used.
+- The limits are shared with the agents that build her, so heavy experiments stay on Ollama. This is now the real ceiling: limits, not money.
 
 ## Speed targets (F24)
 
@@ -140,7 +142,7 @@ Publishing a repository counts as a public post.
 2. The two Warden patches, then a Warden restart (F01).
 3. The second macOS user for held-out tasks (F03). Until then, held-out means "asked not to look", and the results must say so.
 4. The CI exam-guard patch (F03).
-5. An API spend cap.
+5. Usage credits kept off in his Claude settings, so reaching a limit never costs money.
 6. Docker Desktop, which was failing to start on 27 December. Sandbox tests need it.
 7. macOS Accessibility permission, when F18 reaches testing.
 8. Real objectives. F17 and F26 need things the owner actually wants done.

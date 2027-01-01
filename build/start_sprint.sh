@@ -34,7 +34,13 @@ branch=$(git branch --show-current)
 [ "$branch" = "agent/land/sprint" ] && ok "on branch $branch" || fail "switch first: git switch agent/land/sprint (you are on '$branch')"
 [ -z "$(git status --porcelain --untracked-files=no)" ] && ok "no uncommitted changes" || fail "you have uncommitted changes: git status"
 [ -d "$LOGS/lock" ] && fail "a swarm is already running, or crashed. If none is running: rm -r '$LOGS/lock'" || ok "no other swarm is running"
+login=$(env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN claude auth status 2>/dev/null)
 for c in claude gh git; do command -v "$c" >/dev/null && ok "$c found" || fail "$c is not installed"; done
+case "$(grep -oE '"authMethod": *"[^"]*"' <<<"$login" | cut -d'"' -f4)" in
+  claude.ai|oauth_token) ok "Claude is signed in with your subscription" ;;
+  "") warn "could not read how Claude is signed in. Check that 'claude auth status' says claude.ai" ;;
+  *) fail "Claude is not signed in with your subscription. Run: claude auth login" ;;
+esac
 if [ -x "$PY" ]; then
   ok "$("$PY" --version) in .venv"
   "$PY" - <<'P' && ok "SQLite is a safe version" || warn "this Python's SQLite can corrupt a busy database. The F12 builder has to fix this; nothing for you to do"
@@ -56,7 +62,7 @@ else
   esac
 fi
 docker info >/dev/null 2>&1 && ok "Docker is running" || warn "Docker is not running. Open Docker Desktop, or the sandbox tests cannot run here"
-curl -fsS -m 3 http://localhost:11434/api/tags 2>/dev/null | grep -q gemma && ok "Ollama has a gemma model" || warn "Ollama is not answering. Open it, or she has no brain for the missions"
+curl -fsS -m 3 http://localhost:11434/api/tags 2>/dev/null | grep -q gemma && ok "Ollama has a gemma model" || warn "Ollama is not answering. Open it: she uses it for anything private"
 if command -v pmset >/dev/null; then pmset -g batt | grep -q "AC Power" && ok "plugged in" || warn "on battery. Plug in for the whole sprint"; fi
 free=$(df -Pk "$REPO" | awk 'NR==2{print int($4/1048576)}'); [ "${free:-0}" -ge 20 ] && ok "$free GB free" || warn "only $free GB free; 20 is safer"
 [ -n "${DB_PATH:-}${TANISHI_DB_PATH:-}" ] && warn "your shell points at your real memory database. The swarm is started without that setting"
