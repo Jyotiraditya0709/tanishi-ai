@@ -8,6 +8,7 @@ Available tool modules:
 - self_improve: GitHub scanning, improvement proposals
 """
 
+import os
 from typing import Any
 
 from tanishi.tools.registry import ToolRegistry
@@ -45,7 +46,6 @@ def register_all_tools(brain, registry: ToolRegistry) -> dict[str, Any]:
         ("screenshot", "tanishi.tools.screenshot", "get_screenshot_tools"),
         ("email", "tanishi.tools.email_tools", "get_email_tools"),
         ("windows_auto", "tanishi.tools.windows_auto", "get_windows_tools"),
-        ("browser_agent", "tanishi.tools.browser_agent", "get_browser_tools"),
         ("finance", "tanishi.tools.finance", "get_finance_tools"),
         ("multi_agent", "tanishi.tools.multi_agent", "get_multi_agent_tools"),
         ("autonomous_learn", "tanishi.tools.autonomous_learn", "get_learning_tools"),
@@ -59,6 +59,17 @@ def register_all_tools(brain, registry: ToolRegistry) -> dict[str, Any]:
             loaded_packs.append(pack_name)
         except ImportError:
             missing_packs.append(pack_name)
+
+    # Browser hands (F15) replace the old tools/browser_agent.py: one browser path, behind the capability contract.
+    # No origin is allowed until the owner lists some in TANISHI_BROWSER_ORIGINS (comma-separated scheme://host:port).
+    try:
+        from tanishi import browser
+
+        origins = [o.strip() for o in os.environ.get("TANISHI_BROWSER_ORIGINS", "").split(",") if o.strip()]
+        browser.register(registry, allowed_origins=origins)
+        loaded_packs.append("browser")
+    except ImportError:
+        missing_packs.append("browser")
 
     try:
         from tanishi.tools.mcp_client import get_mcp_tools, init_mcp_manager
