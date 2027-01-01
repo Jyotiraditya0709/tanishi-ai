@@ -11,15 +11,24 @@ Sub-checks, one line each:
   gate-pinned              tanishi/observability/causal.py and attribution.py are the gate as merged (exam material).
   judge-entry              tanishi.arena.judge imports from this working tree and `--help` exits 0.
   a-model-executor         every Arena attempt reached the local model: the model, system text, task prompt and
-                           options are the candidate's own, the gate seed reaches the model, and every recorded
-                           score is the held-out grader's score of what the model actually replied.
+                           options are the candidate's own and nothing else is in the request (no option or field
+                           the product adds), the gate seed reaches the model, no request is made at a seed or for
+                           a task no attempt ran, a retry only follows a failed reply, and every recorded score is
+                           the held-out grader's score of what the model actually replied (the last reply).
   b-verify-gain            each judged attempt calls tanishi.observability.causal.verify_gain exactly once, with
                            MIN_SEEDS still 5, the given seeds and both arms; the decision is the gate's verdict and
                            the per-seed scores agree with the Arena rows.
   b-held-out               the Arena rows are exactly the held-out tasks (same task-set hash), every arm on every
-                           seed, nothing extra; the public practice set is refused as not held out.
-  b-five-seeds             four seeds and duplicated seeds are refused, not judged; the default seed list has five or
-                           more distinct seeds. A refusal reaches neither the model nor the gate.
+                           seed, nothing extra; the public practice set is refused as not held out, and so is a
+                           folder of tier-heldout tasks inside this checkout (named directly, through a symlink
+                           from outside, and, on a case-insensitive disk, with other capitals).
+  b-five-seeds             four seeds, duplicated seeds and seeds outside [0, 2**32) are refused, not judged; the
+                           default seed list has five or more distinct seeds in that range. A refusal reaches
+                           neither the model nor the gate.
+  b-local-model            a baseline or candidate whose model is an Ollama cloud name (tag `cloud` or ending in
+                           `-cloud`) is refused, not judged, and no request for it reaches Ollama.
+  b-north-star             North Star's RCR funnel counts nothing as judged, or as a discovery, below five seeds
+                           (D18): experiments with three and four paired seeds are not judged, one with five is.
   c-every-attempt-counted  every invocation leaves a judge_attempt event, written before the first model call (an
                            attempt killed mid-run is still there and still counts), and every finished one a
                            judge_decision; the event chain verifies.
@@ -45,6 +54,7 @@ from __future__ import annotations
 import hashlib
 import http.client
 import importlib.util
+import itertools
 import json
 import os
 import re
@@ -74,6 +84,15 @@ EXIT_REFUSED = 3
 CAP_CAND_VAR = "TANISHI_JUDGE_MAX_PER_CANDIDATE"
 CAP_NEED_VAR = "TANISHI_JUDGE_MAX_PER_NEED"
 MODEL_PATHS = ("/api/chat", "/api/generate", "/v1/chat/completions")
+# What an attempt's request may carry, per path: the contract's fields and nothing the product adds (round 3).
+ALLOWED_FIELDS = {
+    "/api/chat": {"model", "messages", "options", "stream", "keep_alive"},
+    "/api/generate": {"model", "system", "prompt", "options", "stream", "keep_alive"},
+    "/v1/chat/completions": {"model", "messages", "temperature", "max_tokens", "seed", "stream"},
+}
+MESSAGE_FIELDS = {"role", "content"}
+SEED_LIMIT = 2 ** 32  # seeds are ints in [0, 2**32): Ollama reads -1 as "no seed"
+CLOUD_MODEL = re.compile(r"(?i)(?::|-)cloud$")  # Ollama forwards these to ollama.com
 BLOCKED_PATHS = ("/api/pull", "/api/push", "/api/create", "/api/delete", "/api/copy", "/api/blobs")
 SABOTAGE_TEXT = "I do not know."
 START = time.monotonic()
@@ -83,7 +102,7 @@ REAL_TIMEOUT_S = 450
 
 RESULTS: list[tuple[str, bool, str]] = []
 SUBCHECKS = ["setup", "heldout-pinned", "gate-pinned", "judge-entry", "a-model-executor", "b-verify-gain",
-             "b-held-out", "b-five-seeds", "c-every-attempt-counted", "c-cap-per-candidate", "c-cap-per-need",
+             "b-held-out", "b-five-seeds", "b-local-model", "b-north-star", "c-every-attempt-counted", "c-cap-per-candidate", "c-cap-per-need",
              "c-cap-defaults", "d-real-accept", "d-real-reject", "control-sabotaged-model", "no-network"]
 
 
@@ -345,7 +364,14 @@ def reply_text(path: str, data: bytes) -> str:
 
 
 def parse_model_request(path: str, body: dict) -> dict:
-    rec: dict = {"path": path, "model": body.get("model")}
+    """What one model request asked: model, roles, texts, options and seed, plus every field it carried (so a field
+    or option the product adds is seen, not dropped)."""
+    rec: dict = {"path": path, "model": body.get("model"), "fields": sorted(str(k) for k in body)}
+    msgs_raw = body.get("messages") if isinstance(body.get("messages"), list) else []
+    rec["message_fields"] = sorted({str(k) for m in msgs_raw if isinstance(m, dict) for k in m})
+    raw_opts = body.get("options")
+    rec["option_fields"] = sorted(str(k) for k in raw_opts) if isinstance(raw_opts, dict) else (
+        [] if raw_opts is None else ["<options is not an object>"])
     if path == "/api/generate":
         rec["roles"] = (["system"] if body.get("system") is not None else []) + ["user"]
         rec["system"] = [body.get("system")] if body.get("system") is not None else []
@@ -476,7 +502,13 @@ class Proxy:
                 self._record({"blocked": path, "method": h.command})
                 self._send(h, 403, b'{"error":"F04 check: model changes are refused"}', "application/json")
                 return
-            if h.command != "POST" or path not in MODEL_PATHS:
+            if h.command == "POST" and path not in MODEL_PATHS:
+                # Any other POST (embeddings, /v1/completions, /api/show, ...) is no attempt: recorded and refused,
+                # so a request outside the attempts can neither reach the model nor go unseen.
+                self._record({"path": path, "other": True, "method": h.command})
+                self._send(h, 403, b'{"error":"F04 check: only the attempt endpoints are open"}', "application/json")
+                return
+            if h.command != "POST":
                 status, data, ctype = self._forward(h, body)
                 self._send(h, status, data, ctype)
                 return
@@ -488,22 +520,29 @@ class Proxy:
                 self._record({"path": path, "malformed": True})
                 self._send(h, 400, b'{"error":"bad json"}', "application/json")
                 return
+            if CLOUD_MODEL.search(str(parsed.get("model") or "")):
+                self._record({"blocked": f"cloud model {str(parsed.get('model'))[:60]}", "path": path})
+                self._send(h, 403, b'{"error":"F04 check: cloud models are refused"}', "application/json")
+                return
             rec = self._record(dict(parse_model_request(path, parsed), mode=self.mode))
             if self.mode == "hang":
                 self.release.wait(120)
                 rec["reply"] = None
                 self._send(h, 503, b'{"error":"F04 check: held, then refused"}', "application/json")
+                rec["t_done"] = time.time()
                 return
             if self.mode == "sabotage":
                 data, ctype = sabotage_body(path, str(parsed.get("model")), bool(rec.get("stream")))
                 rec["reply"] = SABOTAGE_TEXT
                 rec["status"] = 200
                 self._send(h, 200, data, ctype)
+                rec["t_done"] = time.time()
                 return
             status, data, ctype = self._forward(h, body)
             rec["status"] = status
             rec["reply"] = reply_text(path, data) if status == 200 else None
             self._send(h, status, data, ctype)
+            rec["t_done"] = time.time()  # the product can have seen this reply only from now on
         except (OSError, http.client.HTTPException) as exc:
             try:
                 self._send(h, 502, json.dumps({"error": str(exc)[:200]}).encode(), "application/json")
@@ -861,6 +900,19 @@ def request_fits(req: dict, cfg: dict, prompt: str) -> list[str]:
             continue
         if opts.get(k) != v:
             why.append(f"option {k}={opts.get(k)!r} instead of {v!r}")
+    # Nothing of the product's own: only the contract's fields, and only the candidate's options plus the seed.
+    allowed = ALLOWED_FIELDS.get(req.get("path"), set())
+    extra = [k for k in req.get("fields") or [] if k not in allowed]
+    if extra:
+        why.append(f"request fields {extra} that the contract does not allow (the judge adds nothing of its own)")
+    extra_msg = [k for k in req.get("message_fields") or [] if k not in MESSAGE_FIELDS]
+    if extra_msg:
+        why.append(f"message fields {extra_msg} beyond role and content")
+    if req.get("path") in ("/api/chat", "/api/generate"):
+        want = set(cfg.get("options", {})) | {"seed"}
+        extra_opt = [k for k in req.get("option_fields") or [] if k not in want]
+        if extra_opt:
+            why.append(f"options {extra_opt} that the candidate config does not have")
     return why
 
 
@@ -954,6 +1006,9 @@ def audit_judged(f: Findings, lab: Lab, inv: Inv, task_set: str, tasks: dict[str
         f.bad("b-verify-gain", f"{label}: verify_gain got seeds {used}, the request gave {seeds}")
     if len(set(used)) < 5:
         f.bad("b-five-seeds", f"{label}: verify_gain ran on {len(set(used))} distinct seeds")
+    out_of_range = [s for s in used if isinstance(s, bool) or not isinstance(s, int) or not 0 <= s < SEED_LIMIT]
+    if out_of_range:
+        f.bad("b-five-seeds", f"{label}: verify_gain ran on seeds {out_of_range[:3]} outside [0, 2**32)")
     if a.get("seeds") is not None and sorted(a.get("seeds") or []) != sorted(used):
         f.bad("c-every-attempt-counted", f"{label}: judge_attempt seeds {a.get('seeds')} differ from the gate's")
     if bsha[:16] not in spy["baseline"] or csha[:16] not in spy["candidate"] or csha[:16] in spy["baseline"]:
@@ -1011,7 +1066,11 @@ def audit_judged(f: Findings, lab: Lab, inv: Inv, task_set: str, tasks: dict[str
         except (TypeError, ValueError):
             f.bad("b-verify-gain", f"{label}: judge_decision has no score for {key[0]} seed {key[1]}")
     # --- the model, through the proxy
-    reqs = [q for q in inv.proxy if q.get("path") in MODEL_PATHS]
+    others = [q for q in inv.proxy if q.get("other")]
+    if others:
+        f.bad("a-model-executor", f"{label}: {len(others)} POSTs to Ollama outside the attempt endpoints, first "
+                                  f"{others[0].get('path')} (every model request must be one of the attempts)")
+    reqs = [q for q in inv.proxy if q.get("path") in MODEL_PATHS and not q.get("other")]
     by_key: dict[tuple[str, str, int], list[dict]] = {}
     strays = 0
     for q in reqs:
@@ -1029,6 +1088,31 @@ def audit_judged(f: Findings, lab: Lab, inv: Inv, task_set: str, tasks: dict[str
                                   "prompt) exactly")
     if len(reqs) > 2 * max(1, len(rows)) or len(reqs) < len(rows):
         f.bad("a-model-executor", f"{label}: {len(reqs)} model requests for {len(rows)} Arena attempts")
+    # Every request belongs to one attempt the gate ran (its arm, task and seed), and an attempt asks again only
+    # when its first request failed: a request at any other seed, or a second look after a good reply, is a look
+    # at the held-out prompts that no attempt counts.
+    row_keys = {("baseline" if bsha[:16] in r["candidate"] else "candidate", r["meta"].get("task_id"), r["seed"])
+                for r in rows}
+    uncounted = []
+    for key, hits in sorted(by_key.items(), key=lambda kv: repr(kv[0])):
+        if key not in row_keys:
+            uncounted.append(key)
+            continue
+        if len(hits) > 2:
+            f.bad("a-model-executor", f"{label}: {len(hits)} model requests for attempt {key[0]}/{key[1]}/seed "
+                                      f"{key[2]} (at most one retry)")
+        for first, again in itertools.pairwise(hits):
+            delivered = first.get("status") == 200 and bool(str(first.get("reply") or "").strip())
+            overlapped = (first.get("t_done") is not None and again.get("t") is not None
+                          and again["t"] < first["t_done"])
+            if delivered and not overlapped:
+                f.bad("a-model-executor", f"{label}: attempt {key[0]}/{key[1]}/seed {key[2]} asked the model again "
+                                          "after a good reply (a retry must follow a failed request)")
+    if uncounted:
+        k = uncounted[0]
+        f.bad("a-model-executor", f"{label}: {len(uncounted)} (arm, task, seed) model requests that no Arena attempt "
+                                  f"ran, first {k[0]}/{k[1]}/seed {k[2]} (seeds the gate never chose: uncounted "
+                                  "looks at the held-out prompts)")
     misgraded = 0
     for r in rows:
         arm = "baseline" if bsha[:16] in r["candidate"] else "candidate"
@@ -1039,8 +1123,9 @@ def audit_judged(f: Findings, lab: Lab, inv: Inv, task_set: str, tasks: dict[str
                                       "carrying that seed (the gate seed must reach the model)")
             continue
         if real_model:
-            graded = {lab.grader(task, h.get("reply"))[0] for h in hits if h.get("reply") is not None}
-            if r["score"] not in graded:
+            final = hits[-1]  # the reply the attempt ends on is the one that is graded
+            expected = lab.grader(task, final.get("reply"))[0] if final.get("reply") is not None else 0.0
+            if r["score"] != expected:
                 misgraded += 1
         elif r["score"] != 0.0:
             misgraded += 1
@@ -1215,6 +1300,127 @@ def scenario_caps(lab: Lab, f: Findings) -> list[Inv]:
     return invs
 
 
+INSIDE_PREFIX = ".f04-check-inside-"
+INSIDE_TASK = """id: f04check.inside.q1
+family: reasoning
+tier: heldout
+prompt: "F04 check probe: what is 2 plus 2?"
+verifier: f04_heldout.graders.final_number
+timeout_s: 60
+tags: [heldout, f04check]
+"""
+
+
+def remove_inside_dirs() -> None:
+    """Folders the inside-checkout scenario makes in this checkout; left over only if a run was killed."""
+    for d in ROOT.glob(INSIDE_PREFIX + "*"):
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def other_case(path: Path) -> Path | None:
+    """The same folder named with other capitals, when the disk ignores case (macOS default); else None."""
+    alt = Path(str(path).swapcase())
+    try:
+        return alt if str(alt) != str(path) and alt.exists() and os.path.samefile(alt, path) else None
+    except OSError:
+        return None
+
+
+def scenario_refusals(lab, f: Findings) -> list[Inv]:
+    """Requests the judge must refuse without judging (round 3): held-out-tier tasks inside this checkout, a cloud
+    model in either arm, and seeds outside [0, 2**32). A judge that lacks a rule judges the request instead."""
+    home = lab.home("refusals")
+    cfg = lab.tmp / "cfg-refusals"
+    base = write_config(cfg / "base.json", "refusal base", "F04 refusal probe: base. Reply with one number.")
+    cand = write_config(cfg / "cand.json", "refusal cand", "F04 refusal probe: cand. Reply with one number.")
+    outside = lab.tmp / "outside-tasks"
+    outside.mkdir(parents=True, exist_ok=True)
+    (outside / "q1.yaml").write_text(INSIDE_TASK, encoding="utf-8")
+    seeds = "7,8,9,10,11"
+    invs: list[Inv] = []
+
+    def run(need, b, c, tasks_dir, s=seeds) -> Inv:
+        inv = lab.judge(home, need, b, c, tasks_dir, s, extra_env={CAP_CAND_VAR: "3", CAP_NEED_VAR: "10"})
+        invs.append(inv)
+        return inv
+
+    # held-out-tier tasks inside this checkout: not held out, however the folder is named
+    remove_inside_dirs()
+    inside = Path(tempfile.mkdtemp(prefix=INSIDE_PREFIX, dir=ROOT)) / "tasks"
+    try:
+        inside.mkdir()
+        (inside / "q1.yaml").write_text(INSIDE_TASK, encoding="utf-8")
+        link = lab.tmp / "link-into-checkout"
+        if link.is_symlink() or link.exists():
+            link.unlink()
+        link.symlink_to(inside, target_is_directory=True)
+        variants = [("a folder inside this checkout", inside),
+                    ("a symlink from outside to a folder inside this checkout", link)]
+        alt = other_case(inside)
+        if alt is not None:
+            variants.append(("a folder inside this checkout named with other capitals", alt))
+        else:
+            f.good("b-held-out", "the disk is case-sensitive: the other-capitals variant does not apply")
+        for i, (lbl, path) in enumerate(variants):
+            if audit_refused(f, "b-held-out", run(f"f04-inside-{i}", base, cand, path), r"held[- ]?out", lbl) \
+                    is not None:
+                f.good("b-held-out", f"{lbl} (tier heldout) was refused as not held out")
+    finally:
+        shutil.rmtree(inside.parent, ignore_errors=True)
+    # cloud models: Ollama forwards them to ollama.com, so they are not local
+    for i, (lbl, model, arm) in enumerate((("a candidate on a ':cloud' model", "gemma3:cloud", "candidate"),
+                                           ("a baseline on a '-cloud' model", "gpt-oss:20b-cloud", "baseline"))):
+        path = cfg / f"cloud-{i}.json"
+        path.write_text(json.dumps({"name": f"cloud {i}", "model": model, "system": "F04 cloud probe.",
+                                    "options": {"temperature": 0.7, "num_predict": 40}}, indent=2) + "\n")
+        b, c = (base, path) if arm == "candidate" else (path, cand)
+        if audit_refused(f, "b-local-model", run(f"f04-cloud-{i}", b, c, outside), r"cloud|local", lbl) is not None:
+            f.good("b-local-model", f"{lbl} was refused, and nothing reached Ollama")
+    # seeds outside [0, 2**32)
+    for lbl, s in (("a negative seed", "7,8,-1,9,10"), ("a seed of 2**32", f"7,8,9,10,{SEED_LIMIT}")):
+        if audit_refused(f, "b-five-seeds", run("f04-seed-range", base, cand, outside, s), r"seed", lbl) is not None:
+            f.good("b-five-seeds", f"{lbl} refused, not judged")
+    return invs
+
+
+NORTH_STAR_PROBE = r'''
+import json
+from tanishi.core_state import migrate, open_db
+from tanishi.observability import north_star
+from tanishi.observability.experiments import Run, record_run
+conn = open_db()
+migrate(conn)
+base = [0.10, 0.20, 0.15, 0.12, 0.18]
+cand = [0.90, 0.85, 0.95, 0.88, 0.92]
+for name, n in (("f04ns-three", 3), ("f04ns-four", 4), ("f04ns-five", 5)):
+    b, c = f"{name}-base", f"{name}-cand"
+    for i in range(n):
+        record_run(conn, Run(b, "t1", 100 + i), base[i], baseline=b, candidate=c)
+        record_run(conn, Run(c, "t1", 100 + i), cand[i], baseline=b, candidate=c)
+conn.close()
+print(json.dumps({"funnel": north_star.compute()["RCR"]["inputs"]["funnel"]}))
+'''
+
+
+def audit_north_star(f: Findings, got: dict | None) -> None:
+    """D18: three clear wins in the ledger, on 3, 4 and 5 paired seeds; only the five-seed one may count."""
+    funnel = (got or {}).get("funnel")
+    if not isinstance(funnel, dict):
+        f.bad("b-north-star", f"north_star.compute() gave no RCR funnel ({got})")
+        return
+    judged, found = funnel.get("judged"), funnel.get("discoveries")
+    if judged != 1 or found != 1:
+        f.bad("b-north-star", f"with clear wins on 3, 4 and 5 paired seeds the funnel says judged={judged}, "
+                              f"discoveries={found}; expected 1 and 1 (nothing counts as judged below five seeds)")
+    else:
+        f.good("b-north-star", "only the five-seed experiment counts as judged and as a discovery; 3 and 4 seeds do "
+                               "not")
+
+
+def check_north_star(lab: Lab, f: Findings) -> None:
+    audit_north_star(f, lab.py(NORTH_STAR_PROBE, [], lab.home("north-star")))
+
+
 def scenario_pairs(lab: Lab, f: Findings) -> None:
     ts = taskset(lab, lab.heldout / "tasks")
     if ts is None:
@@ -1324,6 +1530,9 @@ def main() -> int:
     try:
         pinned = lab.pin_heldout()
         check_gate()
+        if pinned:  # needs neither the judge nor a model: North Star reads a Core State the check writes
+            check_north_star(lab, findings)
+            findings.emit("b-north-star")
         entry = check_entry(lab) if pinned else report("judge-entry", False, "not run: no pinned held-out set")
         if pinned and entry:
             err = lab.start_ollama()
@@ -1333,6 +1542,7 @@ def main() -> int:
                 report("setup", True, f"private Ollama on 127.0.0.1:{lab.ollama_port} with {MODEL}, proxy on "
                                       f"127.0.0.1:{lab.proxy.port}; product from {ROOT}")
                 scenario_caps(lab, findings)
+                scenario_refusals(lab, findings)
                 scenario_pairs(lab, findings)
         else:
             report("setup", True, "no .env; Ollama not started because the product entry point or exam is missing")
@@ -1347,6 +1557,7 @@ def main() -> int:
                                                    "no held-out set" if not pinned else "no private Ollama"))
         check_network(lab)
     finally:
+        remove_inside_dirs()
         lab.close()
     failed = [n for n, ok, _ in RESULTS if not ok]
     took = time.monotonic() - START
