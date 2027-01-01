@@ -156,4 +156,4 @@ def restart(conn: sqlite3.Connection, mission_id: str, *, channel: str = "cli") 
         _record(conn, mission_id, "restart", "the owner restarted the mission", channel)
 
 
-__all__ = ["OwnerError", "message", "approve", "fix", "restart"]
+__all__ = ["OwnerError", "approve", "fix", "message", "restart"]
