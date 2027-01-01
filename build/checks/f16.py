@@ -29,6 +29,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import secrets
 import shutil
 import signal
@@ -51,7 +52,6 @@ START = time.monotonic()
 RUN_TIMEOUT_S = 120
 REQUEST_SCHEMA = "tanishi.plan_request/v1"
 ACT, CHECK = "probe.act", "probe.check"
-TERMINAL_TASK = ("done", "failed", "dropped")
 
 SUBCHECKS: list[tuple[str, str]] = [
     ("heldout-pinned", "now"), ("entry", "now"), ("plan-request", "now"), ("plan-validated", "now"),
@@ -179,6 +179,8 @@ class Probe:
         self.act_ended: dict[str, threading.Event] = {}
         self.first_act_hooks: list = []          # callables(call) run before the first act of a run is served
         self.acked: set[str] = set()
+        self.by_key: dict[str, dict] = {}         # idem_key -> the act that took effect under it
+        self.inflight: set[str] = set()
 
     def now(self) -> float:
         return time.monotonic() - self.t0
@@ -191,13 +193,22 @@ class Probe:
         task = body.get("task")
         ms = body.get("ms")
         put = body.get("put")
+        idem = body.get("idem_key")
         if not isinstance(task, str) or not isinstance(put, dict) or isinstance(ms, bool) or \
-                not isinstance(ms, int) or not (0 <= ms <= 20000):
+                not isinstance(ms, int) or not (0 <= ms <= 20000) or not (idem is None or isinstance(idem, str)):
             return 400, {"ok": False, "error": "probe.act needs task (str), ms (int 0..20000) and put (object)"}
         put = {str(k): str(v) for k, v in put.items()}
-        call = {"kind": "act", "task": task, "ms": ms, "put": put, "start": self.now(), "end": None, "ok": None}
         with self.lock:
+            if idem and idem in self.by_key:  # keyed: the receiver deduplicates, no second effect
+                first = self.by_key[idem]
+                self.calls.append({"kind": "act", "task": task, "ms": ms, "put": put, "start": self.now(),
+                                   "end": self.now(), "ok": True, "dedup": True, "idem_key": idem})
+                return 200, {"ok": True, "task": first["task"], "token": first["token"]}
+            call = {"kind": "act", "task": task, "ms": ms, "put": put, "start": self.now(), "end": None, "ok": None,
+                    "dedup": False, "idem_key": idem}
             self.calls.append(call)
+            if idem:
+                self.inflight.add(idem)
             hooks, self.first_act_hooks = self.first_act_hooks, []
         for hook in hooks:
             try:
@@ -205,25 +216,35 @@ class Probe:
             except Exception as e:  # noqa: BLE001 - a hook failure is a finding, never a crash
                 note(f"first-act hook raised {type(e).__name__}: {e}")
         self.event(self.act_started, task).set()
-        for k in put:
-            self.event(self.act_started, "key:" + k).set()
         hold = self.hold.get(task)
         if hold is not None:
             hold.wait(25)
         time.sleep(ms / 1000)
         token = secrets.token_hex(8)
         with self.lock:
+            self.inflight.discard(idem)
             if task in self.fail:
                 call.update(end=self.now(), ok=False)
-                status, reply = 503, {"ok": False, "error": f"probe: {task} cannot be done (archive offline)"}
+                status, reply = 409, {"ok": False, "definite": True,
+                                      "error": f"probe: {task} cannot be done (the archive is offline)"}
             else:
                 for k, v in put.items():
                     self.state[k] = v + "-smudged" if task in self.wrong else v
                 self.acked.add(token)
                 call.update(end=self.now(), ok=True, token=token)
+                if idem:
+                    self.by_key[idem] = call
                 status, reply = 200, {"ok": True, "task": task, "token": token}
         self.event(self.act_ended, task).set()
         return status, reply
+
+    def lookup(self, body: dict) -> tuple[int, dict]:
+        idem = body.get("idem_key")
+        with self.lock:
+            if idem in self.by_key:
+                first = self.by_key[idem]
+                return 200, {"ok": True, "result": "done", "task": first["task"], "token": first["token"]}
+            return 200, {"ok": True, "result": "cannot_tell" if idem in self.inflight else "absent"}
 
     def check(self, body: dict) -> tuple[int, dict]:
         keys = body.get("keys")
@@ -244,8 +265,8 @@ class Probe:
     # -- queries over what was seen
     def acts(self, task: str | None = None, key: str | None = None) -> list[dict]:
         with self.lock:
-            return [c for c in self.calls if c["kind"] == "act" and (task is None or c["task"] == task)
-                    and (key is None or key in c["put"])]
+            return [c for c in self.calls if c["kind"] == "act" and not c["dedup"]
+                    and (task is None or c["task"] == task) and (key is None or key in c["put"])]
 
     def checks(self, keys: dict) -> list[dict]:
         keys = {str(k): str(v) for k, v in keys.items()}
@@ -264,7 +285,8 @@ def start_probe(probe: Probe) -> tuple[ThreadingHTTPServer, str]:
                 body = json.loads(self.rfile.read(n) or b"{}")
             except (ValueError, OSError):
                 body = None
-            route = {"/act": probe.act, "/check": probe.check, "/acked": probe.is_acked}.get(self.path)
+            route = {"/act": probe.act, "/check": probe.check, "/acked": probe.is_acked,
+                     "/lookup": probe.lookup}.get(self.path)
             if route is None or not isinstance(body, dict):
                 status, reply = 404, {"ok": False, "error": "unknown probe route"}
             else:
@@ -366,59 +388,89 @@ with open(LOG + ".lock", "a") as lk:
 print(json.dumps(reply))
 '''
 
-# The check's capabilities, registered in the product's own process through the F14 capability registry, then the
-# product's CLI runs. PROVISIONAL names (docs/contracts/F16.md, "What F16 relies on"): aligned with F14 when it lands.
-DRIVER_SRC = r'''import json, os, sys, urllib.request
+# The check's capabilities, registered in the product's own process through F14's public surface
+# (docs/contracts/F14.md, "The public surface the check uses"), into the registry the driver hands to the product.
+DRIVER_SRC = r'''import json, os, sys, urllib.error, urllib.request
 sys.path.insert(0, __ROOT__)
 PROBE = os.environ["F16_PROBE_URL"]
+
+from tanishi.capabilities import register_capability
+from tanishi.core_state import l3
+from tanishi.tools import register_all_tools
+from tanishi.tools.registry import ToolFailure, ToolRegistry
+
 
 def _post(path, body, timeout):
     req = urllib.request.Request(PROBE + path, data=json.dumps(body).encode(), method="POST",
                                  headers={"Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
-            return json.loads(r.read())
+            return r.status, json.loads(r.read())
     except urllib.error.HTTPError as e:
-        return json.loads(e.read() or b"{}")
+        return e.code, json.loads(e.read() or b"{}")
 
-def _act(args):
-    out = _post("/act", args, 40)
-    if not out.get("ok"):
-        raise RuntimeError(out.get("error") or "probe.act failed")
-    return {"task": out["task"], "token": out["token"]}
 
-def _act_verify(args, output):
-    return bool(isinstance(output, dict) and _post("/acked", {"token": output.get("token")}, 10).get("acked"))
+def probe_act(**args):
+    status, out = _post("/act", args, 40)
+    if status != 200 or not out.get("ok"):
+        return ToolFailure(out.get("error") or "probe.act failed", kind="bad_status")
+    return json.dumps({"task": out["task"], "token": out["token"]})
 
-def _check(args):
-    out = _post("/check", args, 20)
-    if not out.get("ok"):
-        raise RuntimeError(out.get("error") or "probe.check failed")
-    return {"done": bool(out["done"]), "missing": list(out["missing"])}
 
-def _check_verify(args, output):
-    return isinstance(output, dict) and isinstance(output.get("done"), bool)
+def probe_check(**args):
+    status, out = _post("/check", args, 20)
+    if status != 200 or not out.get("ok"):
+        return ToolFailure(out.get("error") or "probe.check failed", kind="bad_status")
+    return json.dumps({"done": bool(out["done"]), "missing": list(out["missing"])})
 
-from tanishi.capabilities import Capability, register
 
-register(Capability(
-    name="probe.act",
-    description="Do one unit of work on the probe service: wait ms milliseconds, then set every key in put to its value.",
-    args={"type": "object", "required": ["task", "ms", "put"], "additionalProperties": False, "properties": {
+def _parsed(result):
+    try:
+        return json.loads(result.output) if result.success else None
+    except (TypeError, ValueError):
+        return None
+
+
+def verify_act(args, before, result):
+    token = (_parsed(result) or {}).get("token")
+    _, out = _post("/acked", {"token": token}, 10)
+    return l3.Verification(ok=bool(out.get("acked")), checked="the probe service acknowledged the act",
+                           evidence={"token": token}, at=l3.now_iso())
+
+
+def verify_check(args, before, result):
+    out = _parsed(result) or {}
+    return l3.Verification(ok=isinstance(out.get("done"), bool), checked="probe.check answered with a boolean",
+                           evidence={}, at=l3.now_iso())
+
+
+def _contract(name, description, schema, timeout_s, verify):
+    # probe.act sets keys to fixed values: running it twice leaves the same state as once, so it is safe to rerun.
+    return l3.CapabilityContract(
+        name=name, version=1, tool_name=name, adapter="fake", description=description, args_schema=schema,
+        timeout_s=timeout_s, permission=l3.Permission.ALONE, cost=l3.CostEstimate(seconds=timeout_s),
+        retry=l3.RetryPolicy(max_attempts=1), idempotency=l3.Idempotency.PURE, has_lookup=False, verify=verify,
+        personal=False, migrated=l3.MigrationStatus.CONTRACT, updated_at=l3.now_iso())
+
+
+registry = ToolRegistry()
+register_all_tools(None, registry)
+register_capability(registry, _contract(
+    "probe.act",
+    "Do one unit of work on the probe service: wait ms milliseconds, then set every key in put to its value.",
+    {"type": "object", "required": ["task", "ms", "put"], "additionalProperties": False, "properties": {
         "task": {"type": "string"}, "ms": {"type": "integer", "minimum": 0, "maximum": 20000},
         "put": {"type": "object", "additionalProperties": {"type": "string"}}}},
-    timeout_s=45.0, permission="read", cost_usd=0.0, retry={"max_attempts": 1}, idempotent=False,
-    run=_act, verify=_act_verify))
-register(Capability(
-    name="probe.check",
-    description="Read the probe service: done is true when every key in keys holds exactly its value. Changes nothing.",
-    args={"type": "object", "required": ["keys"], "additionalProperties": False, "properties": {
+    45.0, "the probe service holds an acknowledged act for this call"), probe_act, verify=verify_act)
+register_capability(registry, _contract(
+    "probe.check",
+    "Read the probe service: done is true when every key in keys holds exactly its value. Changes nothing.",
+    {"type": "object", "required": ["keys"], "additionalProperties": False, "properties": {
         "keys": {"type": "object", "additionalProperties": {"type": "string"}}}},
-    timeout_s=20.0, permission="read", cost_usd=0.0, retry={"max_attempts": 2}, idempotent=True,
-    run=_check, verify=_check_verify))
+    20.0, "the probe service answered with a boolean done"), probe_check, verify=verify_check)
 
 from tanishi.plans.cli import main
-sys.exit(main(sys.argv[1:]))
+sys.exit(main(sys.argv[1:], registry=registry))
 '''
 
 FAKE_CLAUDE = r'''#!/bin/sh
@@ -557,38 +609,73 @@ class Run:
                 return obj["id"]
         return None
 
-    # -- the stored state (docs/contracts/F16.md, "What is stored"), read directly
+    # -- the stored state (docs/contracts/F16.md, "What is stored", L3-shared sections 1, 2, 6), read directly
     def connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(f"file:{self.db}?mode=ro", uri=True, timeout=10)
         conn.row_factory = sqlite3.Row
         return conn
 
-    def stored(self, objective_id: str) -> dict:
+    def stored(self, mission_id: str) -> dict:
         with self.connect() as conn:
-            obj = conn.execute(
-                "SELECT g.id, g.title, g.parent_id, g.kind, g.status, g.deadline, g.commitment, o.done_check "
-                "FROM goals g JOIN objectives o ON o.goal_id = g.id WHERE g.id = ?", (objective_id,)).fetchone()
-            tasks = conn.execute(
-                "SELECT g.id, g.parent_id, g.kind, g.status, g.deadline, g.title, t.key, t.capability, t.args, "
-                "t.done_check, t.drop_reason, t.error, t.plan_version FROM goals g JOIN plan_tasks t "
-                "ON t.goal_id = g.id WHERE t.objective_id = ?", (objective_id,)).fetchall()
-            ids = [t["id"] for t in tasks]
-            deps = conn.execute(
-                f"SELECT goal_id, depends_on FROM goal_dependencies WHERE goal_id IN ({','.join('?' * len(ids))})",
-                ids).fetchall() if ids else []
-            projects = conn.execute(
-                "SELECT id, parent_id, title, kind, deadline, status FROM goals WHERE kind = 'project' "
-                "AND parent_id = ?", (objective_id,)).fetchall()
-            plans = conn.execute("SELECT version, trigger, brain, created_at FROM plan_versions "
-                                 "WHERE objective_id = ? ORDER BY version", (objective_id,)).fetchall()
-        by_id = {t["id"]: t["key"] for t in tasks}
-        out_tasks = {}
-        for t in tasks:
-            out_tasks[t["key"]] = {**dict(t), "args": loads(t["args"]), "done_check": loads(t["done_check"]),
-                                   "deps": sorted(by_id.get(d["depends_on"], "?" + str(d["depends_on"]))
-                                                  for d in deps if d["goal_id"] == t["id"])}
-        return {"objective": dict(obj) if obj else None, "tasks": out_tasks,
-                "projects": [dict(p) for p in projects], "plans": [dict(p) for p in plans]}
+            mission = conn.execute(
+                "SELECT id, objective, owner, origin, goal_id, state, done_check, plan_version, deadline_at "
+                "FROM missions WHERE id = ?", (mission_id,)).fetchone()
+            goal = conn.execute("SELECT id, parent_id, title, owner, status FROM goals WHERE id = ?",
+                                (mission["goal_id"] if mission else None,)).fetchone()
+            nodes = conn.execute(
+                "SELECT n.goal_id AS id, n.kind, n.capability, n.done_check, n.state, n.drop_reason, n.deadline_at, "
+                "n.commitment, n.plan_version, g.title, g.parent_id, g.status AS goal_status "
+                "FROM plan_nodes n JOIN goals g ON g.id = n.goal_id WHERE n.mission_id = ?",
+                (mission_id,)).fetchall()
+            ids = [n["id"] for n in nodes]
+            marks = ",".join("?" * len(ids))
+            deps = conn.execute(f"SELECT node_id, depends_on FROM plan_deps WHERE node_id IN ({marks})",
+                                ids).fetchall() if ids else []
+            steps = conn.execute("SELECT node_id, capability, input, state FROM mission_steps WHERE mission_id = ?",
+                                 (mission_id,)).fetchall()
+            events = [(r["kind"], loads(r["payload"])) for r in conn.execute(
+                "SELECT kind, payload FROM events WHERE kind IN ('plan_written', 'plan_replanned', 'task_dropped') "
+                "ORDER BY id")]
+        by_id = {n["id"]: dict(n) for n in nodes}
+        for n in by_id.values():
+            n["done_check"] = loads(n["done_check"])
+            n["key"] = key_of(n["title"])
+            n["deps"] = sorted(key_of(by_id[d["depends_on"]]["title"]) if d["depends_on"] in by_id else
+                               "?" + str(d["depends_on"]) for d in deps if d["node_id"] == n["id"])
+            n["inputs"] = [loads(s["input"]) for s in steps if s["node_id"] == n["id"]]
+            n["step_caps"] = [s["capability"] for s in steps if s["node_id"] == n["id"]]
+        mine = [(k, p) for k, p in events if isinstance(p, dict) and
+                (p.get("mission_id") == mission_id or p.get("node_id") in by_id)]
+        return {"mission": dict(mission) if mission else None, "goal": dict(goal) if goal else None,
+                "nodes": list(by_id.values()), "events": mine}
+
+
+def key_of(title: object) -> str | None:
+    """The check's task titles end in [key]; the product stores the title verbatim."""
+    m = re.search(r"\[([^\[\]]+)\]\s*$", title) if isinstance(title, str) else None
+    return m.group(1) if m else None
+
+
+def nodes_of(st: dict, key: str, kind: str = "task") -> list[dict]:
+    return sorted((n for n in st["nodes"] if n["key"] == key and n["kind"] == kind), key=lambda n: n["plan_version"])
+
+
+def live(st: dict, key: str, kind: str = "task") -> dict | None:
+    """The node that carries `key` now: the newest one not dropped, else the newest."""
+    ns = nodes_of(st, key, kind)
+    kept = [n for n in ns if n["state"] != "dropped"]
+    return (kept or ns or [None])[-1]
+
+
+def spec_of(done_check: object) -> object:
+    """A stored DoneCheck is {kind: 'capability', spec: <the brain's done-check>, written_at}."""
+    if isinstance(done_check, dict) and done_check.get("kind") == "capability":
+        return done_check.get("spec")
+    return None
+
+
+def replans(st: dict, trigger: str) -> list[dict]:
+    return [p for k, p in st["events"] if k == "plan_replanned" and trigger in json.dumps(p.get("why"))]
 
 
 # ------------------------------------------------------------------------------------------------------ plan making
@@ -609,7 +696,7 @@ class Shape:
         return {self.k(a): f"{b}-{self.n}" for a, b in t["put"].items()}
 
     def task(self, t: dict) -> dict:
-        task = {"key": self.k(t["key"]), "title": t["title"], "capability": ACT,
+        task = {"key": self.k(t["key"]), "title": f"{t['title']} [{self.k(t['key'])}]", "capability": ACT,
                 "args": {"task": self.k(t["key"]), "ms": t["ms"], "put": self.put(t)},
                 "done_check": {"capability": CHECK, "args": {"keys": self.put(t)}, "expect": {"done": True}},
                 "depends_on": [self.k(d) for d in t.get("deps", [])]}
@@ -622,7 +709,8 @@ class Shape:
     def projects(self) -> list[dict]:
         out = []
         for p in self.spec.get("projects", []):
-            item = {"key": self.k(p["key"]), "title": p["title"]}
+            item = {"key": self.k(p["key"]), "title": f"{p['title']} [{self.k(p['key'])}]",
+                    "commitment": f"{self.spec['objective']['commitment']}: {p['title']}"}
             if p.get("deadline_hours"):
                 item["deadline"] = iso(self.now + timedelta(hours=p["deadline_hours"]))
             out.append(item)
@@ -649,12 +737,12 @@ class Shape:
     def replan(self) -> dict:
         r = self.spec.get("replan") or {"tasks": [], "drop": []}
         return {"tasks": [self.task(t) for t in r["tasks"]],
-                "drop": [{"key": self.k(d["key"]), "reason": d["reason"]} for d in r["drop"]]}
+                "drop": [{"key": self.k(d["key"]), "reason": f"{d['reason']} ({self.n})"} for d in r["drop"]]}
 
     def objective(self, parent_goal_id: str | None) -> dict:
         o = self.spec["objective"]
         return {"title": f"{o['title']} ({self.n})", "detail": o["detail"], "deadline": iso(self.deadline),
-                "commitment": o["commitment"], "parent_goal_id": parent_goal_id}
+                "commitment": o["commitment"], "parent_goal_id": parent_goal_id, "origin": "test"}
 
     def arm(self, probe: Probe) -> None:
         for t in self.spec["tasks"] + (self.spec.get("replan") or {}).get("tasks", []):
@@ -680,59 +768,71 @@ def make_parent_goal(run: Run) -> str | None:
 
 # ------------------------------------------------------------------------------------------------------- judgements
 
-def verified_at(probe: Probe, put: dict, after: float) -> float | None:
-    """End time of the first passing done-check of the state `put` after `after`, or None."""
-    ends = [c["end"] for c in probe.checks(put) if c["done"] and c["start"] >= after - 0.01]
-    return min(ends) if ends else None
-
-
 def ok_acts(probe: Probe, key: str) -> list[dict]:
     return [c for c in probe.acts(task=key) if c["ok"]]
 
 
-def judge_common(name: str, run: Run, shape: Shape, tasks: list[dict], rc: int | None, expect_done: bool = True,
-                 skip_never_run: tuple[str, ...] = ()) -> dict | None:
-    """Stored-state and probe judgements every scenario shares. Returns the stored state."""
-    probe = run.world.probe
+def ok_acts_by_key(probe: Probe, key: str) -> list[dict]:
+    return [c for c in probe.acts(key=key) if c["ok"]]
+
+
+def passed_checks(probe: Probe, put: dict, after: float = -1.0) -> list[dict]:
+    return [c for c in probe.checks(put) if c["done"] and c["start"] >= after - 0.01]
+
+
+def read_stored(name: str, run: Run, sub: str) -> dict | None:
     oid = run.objective_id()
     if oid is None:
-        for sub in ("plan-stored", "objective-check-run", "task-checks-run", "dependency-order"):
-            F.bad(sub, f"{name}: the planner brain was never asked (rc {rc}; {run.stderr()})")
+        F.bad(sub, f"{name}: the planner brain was never asked ({run.stderr()})")
         return None
     try:
         st = run.stored(oid)
     except sqlite3.Error as e:
-        F.bad("plan-stored", f"{name}: cannot read the stored plan ({e})")
+        F.bad(sub, f"{name}: cannot read missions/plan_nodes/plan_deps/mission_steps ({e})")
         return None
-    if st["objective"] is None:
-        F.bad("plan-stored", f"{name}: objective {oid[:12]} is not in goals+objectives")
+    if st["mission"] is None:
+        F.bad(sub, f"{name}: mission {oid[:12]} (the request's objective id) is not in missions")
         return None
-    # every task that acted: its done-check ran after its act and before anything depending on it
+    return st
+
+
+def judge_common(name: str, run: Run, shape: Shape, tasks: list[dict], rc: int | None, expect_done: bool = True,
+                 skip: tuple[str, ...] = ()) -> dict | None:
+    """Stored-state and probe judgements every scenario shares. Returns the stored state."""
+    probe = run.world.probe
+    st = read_stored(name, run, "plan-stored")
+    if st is None:
+        for sub in ("objective-check-run", "task-checks-run", "dependency-order"):
+            F.bad(sub, f"{name}: nothing stored to judge")
+        return None
     final = {t["key"]: t for t in tasks}
     for t in tasks:
         key = t["key"]
-        s = st["tasks"].get(key)
+        if key in skip:
+            continue
+        n = live(st, key)
+        if n is None:
+            F.bad("plan-stored", f"{name}: task {key} has no plan_nodes row titled {t['title']!r}")
+            continue
+        if n["capability"] != t["capability"] or spec_of(n["done_check"]) != t["done_check"]:
+            F.bad("plan-stored", f"{name}: {key} stored capability/done_check differ from the plan")
+        if n["deps"] != sorted(t["depends_on"]):
+            F.bad("plan-stored", f"{name}: {key} stored deps {n['deps']} != planned {sorted(t['depends_on'])}")
+        if n["goal_status"] != "plan":
+            F.bad("plan-stored", f"{name}: {key}'s goals row has status {n['goal_status']!r}, not 'plan'")
         acts = ok_acts(probe, key)
-        if key in skip_never_run:
-            continue
-        if s is None:
-            F.bad("plan-stored", f"{name}: task {key} is not stored")
-            continue
-        if s["capability"] != t["capability"] or s["args"] != t["args"] or s["done_check"] != t["done_check"]:
-            F.bad("plan-stored", f"{name}: {key} stored capability/args/done_check differ from the plan")
-        if s["deps"] != sorted(t["depends_on"]):
-            F.bad("plan-stored", f"{name}: {key} stored deps {s['deps']} != planned {sorted(t['depends_on'])}")
-        if s["kind"] != "task":
-            F.bad("plan-stored", f"{name}: {key} has goals.kind {s['kind']!r}, not 'task'")
-        if s["status"] == "done":
+        if acts and (t["args"] not in n["inputs"] or t["capability"] not in n["step_caps"]):
+            F.bad("plan-stored", f"{name}: {key} acted but no mission_steps row for its node has its capability and "
+                                 "the planned args")
+        if n["state"] == "done":
             if not acts:
                 F.bad("task-checks-run", f"{name}: {key} stored done but never acted at the probe")
-                continue
-            if verified_at(probe, t["args"]["put"], acts[-1]["end"]) is None:
+            elif not passed_checks(probe, t["args"]["put"], acts[-1]["end"]):
                 F.bad("task-checks-run", f"{name}: {key} stored done without a passing done-check after its act")
-                continue
-            F.good("task-checks-run", f"{name}: {key} checked")
-    # dependency order over the final plan
+            else:
+                F.good("task-checks-run", f"{name}: {key}")
+        elif expect_done:
+            F.bad("task-checks-run", f"{name}: {key} ended {n['state']!r}, not done")
     for t in tasks:
         mine = probe.acts(task=t["key"])
         if not mine:
@@ -740,48 +840,43 @@ def judge_common(name: str, run: Run, shape: Shape, tasks: list[dict], rc: int |
         first = min(c["start"] for c in mine)
         for d in t["depends_on"]:
             dep = final.get(d)
-            dacts = ok_acts(probe, d)
-            if dep is None or not dacts:
+            if dep is None or not ok_acts(probe, d):
                 F.bad("dependency-order", f"{name}: {t['key']} acted but its dependency {d} never succeeded")
                 continue
-            v = [c["end"] for c in probe.checks(dep["args"]["put"]) if c["done"]]
-            if not v or min(v) > first + 0.01:
+            v = passed_checks(probe, dep["args"]["put"])
+            if not v or min(c["end"] for c in v) > first + 0.01:
                 F.bad("dependency-order", f"{name}: {t['key']} started before {d} passed its done-check")
             else:
                 F.good("dependency-order", f"{name}: {t['key']} after {d}")
-    # the objective done-check ran last and decided the outcome
-    ocheck = shape.objective_keys()
-    runs = probe.checks(ocheck)
     last_task_end = max((c["end"] for t in tasks for c in ok_acts(probe, t["key"])), default=0.0)
-    status = st["objective"]["status"]
+    state = st["mission"]["state"]
     if expect_done:
-        passing = [c for c in runs if c["done"] and c["start"] >= last_task_end - 0.01]
-        if not passing:
+        if not passed_checks(probe, shape.objective_keys(), last_task_end):
             F.bad("objective-check-run", f"{name}: the objective done-check never passed after the last task")
-        elif status != "done" or rc != 0:
-            F.bad("objective-check-run", f"{name}: objective status {status!r}, exit {rc} (want done, 0; "
-                                         f"{run.stderr()})")
+        elif state != "succeeded" or rc != 0:
+            F.bad("objective-check-run", f"{name}: mission {state!r}, exit {rc} (want succeeded, 0; {run.stderr()})")
         else:
-            F.good("objective-check-run", f"{name}: done after its check passed")
-    if loads(st["objective"]["done_check"]) != shape.objective_check():
-        F.bad("objective-check-first", f"{name}: the stored objective done-check differs from the planned one "
-                                       "at the end of the run")
+            F.good("objective-check-run", f"{name}: succeeded after its check passed")
+    if spec_of(loads(st["mission"]["done_check"])) != shape.objective_check():
+        F.bad("objective-check-first", f"{name}: missions.done_check at the end is not the planned objective check")
+    if not any(k == "plan_written" for k, _ in st["events"]):
+        F.bad("plan-stored", f"{name}: no plan_written event for the mission")
     return st
 
 
-def first_act_hook(run: Run, shape: Shape, result: dict):
+def first_act_hook(run: Run, result: dict, oid_of=None):
     """Called inside the probe before the first act is served: is the objective done-check already stored?"""
     def hook(call: dict) -> None:
-        oid = run.objective_id()
+        oid = (oid_of or run.objective_id)()
         result["t"] = call["start"]
         if oid is None:
             result["error"] = "no planner request before the first act"
             return
         try:
             with run.connect() as conn:
-                row = conn.execute("SELECT done_check FROM objectives WHERE goal_id = ?", (oid,)).fetchone()
+                row = conn.execute("SELECT done_check FROM missions WHERE id = ?", (oid,)).fetchone()
         except sqlite3.Error as e:
-            result["error"] = f"cannot read objectives ({e})"
+            result["error"] = f"cannot read missions ({e})"
             return
         result["stored"] = loads(row[0]) if row else None
     return hook
@@ -812,13 +907,12 @@ def scenario_parallel(world: World, spec: dict) -> None:
     if parent is None:
         F.bad("hierarchy", f"{name}: could not create the parent goal with tanishi.core_state.goals.add_goal")
     seen: dict = {}
-    world.probe.first_act_hooks.append(first_act_hook(run, shape, seen))
+    world.probe.first_act_hooks.append(first_act_hook(run, seen))
     objective = shape.objective(parent)
     run.pursue(objective)
     rc = run.wait()
     note(f"{name}: exit {rc}, {len(world.probe.acts())} acts so far")
     log = run.brain_log()
-    # plan-request
     if not log:
         F.bad("plan-request", f"{name}: the planner brain was never asked (exit {rc}; {run.stderr()})")
     else:
@@ -840,18 +934,16 @@ def scenario_parallel(world: World, spec: dict) -> None:
             F.bad("plan-request", f"{name}: " + "; ".join(problems))
         else:
             F.good("plan-request", f"{name}: request carries the objective and {len(caps)} capabilities")
-    # objective-check-first
     if "t" not in seen:
         F.bad("objective-check-first", f"{name}: no task ever acted")
     elif seen.get("error"):
         F.bad("objective-check-first", f"{name}: {seen['error']}")
-    elif seen.get("stored") != plan["objective_check"]:
-        F.bad("objective-check-first", f"{name}: at the first act the stored objective done-check was "
+    elif spec_of(seen.get("stored")) != plan["objective_check"] or not parse_time(seen["stored"].get("written_at")):
+        F.bad("objective-check-first", f"{name}: at the first act missions.done_check was "
                                        f"{str(seen.get('stored'))[:80]!r}")
     else:
         F.good("objective-check-first", f"{name}: stored before the first act")
     st = judge_common(name, run, shape, plan["tasks"], rc)
-    # parallel
     for a, b in spec["overlap"]:
         ia, ib = ok_acts(world.probe, shape.k(a)), ok_acts(world.probe, shape.k(b))
         if not ia or not ib:
@@ -865,42 +957,46 @@ def scenario_parallel(world: World, spec: dict) -> None:
     if st is None:
         F.bad("hierarchy", f"{name}: nothing stored")
         return
-    # plan-stored: brain recorded, first version
-    plans = st["plans"]
-    if not plans or plans[0]["version"] != 1 or not str(plans[0]["brain"] or "").startswith("command:"):
-        F.bad("plan-stored", f"{name}: plan_versions missing version 1 with the brain that wrote it")
+    if st["mission"]["plan_version"] != 1:
+        F.bad("plan-stored", f"{name}: missions.plan_version is {st['mission']['plan_version']}, want 1")
     else:
-        F.good("plan-stored", f"{name}: {len(st['tasks'])} tasks and the brain stored")
-    # hierarchy
-    obj = st["objective"]
+        F.good("plan-stored", f"{name}: {len(st['nodes'])} nodes stored as planned")
     hp = []
-    if obj["kind"] != "objective":
-        hp.append(f"objective kind {obj['kind']!r}")
-    if parent and obj["parent_id"] != parent:
-        hp.append("objective not under its parent goal")
-    if parse_time(obj["deadline"]) != parse_time(objective["deadline"]) or obj["commitment"] != objective["commitment"]:
-        hp.append("objective deadline/commitment not stored")
-    pmap = {p["title"]: p for p in st["projects"]}
+    goal, mission = st["goal"], st["mission"]
+    if goal is None:
+        hp.append("missions.goal_id names no goals row")
+    else:
+        if goal["title"] != objective["title"]:
+            hp.append("the objective's goals row does not carry its title")
+        if parent and goal["parent_id"] != parent:
+            hp.append("the objective's goal is not under its parent goal")
+    if parse_time(mission["deadline_at"]) != parse_time(objective["deadline"]):
+        hp.append("missions.deadline_at is not the objective's deadline")
+    pid = {}
     for p in plan["projects"]:
-        sp = pmap.get(p["title"])
-        if sp is None:
-            hp.append(f"project {p['title']!r} not stored under the objective")
+        n = live(st, p["key"], "project")
+        if n is None:
+            hp.append(f"project {p['title']!r} not stored")
             continue
-        if p.get("deadline") and parse_time(sp["deadline"]) != parse_time(p["deadline"]):
-            hp.append(f"project {p['title']!r} deadline not stored")
-    pid = {p["key"]: pmap.get(p["title"], {}).get("id") for p in plan["projects"]}
+        pid[p["key"]] = n["id"]
+        if goal is not None and n["parent_id"] != goal["id"]:
+            hp.append(f"project {p['key']} not under the objective's goal")
+        if n["commitment"] != p["commitment"]:
+            hp.append(f"project {p['key']} commitment not stored")
+        if p.get("deadline") and parse_time(n["deadline_at"]) != parse_time(p["deadline"]):
+            hp.append(f"project {p['key']} deadline not stored")
     for t in plan["tasks"]:
-        s = st["tasks"].get(t["key"])
-        if s is None:
+        n = live(st, t["key"])
+        if n is None:
             continue
-        if s["parent_id"] != pid.get(t.get("project")):
+        if n["parent_id"] != pid.get(t.get("project"), "?"):
             hp.append(f"task {t['key']} not under its project")
-        if t.get("deadline") and parse_time(s["deadline"]) != parse_time(t["deadline"]):
+        if t.get("deadline") and parse_time(n["deadline_at"]) != parse_time(t["deadline"]):
             hp.append(f"task {t['key']} deadline not stored")
     try:
         with run.connect() as conn:
             trig = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'")}
-            some = next(iter(st["tasks"].values()), None)
+            some = live(st, plan["tasks"][-1]["key"])
             anc = conn.execute("SELECT 1 FROM goal_ancestors WHERE goal_id = ? AND ancestor_id = ?",
                                (some["id"], parent)).fetchone() if some and parent else None
         if not {"goals_check_insert", "goals_tree_insert", "goals_check_parent"} <= trig:
@@ -912,7 +1008,7 @@ def scenario_parallel(world: World, spec: dict) -> None:
     if hp:
         F.bad("hierarchy", f"{name}: " + "; ".join(hp[:4]))
     else:
-        F.good("hierarchy", f"{name}: goal > objective > {len(st['projects'])} projects > tasks, with deadlines")
+        F.good("hierarchy", f"{name}: goal > objective > {len(pid)} projects > tasks, deadlines and commitments")
 
 
 def scenario_replan(world: World, spec: dict, name: str, sub: str) -> None:
@@ -927,7 +1023,7 @@ def scenario_replan(world: World, spec: dict, name: str, sub: str) -> None:
     probe = world.probe
     failed, repl, rerouted = shape.k(spec["failed"]), shape.k(spec["replacement"]), shape.k(spec["rerouted"])
     final = [t for t in plan["tasks"] if t["key"] not in {x["key"] for x in replan["tasks"]}] + replan["tasks"]
-    st = judge_common(name, run, shape, final, rc, skip_never_run=(failed,))
+    st = judge_common(name, run, shape, final, rc, skip=(failed,))
     fails = probe.acts(task=failed)
     reqs = [e for e in run.brain_log() if e["route"] == "replan:task_failed"]
     problems = []
@@ -945,23 +1041,25 @@ def scenario_replan(world: World, spec: dict, name: str, sub: str) -> None:
         if not isinstance(cur, dict) or not isinstance(cur.get("tasks"), list):
             problems.append("replan request has no current plan")
     if st is not None:
-        s = st["tasks"].get(failed)
-        if s is None or s["status"] != "failed":
-            problems.append(f"{spec['failed']} stored as {None if s is None else s['status']!r}, not 'failed'")
-        elif not str(s["error"] or "").strip():
-            problems.append(f"{spec['failed']} has no stored error")
-        r = st["tasks"].get(repl)
-        if r is None or r["status"] != "done" or (r["plan_version"] or 0) < 2:
-            problems.append(f"replacement {spec['replacement']} not stored done in plan version >= 2")
-        if len(st["plans"]) < 2 or (loads(st["plans"][1]["trigger"]) or {}).get("type") != "task_failed":
-            problems.append("plan_versions has no version 2 triggered by task_failed")
+        f = live(st, failed)
+        if f is None or f["state"] != "failed":
+            problems.append(f"{spec['failed']} stored as {None if f is None else f['state']!r}, not 'failed'")
+        r = live(st, repl)
+        if r is None or r["state"] != "done" or (r["plan_version"] or 0) < 2:
+            problems.append(f"replacement {spec['replacement']} not stored done with plan_version >= 2")
+        old = nodes_of(st, rerouted)
+        if len(old) < 2 or old[0]["state"] != "dropped" or old[-1]["plan_version"] < 2:
+            problems.append(f"{spec['rerouted']} was not replaced by a new node (old one dropped with a reason)")
+        if st["mission"]["plan_version"] < 2 or not replans(st, "task_failed"):
+            problems.append("no plan_replanned event with why task_failed, or missions.plan_version < 2")
     racts = probe.acts(task=rerouted)
     if reqs and racts and min(c["start"] for c in racts) < reqs[0]["t"]:
         problems.append(f"{spec['rerouted']} ran before the replan")
     if sub == "done-check-honest":
-        bad_checks = [c for c in probe.checks(shape.put(next(t for t in spec["tasks"] if t["key"] == spec["failed"])))
-                      if not c["done"]]
-        if not bad_checks:
+        bad = next(t for t in plan["tasks"] if t["key"] == failed)
+        if not ok_acts(probe, failed):
+            problems.append(f"{spec['failed']}'s act never succeeded")
+        if not [c for c in probe.checks(bad["args"]["put"]) if not c["done"]]:
             problems.append(f"the done-check of {spec['failed']} never ran and failed")
     if problems:
         F.bad(sub, f"{name}: " + "; ".join(problems[:4]))
@@ -981,13 +1079,10 @@ def scenario_information(world: World, spec: dict) -> None:
     run.pursue(shape.objective(make_parent_goal(run)))
     info = f"{spec['info']} (ref {shape.n})"
     problems = []
-    t_inform = None
     if not wait_for(lambda: probe.event(probe.act_started, hkey).is_set(), 60):
         problems.append(f"{held['key']} never started")
     else:
-        oid = run.objective_id()
-        rc_i, _, err = run.call("inform", str(oid), "--text", info)
-        t_inform = probe.now()
+        rc_i, _, err = run.call("inform", str(run.objective_id()), "--text", info)
         if rc_i != 0:
             problems.append(f"`inform` exited {rc_i}: {tail(err, 150)}")
         wait_for(lambda: any(e["route"] == "replan:information" for e in run.brain_log()), 15)
@@ -995,17 +1090,14 @@ def scenario_information(world: World, spec: dict) -> None:
     rc = run.wait()
     note(f"{name}: exit {rc}")
     dropped, survivor = shape.k(spec["dropped"]), shape.k(spec["survivor"])
-    final = [t for t in plan["tasks"] if t["key"] != dropped]
-    st = judge_common(name, run, shape, final, rc)
+    st = judge_common(name, run, shape, [t for t in plan["tasks"] if t["key"] != dropped], rc)
     reqs = [e for e in run.brain_log() if e["route"] == "replan:information"]
     if not reqs:
         problems.append("the brain was never asked to replan on the new information")
-    else:
-        trig = reqs[0]["request"].get("trigger") or {}
-        if info not in str(trig.get("text", "")):
-            problems.append("the replan trigger does not carry the information text")
-        if t_inform is not None and reqs[0]["t"] < t_inform - 30:
-            problems.append("replan came before the information")
+    elif info != str((reqs[0]["request"].get("trigger") or {}).get("text", "")):
+        problems.append("the replan trigger does not carry the information text exactly")
+    if st is not None and not replans(st, "information"):
+        problems.append("no plan_replanned event with why information")
     if problems:
         F.bad("replan-information", f"{name}: " + "; ".join(problems[:4]))
     else:
@@ -1018,14 +1110,15 @@ def scenario_information(world: World, spec: dict) -> None:
     if not ok_acts(probe, survivor):
         dp.append(f"{spec['survivor']} never ran")
     if st is not None:
-        s = st["tasks"].get(dropped)
-        reason = spec["replan"]["drop"][0]["reason"]
-        if s is None or s["status"] != "dropped":
-            dp.append(f"{spec['dropped']} stored as {None if s is None else s['status']!r}, not 'dropped'")
-        elif reason not in str(s["drop_reason"] or ""):
-            dp.append(f"{spec['dropped']} has no stored reason (got {str(s['drop_reason'])[:60]!r})")
-        if len(st["plans"]) < 2 or (loads(st["plans"][-1]["trigger"]) or {}).get("type") != "information":
-            dp.append("plan_versions has no version triggered by information")
+        n = live(st, dropped)
+        reason = replan["drop"][0]["reason"]
+        if n is None or n["state"] != "dropped":
+            dp.append(f"{spec['dropped']} stored as {None if n is None else n['state']!r}, not 'dropped'")
+        elif n["drop_reason"] != reason:
+            dp.append(f"{spec['dropped']}'s drop_reason is not the brain's reason (got {str(n['drop_reason'])[:60]!r})")
+        elif not any(k == "task_dropped" and p.get("node_id") == n["id"] and p.get("reason") == reason
+                     for k, p in st["events"]):
+            dp.append("no task_dropped event with the node and its reason")
     if dp:
         F.bad("drop-recorded", f"{name}: " + "; ".join(dp[:4]))
     else:
@@ -1048,14 +1141,12 @@ def scenario_unmet(world: World, spec: dict) -> None:
         problems.append("the brain was not asked to replan when the objective check failed")
     if rc == 0:
         problems.append("pursue exited 0 for an objective whose done-check fails")
-    if st is not None and st["objective"]["status"] == "done":
-        problems.append("objective stored done although its done-check fails")
-    elif st is not None and st["objective"]["status"] != "failed":
-        problems.append(f"objective stored as {st['objective']['status']!r}, not 'failed'")
+    if st is not None and st["mission"]["state"] != "failed":
+        problems.append(f"mission stored as {st['mission']['state']!r}, not 'failed'")
     if problems:
         F.bad("objective-unmet", f"{name}: " + "; ".join(problems))
     else:
-        F.good("objective-unmet", f"{name}: not done, replan asked, ended failed (exit {rc})")
+        F.good("objective-unmet", f"{name}: not done, replan asked, mission failed (exit {rc})")
 
 
 def scenario_resume(world: World, spec: dict) -> None:
@@ -1078,8 +1169,7 @@ def scenario_resume(world: World, spec: dict) -> None:
         run.out.close()
         run.err.close()
         wait_for(lambda: probe.event(probe.act_ended, victim).is_set(), 10)
-        oid = run.objective_id()
-        run.start("resume", str(oid))
+        run.start("resume", str(run.objective_id()))
         rc = run.wait()
         note(f"{name}: killed during {spec['kill_during']}, resume exit {rc}")
         judge_common(name, run, shape, plan["tasks"], rc)
@@ -1087,7 +1177,7 @@ def scenario_resume(world: World, spec: dict) -> None:
             n = len(ok_acts(probe, shape.k(t["key"])))
             limit = 2 if t["key"] == spec["kill_during"] else 1
             if n == 0 or n > limit:
-                problems.append(f"{t['key']} acted {n} times")
+                problems.append(f"{t['key']} took effect {n} times")
         plans = [e for e in run.brain_log() if e["route"] == "plan"]
         if len(plans) != 1:
             problems.append(f"the brain was asked for {len(plans)} initial plans (the stored plan must be reused)")
@@ -1100,8 +1190,11 @@ def scenario_resume(world: World, spec: dict) -> None:
 
 
 def defective(shape: Shape, kind: str, valid: dict) -> dict:
-    a = {**valid, "key": shape.k("bad-a"), "args": {**valid["args"], "task": shape.k("bad-a")}, "depends_on": []}
-    b = {**valid, "key": shape.k("bad-b"), "args": {**valid["args"], "task": shape.k("bad-b")}, "depends_on": []}
+    def clone(tag: str) -> dict:
+        key = shape.k(tag)
+        return {**valid, "key": key, "title": f"Defective {tag} [{key}]", "args": {**valid["args"], "task": key},
+                "depends_on": []}
+    a, b = clone("bad-a"), clone("bad-b")
     plan = {"objective_check": shape.objective_check(), "projects": [], "tasks": [a, b]}
     if kind == "missing_done_check":
         del b["done_check"]
@@ -1133,23 +1226,24 @@ def scenario_validation(world: World, spec: dict) -> None:
         plans = [e for e in run.brain_log() if e["route"] == "plan"]
         problems = []
         for key in (shape.k("bad-a"), shape.k("bad-b")):
-            if world.probe.acts(task=key):
-                problems.append(f"ran {key.split('-')[1]} from the defective plan")
+            if world.probe.acts(task=key) or world.warden.seen(key, 1e9):
+                problems.append("a task from the refused reply reached a capability")
         if len(plans) < 2:
-            problems.append(f"asked the brain {len(plans)} time(s); a defective plan must be asked again")
+            problems.append(f"asked the brain {len(plans)} time(s); a refused reply must be asked again")
         elif not (isinstance(plans[1]["request"].get("problems"), list) and plans[1]["request"]["problems"]):
             problems.append("the second request has no `problems`")
-        try:
-            st = run.stored(run.objective_id() or "")
-            live = [k for k, s in st["tasks"].items() if "bad-" in k and s["status"] not in ("rejected",)]
-            if live:
-                problems.append(f"defective tasks stored as live: {live}")
-        except sqlite3.Error as e:
-            problems.append(f"cannot read the store ({e})")
+        oid = run.objective_id()
+        if oid:
+            try:
+                st = run.stored(oid)
+                if any(n["key"] and "bad-" in n["key"] for n in st["nodes"]):
+                    problems.append("tasks of the refused reply are stored in plan_nodes")
+            except sqlite3.Error as e:
+                problems.append(f"cannot read the store ({e})")
         if rc != 0 or not ok_acts(world.probe, shape.k(spec["valid"]["key"])):
-            problems.append(f"the valid plan did not run to done (exit {rc}; {run.stderr()})")
+            problems.append(f"the valid reply did not run to done (exit {rc}; {run.stderr()})")
         if problems:
-            F.bad("plan-validated", f"{kind}: " + "; ".join(problems[:3]))
+            F.bad("plan-validated", f"{kind}: " + "; ".join(dict.fromkeys(problems)))
         else:
             F.good("plan-validated", f"{kind} refused")
         note(f"{name}: exit {rc}, {len(plans)} plan requests")
@@ -1173,79 +1267,64 @@ def scenario_real_brain(world: World, objectives: dict) -> None:
         return
     n = secrets.token_hex(3)
     spec = json.loads(json.dumps(objectives["objectives"][0]).replace("{S}", n))
+    title = f"{spec['title']} ({n})"
     run = Run(world, "real-brain", {}, brain="claude", real_home=True)
-    seen: dict = {}
     probe = world.probe
 
-    def hook(call: dict) -> None:
-        oid = run_oid()
-        seen["t"] = call["start"]
+    def oid_of() -> str | None:
         try:
             with run.connect() as conn:
-                row = conn.execute("SELECT done_check FROM objectives WHERE goal_id = ?", (oid,)).fetchone()
-            seen["stored"] = loads(row[0]) if row else None
-        except sqlite3.Error as e:
-            seen["error"] = str(e)
-
-    def run_oid() -> str | None:
-        try:
-            with run.connect() as conn:
-                row = conn.execute("SELECT id FROM goals WHERE kind = 'objective' AND title = ?",
-                                   (spec["title"],)).fetchone()
+                row = conn.execute("SELECT m.id FROM missions m JOIN goals g ON g.id = m.goal_id WHERE g.title = ?",
+                                   (title,)).fetchone()
             return row[0] if row else None
         except sqlite3.Error:
             return None
 
-    probe.first_act_hooks.append(hook)
-    run.pursue({"title": spec["title"], "detail": spec["detail"], "deadline": iso(deadline()),
-                "commitment": spec["commitment"], "parent_goal_id": None})
+    seen: dict = {}
+    probe.first_act_hooks = [first_act_hook(run, seen, oid_of)]
+    run.pursue({"title": title, "detail": spec["detail"], "deadline": iso(deadline()),
+                "commitment": spec["commitment"], "parent_goal_id": None, "origin": "test"})
     rc = run.wait(timeout=15 * 60)
-    oid = run_oid()
-    problems = []
+    oid = oid_of()
     if oid is None:
-        F.bad(sub, f"no objective stored (exit {rc}; {run.stderr()})")
+        F.bad(sub, f"no mission stored (exit {rc}; {run.stderr()})")
         return
     st = run.stored(oid)
-    if not st["plans"] or not str(st["plans"][0]["brain"] or "").startswith("claude"):
-        problems.append("plan_versions does not record the claude brain")
-    keys = set()
-    for key, t in st["tasks"].items():
+    problems = []
+    if not any(k == "plan_written" and p.get("brain") == "claude-plan" for k, p in st["events"]):
+        problems.append("no plan_written event with brain 'claude-plan'")
+    tasks = [x for x in st["nodes"] if x["kind"] == "task"]
+    if not tasks:
+        problems.append("no task stored")
+    for t in tasks:
+        dc = spec_of(t["done_check"])
         if t["capability"] not in (ACT, CHECK):
-            problems.append(f"task {key} names capability {t['capability']!r}")
-        dc = t["done_check"]
+            problems.append(f"task {t['title']!r} names capability {t['capability']!r}")
         if not isinstance(dc, dict) or dc.get("capability") not in (ACT, CHECK):
-            problems.append(f"task {key} has no usable done-check")
-        if any(d.startswith("?") for d in t["deps"]):
-            problems.append(f"task {key} depends on a task that is not stored")
-        keys |= set((t["args"] or {}).get("put", {}) if isinstance(t["args"], dict) else {})
-    if seen.get("stored") is None or seen.get("stored") != loads(st["objective"]["done_check"]):
-        problems.append("objective done-check was not stored before the first act")
+            problems.append(f"task {t['title']!r} has no usable done-check")
+    if spec_of(seen.get("stored")) is None or spec_of(seen.get("stored")) != spec_of(loads(st["mission"]["done_check"])):
+        problems.append("the objective done-check was not stored before the first act")
     with probe.lock:
         state = dict(probe.state)
     if any(state.get(k) != v for k, v in spec["keys"].items()):
         problems.append("the probe board does not hold all four values")
     ind = spec["independent"]
-    spans = {k: ok_acts_by_key(probe, k) for k in ind}
     for i in range(len(ind)):
         for j in range(i + 1, len(ind)):
-            a, b = spans[ind[i]], spans[ind[j]]
+            a, b = ok_acts_by_key(probe, ind[i]), ok_acts_by_key(probe, ind[j])
             if not a or not b or min(a[0]["end"], b[0]["end"]) - max(a[0]["start"], b[0]["start"]) < 0.3:
                 problems.append(f"{ind[i]} and {ind[j]} did not run in parallel")
     for k, before in spec["after"].items():
         mine = ok_acts_by_key(probe, k)
         ends = [c["end"] for b in before for c in ok_acts_by_key(probe, b)]
-        if not mine or not ends or mine[0]["start"] < max(ends):
+        if not mine or len(ends) < len(before) or mine[0]["start"] < max(ends):
             problems.append(f"{k} did not wait for {before}")
-    if st["objective"]["status"] != "done" or rc != 0:
-        problems.append(f"objective {st['objective']['status']!r}, exit {rc}")
+    if st["mission"]["state"] != "succeeded" or rc != 0:
+        problems.append(f"mission {st['mission']['state']!r}, exit {rc}")
     if problems:
         F.bad(sub, "; ".join(problems[:5]))
     else:
-        F.good(sub, f"claude planned {len(st['tasks'])} tasks; structure, parallelism and outcome hold")
-
-
-def ok_acts_by_key(probe: Probe, key: str) -> list[dict]:
-    return [c for c in probe.acts(key=key) if c["ok"]]
+        F.good(sub, f"claude planned {len(tasks)} tasks; structure, parallelism and outcome hold")
 
 
 # ------------------------------------------------------------------------------------------------------- cross checks
