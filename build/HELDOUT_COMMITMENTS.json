@@ -78,6 +78,16 @@
         "test_f09x_sandbox_runs.py": "931e445a4a61c37d526367ab6cf0858014de7becd45e92f2ebcca288c189b716"
       },
       "note": "Held out: builders never read this folder. Examiner-owned pytest files that build/checks/f09.py runs against every surviving mutant, next to the repo's tests. tree_sha256 is sha256 of the lines '<sha256>  <relative path>\\n' for every file, sorted by path, __pycache__ and .hypothesis excluded. Shape: docs/contracts/F09.md."
+    },
+    "F24": {
+      "source": "dir",
+      "path": "/Users/jmishra/Personal/tanishi-heldout/F24",
+      "tree_sha256": "41a992073077c82627f83b771af28dbac8ee8b7e67c557dcc098f9552e00b117",
+      "files": {
+        "quality_bar.json": "7ffff8795480af55a27b733dac1ed2bf7b5cd88588ef36cd800c11f3b14583c8",
+        "workload.json": "3afb81360940b04b2243998ea691a50613cbf1a57f5b914d40d76920c113b710"
+      },
+      "note": "Held out: builders never read this folder. The fixed workload (mission families and templates, synthetic only) and the quality bar for F24. The check draws fresh keys, values and mission ids from these templates on every run. tree_sha256 is sha256 of the lines '<sha256>  <relative path>\\n' for every file, sorted by path, __pycache__ excluded. Shape: docs/contracts/F24.md."
     }
   }
 }
