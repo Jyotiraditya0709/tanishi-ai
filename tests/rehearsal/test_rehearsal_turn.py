@@ -118,6 +118,9 @@ def _config(tmp: Path, name: str, system: str) -> Path:
 
 @pytest.fixture
 def turn_env(tmp_path, monkeypatch):
+    for k, v in {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid", "GIT_COMMITTER_NAME": "t",
+                 "GIT_COMMITTER_EMAIL": "t@example.invalid", "GIT_CONFIG_NOSYSTEM": "1"}.items():
+        monkeypatch.setenv(k, v)
     repo = _repo(tmp_path)
     heldout = _heldout(tmp_path)
     for p in heldout.rglob("*"):
@@ -126,9 +129,6 @@ def turn_env(tmp_path, monkeypatch):
     need = tmp_path / "need.json"
     need.write_text(json.dumps({"title": "Add two small numbers", "criteria": ["The last number is the sum"]}))
     monkeypatch.setenv("PYTHONPATH", str(REPO))
-    for k, v in {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid", "GIT_COMMITTER_NAME": "t",
-                 "GIT_COMMITTER_EMAIL": "t@example.invalid", "GIT_CONFIG_NOSYSTEM": "1"}.items():
-        monkeypatch.setenv(k, v)
     yield {"repo": repo, "heldout": heldout, "need": need, "tmp": tmp_path,
            "baseline": _config(tmp_path, "baseline", "plain: answer the question"),
            "help": _config(tmp_path, "help", "RIGHT: answer the question"),
