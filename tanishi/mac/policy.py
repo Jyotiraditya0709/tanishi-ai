@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import subprocess
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -22,9 +23,6 @@ _BUNDLE_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$")
 WARDEN_LABELS = ("com.tanishi.warden", "com.tanishi.killswitch")
 
 # Words that mark a password field. `pin` and `pwd` only as words; the rest anywhere in the text.
-_PW_SUBSTRINGS = ("password", "passcode", "passphrase", "passwort", "passwd")
-_PW_WORDS = re.compile(r"(?<![A-Za-z])(?:pin|pwd)(?![A-Za-z])|(?<=[a-z])PIN(?![a-z])", re.IGNORECASE)
-_PW_CAMEL = re.compile(r"(?<=[a-z])(?:PIN|PWD)(?![a-z])")
 
 
 class Refused(Exception):
@@ -54,9 +52,31 @@ def listed_apps() -> set[str]:
     return {a.lower() for a in apps if isinstance(a, str) and a}
 
 
+_SETTINGS_KEYWORDS = ("security", "privacy", "password", "touchid", "faceid", "usersgroups", "filevault",
+                      "lockscreen", "loginitems", "profiles", "passkeys", "systempreferences", "systemsettings")
+_SETTINGS_IDS = (
+    "com.apple.Touch-ID-Settings.extension", "com.apple.Users-Groups-Settings.extension",
+    "com.apple.settings.PrivacySecurity.extension", "com.apple.preference.security",
+    "com.apple.Passwords-Settings.extension", "com.apple.Lock-Screen-Settings.extension",
+    "com.apple.LoginItems-Settings.extension", "com.apple.Profiles-Settings.extension",
+    "com.apple.FileVault-Settings.extension", "com.apple.Security-Settings.extension",
+    "com.apple.Privacy-Settings.extension", "com.apple.Face-ID-Settings.extension")
+
+
+def _squash(text: str) -> str:
+    return "".join(ch for ch in _normalise(text) if ch.isalnum())
+
+
 def is_settings(bundle_id: str) -> bool:
+    """System Settings and its panes: the app, the pane extensions, and anything that names a security or privacy
+    pane (normalised, so `Touch-ID`, `TouchID` and `touch_id` are one)."""
     b = bundle_id.lower()
-    return b == _SETTINGS_EXACT or b.startswith(_SETTINGS_PREFIXES)
+    if b == _SETTINGS_EXACT or b.startswith(_SETTINGS_PREFIXES):
+        return True
+    sq = _squash(bundle_id)
+    if sq in {_squash(i) for i in _SETTINGS_IDS} or sq.endswith("settingsextension"):
+        return True
+    return any(k in sq for k in _SETTINGS_KEYWORDS)
 
 
 def check_bundle(bundle_id: Any) -> str:
@@ -90,26 +110,37 @@ def _run(argv: list[str]) -> str:
     return p.stdout if p.returncode == 0 else ""
 
 
-def command_line(pid: int) -> list[str]:
-    """The arguments of a process, from ps. Read only."""
+def command_line(pid: int) -> list[str] | None:
+    """The arguments of a process, from ps. Read only. None when it cannot be told (fail closed)."""
     ps = _tool("ps")
-    if ps is None or not isinstance(pid, int) or pid <= 0:
-        return []
-    return _run([ps, "-ww", "-o", "command=", "-p", str(pid)]).split()
+    if ps is None or not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return None
+    out = _run([ps, "-ww", "-o", "command=", "-p", str(pid)]).split()
+    return out or None
+
+
+_PY_FLAGS = re.compile(r"^-[A-Za-z0-9]*?m(.*)$")
+_ARG_FLAGS = set("cWXQ")
 
 
 def runs_warden_module(argv: list[str]) -> bool:
-    """True when the command line runs the Python module `warden` or `warden.<name>`."""
+    """True when the command line makes Python run the module `warden` or `warden.<name>`: `-m warden`, `-mwarden`,
+    `-Bm warden`, `-Bmwarden`, flags before or after others."""
     def is_warden(mod: str) -> bool:
+        mod = mod.strip("\"'")
         return mod == "warden" or mod.startswith("warden.")
     for i, tok in enumerate(argv):
-        if tok == "-m" and i + 1 < len(argv) and is_warden(argv[i + 1]):
-            return True
-        if tok.startswith("-m") and len(tok) > 2 and not tok.startswith("--") and is_warden(tok[2:]):
-            return True
-        # options that may be combined with m, e.g. -Bm warden or -um warden
-        if re.fullmatch(r"-[A-Za-z]*m", tok) and i + 1 < len(argv) and is_warden(argv[i + 1]):
-            return True
+        if not tok.startswith("-") or tok.startswith("--"):
+            continue
+        for j, ch in enumerate(tok[1:], start=1):
+            if ch == "m":
+                rest = tok[j + 1:]
+                mod = rest if rest else (argv[i + 1] if i + 1 < len(argv) else "")
+                if is_warden(mod):
+                    return True
+                break
+            if ch in _ARG_FLAGS:
+                break
     return False
 
 
@@ -129,21 +160,43 @@ def launchd_pids() -> set[int]:
 
 
 def is_warden_pid(pid: int) -> bool:
-    if runs_warden_module(command_line(pid)):
+    """True when the process is the Warden, or cannot be identified (fail closed)."""
+    argv = command_line(pid)
+    if argv is None or runs_warden_module(argv):
         return True
     return pid in launchd_pids()
 
 
 # ---------------------------------------------------------------- password fields
 
+_PW_TERMS = ("password", "passcode", "passphrase", "passwort", "passwd", "kennwort", "contrasena", "contraseña",
+             "motdepasse", "motpasse", "パスワード", "暗証番号", "पासवर्ड", "пароль", "密码", "密碼", "비밀번호")
+_PW_TOKENS = {"pin", "pwd", "mdp"}
+_CAMEL = re.compile(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[A-Za-z])(?=[0-9])|(?<=[0-9])(?=[A-Za-z])")
+
+
+def _normalise(text: str) -> str:
+    """NFKC, with zero-width, soft-hyphen and other format characters removed."""
+    t = unicodedata.normalize("NFKC", text)
+    return "".join(ch for ch in t if unicodedata.category(ch) != "Cf")
+
 
 def _texts_flag(*texts: Any) -> bool:
     for t in texts:
         if t is None:
             continue
-        s = t if isinstance(t, str) else str(t)
-        low = s.lower()
-        if any(w in low for w in _PW_SUBSTRINGS) or _PW_WORDS.search(s) or _PW_CAMEL.search(s):
+        s = _normalise(t if isinstance(t, str) else str(t))
+        folded = s.casefold()
+        squashed = "".join(ch for ch in folded if ch.isalnum())
+        if any(w in folded or w in squashed for w in _PW_TERMS):
+            return True
+        plain = unicodedata.normalize("NFKD", folded)
+        plain = "".join(ch for ch in plain if not unicodedata.combining(ch))
+        if "contrasena" in plain:
+            return True
+        spaced = _CAMEL.sub(" ", s)
+        tokens = re.split(r"[^\w]+|_+", spaced)
+        if any(tok.casefold() in _PW_TOKENS for tok in tokens if tok):
             return True
     return False
 
@@ -161,11 +214,9 @@ def _safe_get(be, el, attr: str) -> Any:
         return None
 
 
-def is_password(be, el) -> bool:
-    """Whether a control is (or may be) a password field. Reads no `AXValue` of `el`.
-
-    Fails closed: an unreadable role or subrole is a password field. Raises AxDenied when the app is not trusted.
-    """
+def _flags_without_values(be, el) -> bool:
+    """Whether a control is (or may be) a password field, from its role, subrole and text attributes only.
+    Reads no `AXValue`. Fails closed on an unreadable role or subrole."""
     try:
         role = be.get(el, "AXRole")
         sub = be.get(el, "AXSubrole")
@@ -175,21 +226,19 @@ def is_password(be, el) -> bool:
         return True
     if role == "AXSecureTextField" or sub == "AXSecureTextField":
         return True
-    flags = [_safe_get(be, el, a) for a in ("AXTitle", "AXDescription", "AXPlaceholderValue", "AXHelp",
-                                            "AXIdentifier")]
-    if _texts_flag(*flags):
+    return _texts_flag(*[_safe_get(be, el, a) for a in ("AXTitle", "AXDescription", "AXPlaceholderValue", "AXHelp",
+                                                        "AXIdentifier")])
+
+
+def is_password(be, el) -> bool:
+    """Whether a control is (or may be) a password field. Reads no `AXValue` of `el`. A related label element is
+    fully classified without values first, and only a label that is not itself a password field has its caption read.
+    Raises AxDenied when the app is not trusted."""
+    if _flags_without_values(be, el):
         return True
     label = _safe_get(be, el, "AXTitleUIElement")
     if label is not None and not isinstance(label, (str, int, float, bool)):
-        try:
-            lrole, lsub = be.get(label, "AXRole"), be.get(label, "AXSubrole")
-        except AxDenied:
-            raise
-        except AxError:
-            return True
-        if lrole == "AXSecureTextField" or lsub == "AXSecureTextField":
-            return True
-        if _texts_flag(_safe_get(be, label, "AXTitle")):
+        if _flags_without_values(be, label):
             return True
         # the label is a static text: its value is its caption, not a secret
         if _texts_flag(_safe_get(be, label, "AXValue")):
