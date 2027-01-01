@@ -72,6 +72,24 @@
       "after": "rng = random.Random(int.from_bytes(digest[: 7], \"big\"))",
       "verdict": "accepted",
       "reason": "taking 7 bytes of the sha256 digest (a 56-bit seed) instead of 8 still seeds the shuffle from the inputs alone, so the same call runs in the same order in every process; the drawn permutation differs, but verdicts only use scores paired by seed after sorted(seeds), so the result of verify_gain and attribute is unchanged unless run_fn itself depends on call order"
+    },
+    {
+      "id": "7d9efa7bea0b",
+      "module": "tanishi/guard/client.py",
+      "function": "check",
+      "before": "chunk = sock.recv(4096)",
+      "after": "chunk = sock.recv( 4097)",
+      "verdict": "accepted",
+      "reason": "sock.recv(4096) only sets how many bytes one read may take; a reply within MAX_REPLY_BYTES is read whole either way and the loop still stops once the buffer reaches the cap, so 4095 or 4097 only moves by one byte how far the last read may run past the cap, which already depends on how the kernel splits the stream"
+    },
+    {
+      "id": "e0bd9bf097d4",
+      "module": "tanishi/guard/client.py",
+      "function": "check",
+      "before": "chunk = sock.recv(4096)",
+      "after": "chunk = sock.recv( 4095)",
+      "verdict": "accepted",
+      "reason": "sock.recv(4096) only sets how many bytes one read may take; a reply within MAX_REPLY_BYTES is read whole either way and the loop still stops once the buffer reaches the cap, so 4095 or 4097 only moves by one byte how far the last read may run past the cap, which already depends on how the kernel splits the stream"
     }
   ]
 }
