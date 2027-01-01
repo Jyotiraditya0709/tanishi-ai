@@ -42,9 +42,13 @@ Rewritten, not appended. Last update: 2027-01-01, Level 3 setup (no agents ran; 
   integrator.
 
 ## Evidence on main (2027-01-02, fresh clones of origin/main c8f6368, verifiers who built none of these)
-- F02: `python build/checks/run.py F02` exit 0, "F02: 21 passed, 0 failed". Integrity clean (#46, #77). Real path yes.
-  Rule 3: running on main (41ff160..4192052).
-- F08: exit 0, "F08: 60/60 sub-checks passed". Integrity clean (#45, #75). Real path yes. Rule 3: running (4192052..5580055).
+- **F02 PASSES (flipped by #86, 2027-01-02).** `python build/checks/run.py F02` exit 0, "F02: 21 passed, 0 failed". Integrity
+  clean (#46, #77). Real path yes. Rule 3 on c8f6368: `build/checks/f09.py --changed 41ff160..4192052` exit 0, 217
+  mutants, 214 killed, 3 survivors all explained by the ledger, 0 unexplained, 3 controls held: "rule 3 PASS, 22 passed,
+  0 failed (919s)". Honest record: every attempt is in this file (round 1 on 55c523b, the 105-survivor correction, #77).
+- **F08 PASSES (flipped by #86).** exit 0, "F08: 60/60 sub-checks passed". Integrity clean (#45, #75). Real path yes.
+  Rule 3: `--changed 4192052..5580055` exit 0, 15 mutants, 14 killed, 1 survivor explained by the ledger, 0
+  unexplained, 2 controls held: "rule 3 PASS, 23 passed, 0 failed (167s)". Honest record: as F02.
 - F11: exit 0, "F11: PASS (real pages: 0 finding(s); controls: 66/66 hold)". Real path: no (claims check by design, D10);
   stays open until the end.
 - F06: exit 0, "F06: 60/60 sub-checks passed in 453s". Integrity clean (#53). Real path yes. Rule 3: queued.

@@ -21,8 +21,8 @@
       "title": "Honest failures feed needs",
       "spec": "The remaining tools that ignore their own failures are fixed (kill_process, set_clipboard, fetch_webpage, search_files; see build/memory/known-bugs/audit-open-items-20261224.md). A real tool miss in the product produces at least one cluster in the place the clustering code reads.",
       "check": "python build/checks/run.py F02",
-      "passes": false,
-      "status": "open",
+      "passes": true,
+      "status": "passes",
       "owner_needed": null
     },
     {
@@ -75,8 +75,8 @@
       "title": "Privacy completes",
       "spec": "Web search and page fetching respect privacy and offline modes: no query or URL leaves the machine while either is on.",
       "check": "python build/checks/run.py F08",
-      "passes": false,
-      "status": "open",
+      "passes": true,
+      "status": "passes",
       "owner_needed": null
     },
     {
