@@ -1,29 +1,59 @@
 # Progress
 
-Rewritten, not appended. Last update: 2026-12-24, lead.
+Rewritten, not appended. Last update: 2026-12-26, lead (run_swarm round 2).
 
-## Where things stand (2026-12-24, handoff to build/run_swarm.sh)
-- On main: run setup and infra (#38, #39, #44, #54, #61, #63: run_swarm.sh, RESUME.md, check_done.py, merge_pr.sh);
-  exams F01-F08 and r2 exams for F01, F02, F05, F08 (#55-#57, #60); builds F01 (#51), F02 (#46), F05 (#48), F08 (#45).
-- Open PRs, not yet reviewed or broken: F03 build #62 (agent/intake/f03), F04 build #59 (agent/judge/f04), F06 build
-  #53 (agent/publish/f06), F10 exam #58 (agent/exam/f10). Check each for exam-file changes before anything else.
-- Stalled when the last interactive session ended: the F07 builder (claim/f07 pushed, nothing else; delete the remote
-  ref claim/f07 before re-launching F07), and the F09 examiner (nothing pushed).
-- F05: the r2 exam now fails on main (10/11, parent-arm) because of two real holes in tanishi/loop: a .pyc written into
-  the parent workspace's __pycache__ (purge_caches runs before each hash, so it is never seen), and untracked files that
-  make the parent workspace differ from HEAD. See PR #60's body.
-- F01 passes 33/37 of its r2 check without the owner's Warden patches and 37/37 with them (on a temp clone). Park the
-  Warden parts (D16).
-- No entry is flipped. Flips need the F09 mutation tooling (rule 3, D13).
-- Broken worktree, safe to ignore: /Users/jmishra/Personal/tanishi-worktrees/exam-f05-r2 (no .git; its work is on
-  origin as agent/exam/f05-r2, merged as #60).
+## Where things stand (2026-12-27, 02:00 IST)
+- Merging needs the owner: one required approval on main (D20). Approve-ready PRs are listed under "Needs the owner".
+- On main: run setup and infra, exams F01-F08 (r2 for F01, F02, F05, F08), builds F01 (#51), F02 (#46), F05 (#48),
+  F08 (#45). No entry is flipped yet.
+- Exams open, examiner-proved: F10 #58, F09 #65, F03 r3 #70, F04 r3 #71, F06 r3 #69, F05 r3 #72, F07 r2 #74, F11 #76.
+- Builds, pre-merge cross-checked (exam branch merged into a fresh clone, by agents that built none of them):
+  F04 #59 18/18 (r3); F06 #53 60/60 (r3); F05 fix #66 11/11 (r3, all 10 parent-arm attacks rejected).
+  F03 #62 68/69 on r3 with its owner patch (only b10, owner-only); F07 #67 24/24 on r2 (fixer's run; cross-check next).
+- Rule 3 (F09 --changed, examiner's tool from #65): F02 PASS with #77 (105 survivors closed, 3 ledger entries);
+  F08 PASS with #75 (1 ledger entry). F01 and F05 not yet run.
+- Also open: #73 D23 home isolation, #78 D27 owner database isolation (urgent).
+- F10 built as three PRs: #79 (code, contains #62, #59, #66, #53), #80 (the turn's exam commit: adds only its own key to
+  HELDOUT_COMMITMENTS.json, as the contract allows), #81 (the published turn, rehearsal 20261227-01a82f28: one built candidate
+  rejected by the gate on its merits, one labelled seeded control rejected). Builder's simulated-merge run: 36/36. Merge
+  #79, #80, #81 in that order, each as a merge commit, after the four PRs it contains.
+- Running (wave 4): F10 breaker, F11 builder, F07 cross-check, rule-3 tests for F01, F04, F05, F06; F09 sandbox builder and
+  integrator.
+
+## Evidence so far (round 1, 2026-12-26, verifier who built none of these, fresh clone of origin/main at 55c523b)
+- F02: `python build/checks/run.py F02` exit 0, 21 passed, 0 failed.
+- F08: exit 0, 60/60 sub-checks.
+- F01: 33 passed, 4 failed with the live Warden source; 37/37 (exit 0) with the owner's two Warden patches applied to a
+  scratch copy. The 4 are the owner-only Warden parts.
+- Rule 3 (F09 `--changed`, from the F09 exam branch): F02 range 41ff160..4192052 FAIL, 7 unexplained survivors in
+  tanishi/tools/windows_auto.py (kill_process, _run_program, set_clipboard, constants); F08 range 4192052..5580055 FAIL,
+  6 survivors (autonomous_learn 2, mcp_client 1, web_search 3). None killed only by held-out tests, so tests or ledger
+  entries (docs/mutation/ledger.json) close them. F01 and F05 ranges not run yet.
+- Breaks found on 2026-12-26 (branches agent/break/f03, f04, f06; notes in build/memory/runs/F0x-breaker-20261226.md):
+  F03 11 product breaks (gate reads "main" through a tag, .git/main or replace refs; hard-linked held-out file; CI checker
+  lets new conftest/__init__/pyproject pytest config through) and 3 exam gaps. F04 6 product breaks (':cloud' model names
+  reach ollama.com; verdict with no model answering; case-variant checkout path; unparseable task leaves no attempt; seed
+  -1; North Star on three seeds) and 2 exam gaps. F06 4 product breaks (origin/main shadowed by a tag or branch; base
+  receipts deleted or relabelled; assume-unchanged files scored; unscored code after an accepted candidate) and 3 exam gaps.
+
+- F09 full run on main (62a355d, 3 workers, loaded machine): 37 passed, 20 failed in 2741 s; every mutant inside the
+  55-minute deadline. About 424 unexplained survivors, 37 killed only by held-out tests, no ledger, no privacy or guard
+  property tests, 4 neutral-rewrite controls failing on existing sandbox tests.
+- Wave 1 (2026-12-26): F05 fix #66 still accepts a self-restoring overwrite of the parent, a self-erasing shadow package and a
+  .pth file in the scorer's site-packages (agent/break/f05-fix). F07 #67: six breaks (corrections read as confirmation,
+  saved facts to a cloud model, cross-session skill filing, substrate tool failures, screenshot before the spend check, a
+  new tests/smoke/conftest.py) (agent/break/f07). A suite isolation hole: TanishiConfig's default home is fixed at import,
+  so a test that builds a fresh config can write the real ~/.tanishi (D23).
+- F04 r3 exam against the pre-fix build: 12/18; F06 r3 exam against the pre-fix build: 52/60 (the 8 are the four holes);
+  F03 r3 exam with the owner CI patch: 54/61. Cross-checks against the fixed builds are running.
 
 ## Next (owner's order, D16)
-1. F09 exam (it must also give verifiers a way to run mutation on one entry's changed files).
-2. F05 fixer for the two holes; then verify F05 on a fresh clone.
-3. Independent fresh-clone verification of F01, F02, F08 against the r2 checks; park F01's Warden parts.
-4. Review, break and verify F03 (#62), F04 (#59), F06 (#53); review and merge the F10 exam (#58).
-5. F07 builder (release claim/f07 first). Then F10 build, F11 exam and build.
+1. Owner approves #58, then #65 when its full run is recorded. Then F09 builder: ledger, property tests for privacy, guard
+   and path checks (receipt hashing waits for F06).
+2. F05: break #66, then fresh-clone verify and rule 3.
+3. F01, F02, F08: strengthen tests until rule 3 passes on each range, then flip (F01 parked for its Warden parts).
+4. F03, F04, F06: fixes and exam r3, then re-break and verify. F07: break #67, then verify.
+5. F10 build, then F11 exam and build.
 
 ## Decisions (lead, 2026-12-24)
 - D1 Claims: an entry is claimed by pushing the remote branch claim/fNN (git refuses a second push of an existing ref)
@@ -63,6 +93,48 @@ Rewritten, not appended. Last update: 2026-12-24, lead.
 - D16 (owner, 2026-12-24): owner-only parts (Warden patches, vault OS user, branch protection, CI settings) are
   parked, never waited for. Work order: F09 exam, F05 cheat holes, verify F01/F02/F08, review and break F03/F04/F06,
   F07, then the rest. Verification goes before new builds. Merges only through build/merge_pr.sh.
+- D17 (F03, CI and D2, 2026-12-26): builders may still add new test_*.py files, but a builder diff may not add or change
+  conftest.py, __init__.py or any pytest configuration (pytest.ini, setup.cfg/tox.ini [pytest], pyproject [tool.pytest*]);
+  the protected-path checker refuses them. CI (owner patch: .github/ is protected) first runs the base branch's own test
+  files as an explicit list in a separate pytest invocation, so a new test file cannot end or skip that run.
+- D18 (F04, 2026-12-26): "five seeds everywhere" includes North Star's funnel. The gate files stay untouched; product code
+  that counts an experiment as judged requires five seeds itself. An existing builder test that encodes three seeds is
+  replaced by the lead in its own commit (as D11).
+- D19 (F06, 2026-12-26): an accepted receipt verifies only when every commit after its candidate touches receipt paths
+  only. Any other change after the candidate fails verify.
+- D20 (2026-12-26): main now has branch protection (the `gates` check plus one approving review, admins included). Every
+  PR is opened by the owner's account and GitHub does not let an author approve their own PR, so the owner approves every
+  merge. The run never bypasses this (no --admin, no auto-merge, no second account). merge_pr.sh still does the merge once
+  the PR is approved. The lead posts the evidence on each PR so approval is quick.
+- D17a (2026-12-26): a product package may add or change its own __init__.py. Refused in builder diffs: conftest.py anywhere,
+  __init__.py under tests/ or at the repo root, pytest config anywhere, and (once #62 is merged) edits to tanishi/needs/.
+- D18 follow-up: '-cloud' tags are refused like ':cloud'. The lead moved the OBS2 North Star fixture to five seeds (29fa82c).
+- D19 follow-up: a PR that merges main after an accepted receipt has to publish again. Intended.
+- D21: the plain new test_*.py case was dropped from the F03 checker break test (75ec3a2); D17's separate base-test run covers
+  it and the F03 exam checks that run.
+- D22 (F05): a breaker test whose precondition asserts that a sabotage took effect may, after a fix that refuses the sabotage
+  before the parent runs it, be relaxed by the lead to "took effect, or refused as tamper before it ran". The safety
+  assertion never changes.
+- D23: tests and product never write the real ~/.tanishi. TanishiConfig resolves its default home when the config is built;
+  tests/conftest.py's autouse fixture sets TANISHI_HOME to the temp home (lead-authorised edit, own commit).
+- D24: facts saved with /remember are personal data and go only into prompts for local models (CLAUDE.md). A turn to a cloud
+  model carries no saved facts.
+- D23 amended: the conftest half is dropped. Setting TANISHI_HOME in tests/conftest.py breaks an examiner test
+  (test_open_db_default_is_home_tanishi_core_state_db) and decision 0007 item 8; the product fix in #73 alone closes the hole.
+- D25 (F03, CI): pytest steps in the owner patch run with `python -P`; the checker refuses new top-level modules (root or tests/)
+  that shadow pytest, _pytest, pluggy, the stdlib or an installed distribution. Non-shadowing helper modules under tests/ are
+  allowed (tests/arena/judge_fakes.py is fine).
+- D26 (extends D24): all personal memory stays on local models: /remember facts, core memory, dream-cycle context, AutoMemory
+  extraction. A cloud model, including a cloud-tagged Ollama model, gets none of it.
+- Merge note: #53/#69 and #59/#71 add duplicate GATE_BREAKS.md rows for the same exam gaps; keep one row per gap when merging.
+- D27 (2026-12-27): the suite clears DB_PATH and TANISHI_DB_PATH (tests/conftest.py, lead PR #78). Until it is on main every
+  agent runs tests with `env -u DB_PATH -u TANISHI_DB_PATH`.
+- D26 follow-up: the lead replaced two existing tests that expected personal memory in cloud prompts (0258601 on #67).
+- F02 rule-3 correction: the range had 105 unexplained survivors (not 7); #77 closes all of them.
+- D25 follow-ups: the F03 CI test steps use `if: !cancelled()` so they run after a checker refusal; the shadow rule judges every
+  new path level under tests/.
+- D28 (F10): after an accepted rehearsal candidate, later commits may touch only rehearsal/<turn_id>/ and rehearsal/README.md.
+- F11 scope: the root social-post drafts are deleted by the F11 builder (drafts, not documentation).
 
 ## Incidents
 - 2026-12-24: PR #38 was merged while its CI check was still pending (`gh pr checks --watch` returned early). The run then
@@ -75,10 +147,36 @@ Rewritten, not appended. Last update: 2026-12-24, lead.
   nothing was lost. Fix: every agent works only in its own scratch subfolder (field guide).
 - 2026-12-24: the F08 examiner squashed onto a moved origin/main and pushed a commit that reverted F01 files to its own
   branch, then force-pushed a clean commit with --force-with-lease minutes later. main was never affected.
+- 2026-12-26: round 1 of run_swarm.sh (20:12-20:46 IST) launched a full wave, then ended with exit 143 before writing
+  anything to main. Its agents' work survived because each pushed its own branch (#65, #66, #67, break/f03, break/f04,
+  break/f06, exam/f10) and left logs in their scratch folders; round 2 recovered it from there. Lesson: the lead writes
+  PROGRESS.md as soon as a wave's results exist, before starting the next.
+- 2026-12-27 01:00-01:06: **owner data incident.** The owner's shell exports DB_PATH (their real memory database,
+  /Users/jmishra/tanishi-private/db.sqlite). TanishiConfig reads it even when a test gives it a temp home, and the conftest
+  did not clear it, so agents' local test runs wrote test rows there (since at least 2026-12-26). The F07 fixer deleted the
+  rows it wrote and overwrote one core_memory row (user_location). Fix: D27, PR #78. Agents may not open that database.
+- 2026-12-27 00:57: an F03 regression test ran CI's install step locally and upgraded pip in the shared .venv to 26.3.1
+  (it reached PyPI). The test no longer runs install steps.
 
 ## Needs the owner
+- **Check your memory database** (/Users/jmishra/tanishi-private/db.sqlite): restore core_memory user_location from a backup
+  if it held a real value before 2026-12-27 01:05:34, and remove test rows from agents' runs (for example 'User has a bank
+  password' memories from 2026-12-26). What the F07 fixer removed is listed in
+  /private/tmp/claude-501/s/806252130016/scratchpad/fixer-f07b/removed_test_rows.json. Then approve #78 first.
+- **Approve PRs.** Main requires one approving review and you are the only one who can give it (D20). Each ready PR has
+  the evidence in its body or comments; approving lets build/merge_pr.sh merge it. Nothing reaches main otherwise, and
+  the run cannot finish. Ready now, in this order: #78 (owner database isolation, urgent), #68 (lead record), #58 (F10
+  exam), #65 (F09 exam), #69 (F06 r3), #71 (F04 r3), #72 (F05 r3), #70 (F03 r3), #74 (F07 r2), #76 (F11 exam), then
+  #73 (home isolation), #53 (F06), #59 (F04), #66 (F05 fix), #77 (F02 rule 3), #75 (F08 rule 3), #62 (F03), #67 (F07), then #79, #80, #81 (F10, in that order, merge commits). Each build PR has the
+  cross-check evidence in a lead comment. After each merge the lead merges main into the next PR, which re-runs CI.
+- Docker Desktop on this machine reports "Docker Desktop is unable to start". Tests that run model-written code in Docker fail
+  locally (tests/arena/practice/test_code_verifiers.py, test_redteam_ar2.py, tests/sandbox/test_redteam_sb1.py rt8).
+- Please check ~/.tanishi/screenshots for a stray 15-byte file screen_20261226_21*.jpg (content "fake-jpeg"): a breaker's test
+  may have written it through the isolation hole fixed by D23. Agents are not allowed to look there.
+- F03: apply build/owner-patches/F03-ci-exam-guard.patch (on agent/intake/f03) after #62 merges, and make the exam-guard
+  and gates checks required. Sub-check b10 needs the held-out folder owned by a second OS user (F03-heldout-second-user.md).
 - F01: apply build/owner-patches/F01-warden-spend-nan.patch and F01-warden-killswitch-honest.patch to
-  ~/Personal/tanishi-warden (each .md says how), then restart the Warden. F01 cannot pass until then (16/20 without).
+  ~/Personal/tanishi-warden (each .md says how), then restart the Warden. F01 cannot pass until then (r2 check: 33/37 without, 37/37 with them).
 - F05 open items: a background process left by a candidate could change the parent workspace and restore it within
   one call (needs process-level sandboxing); and parallel paid calls are each checked against the same remaining cap
   (F01, needs a Warden-side reservation).
