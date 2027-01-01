@@ -37,7 +37,7 @@ def env(tmp_path):
 
 def learn(ctx, *args):
     return subprocess.run([sys.executable, "-m", "tanishi.compiler.learn", *map(str, args)], env=ctx.env,
-                          cwd=ctx.home, capture_output=True, text=True, timeout=600)
+                          cwd=ctx.home, capture_output=True, text=True, timeout=600, check=False)
 
 
 def rows(ctx, sql):

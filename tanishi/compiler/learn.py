@@ -109,7 +109,7 @@ def _load_skill(conn, skill_id: str) -> l3.Skill | None:
 
 def _all_skills(conn) -> list[l3.Skill]:
     cols = ", ".join(l3.Skill.columns())
-    rows = conn.execute(f"SELECT {cols} FROM skills ORDER BY created_at, rowid").fetchall()  # noqa: S608
+    rows = conn.execute(f"SELECT {cols} FROM skills ORDER BY created_at, rowid").fetchall()
     return [l3.Skill.from_row(r) for r in rows]
 
 
@@ -126,7 +126,7 @@ def _save_state(conn, skill: l3.Skill, **changes: Any) -> l3.Skill:
     row = new.to_row()
     sets = ", ".join(f"{k} = :{k}" for k in row if k != "id")
     with conn:
-        conn.execute(f"UPDATE skills SET {sets} WHERE id = :id", row)  # noqa: S608 - column names from the record
+        conn.execute(f"UPDATE skills SET {sets} WHERE id = :id", row)
     return new
 
 
@@ -182,7 +182,7 @@ def _lesson(mission: dict[str, Any]) -> tuple[str, str, list[str]] | None:
 
 def _check_mission(mission: Any) -> dict[str, Any]:
     if not isinstance(mission, dict):
-        raise ValueError("a mission must be one JSON object")
+        raise TypeError("a mission must be one JSON object")
     for name in ("mission_id", "family"):
         if not isinstance(mission.get(name), str) or not mission[name].strip():
             raise ValueError(f"mission field {name!r} must be a non-blank string")
@@ -260,7 +260,7 @@ def _mission_from_core_state(mission_id: str) -> dict[str, Any]:
         if m is None:
             raise ValueError(f"no mission {mission_id!r} in the Core State")
         cols = ", ".join(l3.MissionStep.columns())
-        rows = conn.execute(f"SELECT {cols} FROM mission_steps WHERE mission_id = ? ORDER BY seq",  # noqa: S608
+        rows = conn.execute(f"SELECT {cols} FROM mission_steps WHERE mission_id = ? ORDER BY seq",
                             (mission_id,)).fetchall()
         steps, family, brain = [], "general", ""
         for row in rows:
@@ -525,7 +525,7 @@ def published() -> dict[str, Any]:
         skills = _all_skills(conn)
         cols = ", ".join(l3.SkillAttempt.columns())
         rows = [l3.SkillAttempt.from_row(r) for r in
-                conn.execute(f"SELECT {cols} FROM skill_attempts ORDER BY id").fetchall()]  # noqa: S608
+                conn.execute(f"SELECT {cols} FROM skill_attempts ORDER BY id").fetchall()]
     finally:
         conn.close()
     by_skill: dict[str, list[dict[str, Any]]] = {s.id: [] for s in skills}
