@@ -215,6 +215,9 @@ def test_takeover_fences_the_old_runner(world):
     a = world.start("run", "--until-idle", env={"TANISHI_RUNNER_PAUSE_AT": "after_act:1"})
     assert world.wait_stopped(a)
     (world.home / "runner.lock").unlink()  # a lost lock: the fence must protect the step
+    assert world.cmd("run", "--until-idle").returncode == 0  # A's lease is live: B must not take its step
+    assert world.db().execute("SELECT state FROM mission_steps WHERE seq=1").fetchone()[0] == "intent"
+    time.sleep(3.3)  # A's lease (3 s) runs out, and only then may B take over
     assert world.cmd("run", "--until-idle").returncode == 0
     assert_clean(world, mid)
     rows = [tuple(r) for r in world.db().execute("SELECT id, state, output, verification, fence FROM mission_steps")]
