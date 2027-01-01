@@ -3,7 +3,7 @@
 Read first, every session: this file, build/PROGRESS.md, build/FEATURES.json, build/CLAIMS.md, `git log --oneline -20 origin/main`.
 
 ## The finish line
-- build/FEATURES.json lists 11 entries. Each check is `python build/checks/run.py FNN`, which runs build/checks/fNN.py.
+- build/FEATURES.json lists 26 entries (F12 to F26 are Level 3, see build/l3/). Each check is `python build/checks/run.py FNN`, which runs build/checks/fNN.py.
 - An entry passes only when its check exits 0 on a fresh clone, run by an agent that did not build it.
 - The run ends when every entry passes or is parked under "Needs the owner" in build/PROGRESS.md. Nothing else ends it.
 
@@ -30,7 +30,8 @@ scripts/check_protected_paths.py, .github/. A diff touching these fails the entr
   build/graph.yaml, build/agents/, scripts/check_protected_paths.py): agents never edit them. A change there is written
   as a patch under build/owner-patches/ and parked for the owner.
 - Tests use a temp TANISHI_HOME. Never touch ~/.tanishi, data/db.sqlite or .env.
-- No real API spend: the cap is $0. Model-backed work uses local Ollama (gemma3:4b, gemma4:e4b are installed).
+- No real API spend: the cap is $0. Model-backed work uses local Ollama (gemma3:4b, gemma4:e4b are
+  installed), or the owner's Claude plan as "Her brain" in build/l3/SPRINT.md says.
 - Never connect to, signal or restart the live Warden (launchd com.tanishi.warden, com.tanishi.killswitch).
 - Push and PR with the owner account: `GH_TOKEN=$(gh auth token -u Jyotiraditya0709)`; the active gh account is read-only.
   For git push: `git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push`.
@@ -40,8 +41,12 @@ scripts/check_protected_paths.py, .github/. A diff touching these fails the entr
   moved. Never `gh pr merge` directly. (`gh pr checks --watch` can return while a check is pending.)
 - After a session ends, `build/run_swarm.sh` restarts the lead from build/RESUME.md.
 
+## Before you search
+- Code: the `tanishi-map` skill. Libraries, prices, statistics, agent mechanics: the `tanishi-reference` skill. Search the
+  repo or the web only for what they do not answer, and add the answer to the skill.
+
 ## Lessons so far
-- Scratch space: use only /private/tmp/claude-501/s/806252130016/scratchpad/<your role>-<entry>/ (e.g. breaker-f02/).
+- Scratch space: use only /private/tmp/tanishi-scratch/<your role>-<entry>/ (e.g. breaker-f02/).
   Never write or run a script from a shared scratch path, and never pass another agent's worktree to a script.
 - To bring your branch up to date, merge origin/main; never rebase or reset onto it after pushing. Force-push only your
   own branch, only with --force-with-lease, and say so in your handoff.

@@ -1,0 +1,41 @@
+{
+  "schema": "tanishi.mutation-ledger/v1",
+  "entries": [
+    {
+      "id": "d369ad5d5954",
+      "module": "tanishi/frontier/clustering.py",
+      "function": "main",
+      "before": "failed_calls = steps_from_events(events_on(args[0]))",
+      "after": "failed_calls = steps_from_events(events_on(args[ -1]))",
+      "verdict": "equivalent",
+      "reason": "main returns 2 before this line unless len(args) == 1, so args[0] and args[-1] are always the same day string handed to events_on"
+    },
+    {
+      "id": "8437e6515796",
+      "module": "tanishi/tools/filesystem.py",
+      "function": "search_files",
+      "before": "break",
+      "after": "continue",
+      "verdict": "equivalent",
+      "reason": "once len(results) >= max_results, every remaining name in this folder hits the same check again before anything is appended, so continue skips them all just as break leaves the loop; search_files then reaches the outer len(results) >= max_results break either way, and only the wasted iterations differ"
+    },
+    {
+      "id": "73ed1d5d8929",
+      "module": "tanishi/tools/windows_auto.py",
+      "function": "_run_program",
+      "before": "if stdin_text is not None and proc.stdin is not None:",
+      "after": "if stdin_text is not None or proc.stdin is not None:",
+      "verdict": "equivalent",
+      "reason": "_run_program asks for stdin=PIPE exactly when stdin_text is not None (else DEVNULL), and asyncio gives proc.stdin a stream only for PIPE, so proc.stdin is not None if and only if stdin_text is not None and the and/or forms always agree"
+    },
+    {
+      "id": "9c594525197a",
+      "module": "tanishi/tools/web_search.py",
+      "function": "_cache_lookup_fuzzy",
+      "before": "if best_dt is None or dt > best_dt:",
+      "after": "if best_dt is None or dt >= best_dt:",
+      "verdict": "accepted",
+      "reason": "the two differ only when two cache entries for the same normalized query carry the very same timestamp (dt == best_dt, to the microsecond): `>` keeps the first of them in file order, `>=` the last; both strings are content that was cached for this query, so F08 contract point 4 holds either way, entries with an older or newer dt are still ranked the same (tests/tools/test_web_search_cache_modes.py), and the cache file never leaves the machine"
+    }
+  ]
+}

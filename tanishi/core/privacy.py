@@ -44,3 +44,17 @@ def web_block_reason(action: str, config=None) -> str:
         return ""
     mode = reason.removesuffix(" is on")
     return f"{action} is unavailable in {mode}. Nothing was sent to the web."
+
+
+def is_cloud_model_tag(model: str | None) -> bool:
+    """True when an Ollama model name is one of Ollama's cloud models: the local daemon only relays the prompt to
+    ollama.com, so it is not a local model even when Ollama runs on 127.0.0.1 (D26). Ollama marks them in the tag
+    (`gpt-oss:120b-cloud`, `qwen3-coder:480b-cloud`, `minimax-m2:cloud`); a part of the name that is `cloud` or ends
+    in `-cloud` counts, whichever side of the colon it is on."""
+    parts = (model or "").strip().lower().split(":")
+    return any(p == "cloud" or p.endswith("-cloud") for p in parts)
+
+
+def is_local_model(model: str | None) -> bool:
+    """True when the named Ollama model runs on this machine: a name is given and it is not cloud-tagged."""
+    return bool((model or "").strip()) and not is_cloud_model_tag(model)

@@ -79,6 +79,10 @@ class DreamCycle:
 
             base = os.getenv("OLLAMA_BASE_URL", self.config.ollama_base_url).rstrip("/")
             model = os.getenv("OLLAMA_MODEL", self.config.ollama_model)
+            from tanishi.core.privacy import is_local_model
+
+            if not is_local_model(model):  # D26: past conversations are personal; a cloud-tagged model gets none
+                return None
             r = requests.post(
                 f"{base}/api/chat",
                 json={
@@ -152,11 +156,11 @@ class DreamCycle:
                 # Optional DB persistence into existing memories table.
                 if self.memory_manager is not None:
                     try:
-                        from tanishi.memory.manager import MemoryEntry
+                        from tanishi.memory.manager import MemoryEntry, new_memory_id
 
                         importance_map = {"high": 0.9, "medium": 0.6, "low": 0.3}
                         entry = MemoryEntry(
-                            id=f"dream_{int(datetime.now().timestamp()*1000)}",
+                            id=new_memory_id("dream"),
                             content=rec["content"],
                             category=rec["type"] if rec["type"] else "fact",
                             importance=importance_map.get(rec["importance"].lower(), 0.5),

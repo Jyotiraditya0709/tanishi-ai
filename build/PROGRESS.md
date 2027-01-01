@@ -1,6 +1,16 @@
 # Progress
 
-Rewritten, not appended. Last update: 2026-12-26, lead (run_swarm round 2).
+Rewritten, not appended. Last update: 2027-01-01, Level 3 setup (no agents ran; prepared for the owner in a Claude chat session).
+
+## Now: the 48-hour sprint (2027-01-01)
+- Order and scope: build/l3/SPRINT.md. F12 to F26 are added to FEATURES.json. Nothing in them is built.
+- This branch (agent/land/sprint) contains 20 of the 22 open PRs, merged from their GitHub heads: #78 #68 #58 #65 #69 #71 #72
+  #70 #74 #76 #73 #82, then #79 #53 #59 #66 #62 #77 #75 #67. agent/land/batch-a holds the first 12 alone.
+- Checked on this branch: every PR head is an ancestor, no protected path changed, lint clean with ruff 0.17.8, build graph
+  valid, F11's check exits 0 (run on Python 3.10). **The test suite has not been run on it. CI is the first full run.**
+- Left for the lead: #80, then #81; the unpushed test commits on local branches agent/judge/f04, agent/loop/f05-fix and
+  agent/strengthen/f01.
+- The section below is the state the swarm recorded on 27 December. Rewrite it after the landing.
 
 ## Where things stand (2026-12-27, 02:00 IST)
 - Merging needs the owner: one required approval on main (D20). Approve-ready PRs are listed under "Needs the owner".
@@ -135,6 +145,15 @@ Rewritten, not appended. Last update: 2026-12-26, lead (run_swarm round 2).
   new path level under tests/.
 - D28 (F10): after an accepted rehearsal candidate, later commits may touch only rehearsal/<turn_id>/ and rehearsal/README.md.
 - F11 scope: the root social-post drafts are deleted by the F11 builder (drafts, not documentation).
+- D29 (owner, 2027-01-01): all of F12 to F26 are built within 48 hours by many agents at once. "Built" is a status, never a
+  pass (build/l3/SPRINT.md). D16's work order is replaced by the sprint; its rule about parking owner-only parts stands.
+- D30 (2027-01-01): D20 ends when the owner sets required approvals on main to 0, which is what build/README.md step B1 says to
+  do, because GitHub does not let him approve PRs opened from his own account. Green `gates` and build/merge_pr.sh stay
+  required. While approvals are above 0, D20 stands. Agents never change branch protection.
+- D32 (owner, 2027-01-01): no API credits. Tanishi's brain is the owner's Claude subscription through `claude -p` for steps without
+  personal data, and Ollama for the rest (D24 and D26 stand). Rules: "Her brain" in build/l3/SPRINT.md.
+- D31 (2027-01-01): one agent writes the single Level 3 migration before any builder starts. Only the lead hands out a later
+  migration number.
 
 ## Incidents
 - 2026-12-24: PR #38 was merged while its CI check was still pending (`gh pr checks --watch` returned early). The run then

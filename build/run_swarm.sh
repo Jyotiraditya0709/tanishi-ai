@@ -4,8 +4,11 @@
 # Each round starts a fresh headless lead session (claude -p) whose /goal is to follow build/RESUME.md until
 # build/check_done.py exits 0. The loop ends when:
 #   - check_done.py exits 0 (every FEATURES entry passes or is parked): exit 0;
-#   - 3 rounds in a row change neither build/FEATURES.json nor build/PROGRESS.md on origin/main: exit 3;
-#   - 5 rounds in a row fail with an error that is not a usage limit: exit 4.
+#   - 3 rounds in a row change neither build/FEATURES.json nor build/PROGRESS.md on origin/main: exit 3 (during a sprint,
+#     a pushed branch also counts as progress, because merges may be waiting for the owner);
+#   - 5 rounds in a row fail with an error that is not a usage limit: exit 4;
+#   - $LOGS/sprint-deadline (epoch seconds, written by build/start_sprint.sh) has passed: exit 6, before a new round starts;
+#   - it gets INT or TERM (build/start_sprint.sh --stop): exit 130, once the running session has ended.
 # A usage limit is waited out (until the reset time it names, else with backoff) and is not counted as a round.
 # Logs go to $TANISHI_RUN_LOGS (default ~/Personal/tanishi-run-logs), outside the repo.
 #
@@ -25,15 +28,21 @@ if ! mkdir "$LOGS/lock" 2>/dev/null; then
 fi
 echo $$ > "$LOGS/lock/pid"
 trap 'rm -rf "$LOGS/lock"' EXIT
+trap 'log "stopped by the owner"; exit 130' INT TERM
 
 GOAL='/goal You are the lead of the Tanishi loop-closing run, started headless by build/run_swarm.sh after a session ended. Read build/RESUME.md first and follow it exactly. The goal is met only when `python build/check_done.py` exits 0: every entry in build/FEATURES.json on origin/main passes or is parked with evidence under "Needs the owner" in build/PROGRESS.md.'
+if [ -f "$LOGS/sprint-deadline" ]; then
+  GOAL="$GOAL It is also met when build/l3/SPRINT_REPORT.md is pushed to origin and \`date +%s\` prints a number above $(cat "$LOGS/sprint-deadline"), the sprint deadline."
+fi
 
 log() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*" | tee -a "$LOGS/run.log"; }
 nap() { local s=$(( $1 * SLEEP_SCALE )); log "waiting ${1}s"; [ "$s" -gt 0 ] && sleep "$s"; return 0; }
 
-state() {  # what counts as progress: the two files on origin/main
-  git -C "$REPO" fetch -q origin main 2>/dev/null
-  { git -C "$REPO" show origin/main:build/FEATURES.json; git -C "$REPO" show origin/main:build/PROGRESS.md; } 2>/dev/null | shasum | cut -c1-12
+state() {  # what counts as progress: the two files on origin/main; during a sprint, also any pushed branch
+  git -C "$REPO" fetch -q origin 2>/dev/null
+  { git -C "$REPO" show origin/main:build/FEATURES.json; git -C "$REPO" show origin/main:build/PROGRESS.md
+    [ -f "$LOGS/sprint-deadline" ] && git -C "$REPO" for-each-ref --format='%(objectname) %(refname)' refs/remotes/origin
+  } 2>/dev/null | shasum | cut -c1-12
 }
 
 paused_wait() {  # CLAUDE.md rule 4: build/.paused holding a future time means stop until then
@@ -53,6 +62,11 @@ PY
 )
   [ "${secs:-0}" -gt 0 ] && { log "build/.paused until $(cat "$f")"; nap "$secs"; }
   return 0
+}
+
+past_deadline() {
+  local d; d=$(cat "$LOGS/sprint-deadline" 2>/dev/null)
+  [[ "$d" =~ ^[0-9]+$ ]] && [ "$(date +%s)" -ge "$d" ]
 }
 
 classify() {  # prints: ok | limit <seconds to wait or 0> | error
@@ -95,6 +109,10 @@ log "run_swarm.sh started in $REPO (pid $$)"
 while true; do
   if python3 "$REPO/build/check_done.py" > "$LOGS/check_done.txt" 2>&1; then
     log "check_done.py exits 0: the run is finished"; cat "$LOGS/check_done.txt" | tee -a "$LOGS/run.log"; exit 0
+  fi
+  if past_deadline; then
+    log "the sprint deadline has passed: no new round. Read build/l3/SPRINT_REPORT.md. To go on without a deadline: rm '$LOGS/sprint-deadline'"
+    exit 6
   fi
   paused_wait
   round=$((round + 1))

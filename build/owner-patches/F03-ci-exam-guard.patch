@@ -1,0 +1,465 @@
+From ef83775f3cdbd6657027a5c4d12575d7f47996bd Mon Sep 17 00:00:00 2001
+From: Jyotiraditya Mishra <mishrajyotiraditya49@gmail.com>
+Date: Thu, 24 Dec 2026 04:54:18 +0530
+Subject: [PATCH] F03 (owner): run the protected-path and exam check from the
+ base branch
+
+- scripts/check_protected_paths.py: roles by branch name; builders may not change existing
+  tests, add, change or delete a conftest.py or pytest config anywhere (pytest.ini, .pytest.ini,
+  pytest.toml, tox.ini, setup.cfg, the [tool.pytest*] tables of any pyproject.toml) or an
+  __init__.py under tests/ or at the root (D17), or touch the gate, the held-out gate
+  tanishi/needs/, build/checks/, the held-out commitments or build/FEATURES.json; the protected
+  list is read from the base's build/graph.yaml and joined with the fixed list; git runs with
+  --no-replace-objects.
+- .github/workflows/exam-guard.yml: pull_request_target workflow that runs the base's
+  checker against the PR head (fetched, never checked out or run).
+- .github/workflows/ci.yml: the pull_request step runs the base's checker too; a new step
+  runs the base's own test files, named one by one, in a pytest run of their own before the
+  full suite (D17), and fails when pytest ends without writing its report.
+- D25: CI's pytest steps and the helper that reads the JUnit report run with python -P, so the
+  checkout is not first on sys.path (a top-level pytest.py the PR adds cannot stand in for
+  pytest); the checker refuses a builder's new top-level module or package, at the root or under
+  tests/, whose name shadows pytest, _pytest, pluggy, the stdlib or an installed distribution.
+
+Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthropic.com>
+---
+ .github/workflows/ci.yml         |  62 +++++++-
+ .github/workflows/exam-guard.yml |  42 +++++
+ scripts/check_protected_paths.py | 254 +++++++++++++++++++++++++++----
+ 3 files changed, 327 insertions(+), 31 deletions(-)
+ create mode 100644 .github/workflows/exam-guard.yml
+
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 052a6da..c1dc96f 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -22,9 +22,18 @@ jobs:
+           python -m pip install --upgrade pip
+           pip install -e . pytest ruff pyyaml hypothesis
+ 
++      # The checker runs as committed on the base branch, never the PR's copy. A PR that edits this step is still
++      # checked by .github/workflows/exam-guard.yml, which runs from the base branch.
+       - name: Protected paths
+         if: github.event_name == 'pull_request'
+-        run: python scripts/check_protected_paths.py --base origin/${{ github.base_ref }} --branch "${{ github.head_ref }}"
++        env:
++          HEAD_REF: ${{ github.head_ref }}
++          BASE_REF: ${{ github.base_ref }}
++        run: |
++          set -euo pipefail
++          checker="$(mktemp -d)/check_protected_paths.py"
++          git show "origin/${BASE_REF}:scripts/check_protected_paths.py" > "$checker"
++          python "$checker" --base "origin/${BASE_REF}" --branch "${HEAD_REF}"
+ 
+       - name: Build graph is valid
+         run: python build/orchestrator.py validate
+@@ -39,8 +48,57 @@ jobs:
+         run: |
+           ruff check build scripts tests $(ls -d tanishi/core_state tanishi/substrate tanishi/arena tanishi/observability tanishi/mirror 2>/dev/null)
+ 
++      # D17: the base's own test files first, named one by one in a run of their own, so a file the PR adds is
++      # never collected here and cannot end or skip this run. The checker already refuses a builder's conftest.py,
++      # __init__.py and pytest config, which pytest would still read. The report must exist and count every test,
++      # so a process that ends early with exit 0 (it never writes the report) is a failure too.
++      # D25: every python here runs with -P, so the checkout is not first on sys.path and a pytest.py (or json.py,
++      # xml/ ...) the PR adds cannot stand in for pytest or for what this helper imports. pyproject's pytest
++      # `pythonpath` still puts the checkout on the path, after pytest has loaded; the checker refuses new top-level
++      # modules that shadow the stdlib, pytest or an installed distribution.
++      # Both test steps run even when an earlier step (the checker) failed, so each defence reports on its own.
++      - name: Tests the base already had
++        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
++        env:
++          BASE_REF: ${{ github.base_ref }}
++          TANISHI_HOME: ${{ runner.temp }}/tanishi-home-base
++          TANISHI_CORE_STATE_DB: ${{ runner.temp }}/core_state-base.db
++        run: |
++          set -euo pipefail
++          python -P - "origin/${BASE_REF}" "${RUNNER_TEMP}/base-tests.xml" <<'PY'
++          import os
++          import re
++          import subprocess
++          import sys
++          import xml.etree.ElementTree as ET
++
++          base, report = sys.argv[1], sys.argv[2]
++          raw = subprocess.run(["git", "--no-replace-objects", "ls-tree", "-r", "-z", "--name-only", base, "--",
++                                "tests"], check=True, capture_output=True).stdout
++          files = [n for n in raw.decode("utf-8", "surrogateescape").split("\0")
++                   if re.search(r"(^|/)(test_[^/]*|[^/]*_test)\.py$", n)]
++          if not files:
++              sys.exit("the base branch has no test files")
++          if os.path.exists(report):
++              os.remove(report)
++          code = subprocess.run([sys.executable, "-P", "-m", "pytest", "-q", "-p", "no:cacheprovider",
++                                 f"--junitxml={report}", "--", *files], stdin=subprocess.DEVNULL).returncode
++          if code != 0:
++              sys.exit(code)
++          if not os.path.exists(report):
++              sys.exit("pytest exited 0 without writing its report: the run ended early")
++          root = ET.parse(report).getroot()
++          suites = [root] if root.tag == "testsuite" else list(root.iter("testsuite"))
++          total = sum(int(s.get("tests", 0)) for s in suites)
++          bad = sum(int(s.get("failures", 0)) + int(s.get("errors", 0)) for s in suites)
++          print(f"base tests: {len(files)} files, {total} tests, {bad} failed or errored")
++          sys.exit(0 if total > 0 and bad == 0 else 1)
++          PY
++
+       - name: Tests
++        if: ${{ !cancelled() }}
+         env:
+           TANISHI_HOME: ${{ runner.temp }}/tanishi-home
+           TANISHI_CORE_STATE_DB: ${{ runner.temp }}/core_state.db
+-        run: python -m pytest -q
++        # D25: -P, so a module the PR adds at the top of the checkout cannot stand in for pytest.
++        run: python -P -m pytest -q
+diff --git a/.github/workflows/exam-guard.yml b/.github/workflows/exam-guard.yml
+new file mode 100644
+index 0000000..5ae7254
+--- /dev/null
++++ b/.github/workflows/exam-guard.yml
+@@ -0,0 +1,42 @@
++name: exam-guard
++
++# The protected-path and exam check, run from the base branch. pull_request_target runs this file as it is on the
++# base branch, so a PR cannot edit, delete or skip it; the checker it runs comes from a checkout of the base too.
++# The PR's commits are only fetched and diffed, never checked out or executed, so the base's context is safe here.
++on:
++  pull_request_target:
++    types: [opened, synchronize, reopened, edited]
++
++permissions:
++  contents: read
++
++jobs:
++  exam-guard:
++    runs-on: ubuntu-latest
++    steps:
++      - name: Check out the base branch (the trusted checker)
++        uses: actions/checkout@v4
++        with:
++          ref: ${{ github.base_ref }}
++          path: trusted
++          fetch-depth: 0
++          persist-credentials: false
++
++      - uses: actions/setup-python@v5
++        with:
++          python-version: "3.12"
++
++      - name: Install
++        run: python -m pip install pyyaml
++
++      - name: Protected paths and exam material (checker from the base branch)
++        env:
++          PR_NUMBER: ${{ github.event.pull_request.number }}
++          HEAD_REF: ${{ github.head_ref }}
++          BASE_REF: ${{ github.base_ref }}
++        run: |
++          set -euo pipefail
++          cd trusted
++          git fetch --no-tags --quiet origin "+refs/pull/${PR_NUMBER}/head:refs/tanishi/pr-head"
++          python scripts/check_protected_paths.py --repo . --base "origin/${BASE_REF}" --head refs/tanishi/pr-head \
++            --branch "${HEAD_REF}"
+diff --git a/scripts/check_protected_paths.py b/scripts/check_protected_paths.py
+index 5ebc69f..2df2450 100755
+--- a/scripts/check_protected_paths.py
++++ b/scripts/check_protected_paths.py
+@@ -1,70 +1,266 @@
+ #!/usr/bin/env python3
+-"""Fail when an agent branch changes a protected path.
++"""Fail when an agent branch's diff changes what it may not change.
+ 
+-    python scripts/check_protected_paths.py --base origin/main --branch agent/core/cs1
++    python scripts/check_protected_paths.py --base origin/main --branch agent/core/cs1 [--head HEAD] [--repo .]
+ 
+-Protected paths are read from build/graph.yaml. Any branch whose name starts with agent/
+-may not add, edit, move or delete a file under them. Other branches pass here and are
+-held for the owner's review by CODEOWNERS instead.
++The diff is `git diff base...head` (what the branch changed since it left the base), with renames split into a
++delete and an add, so a move is an edit of both paths. Roles come from the branch name:
++
++- owner: any branch outside agent/. Nothing is refused here; CODEOWNERS review applies.
++- every agent/* branch (builders, examiners agent/exam/*, the lead agent/lead/*): may not add, edit, move or
++  delete anything under a protected path.
++- builders (agent/* except agent/exam/* and agent/lead/*) also may not touch the exam material: edit, delete,
++  rename or change the mode of a file under tests/ that exists on the base (adding a new test_*.py file is allowed,
++  decisions D2 and D17), add a symlink under tests/, add, change or delete a conftest.py or a pytest config file
++  anywhere (SUITE_CONFIG, and the [tool.pytest*] tables of any pyproject.toml) or an __init__.py under tests/ or at
++  the repo root, or touch the gate, the held-out gate tanishi/needs/, the checks, the held-out commitments or the
++  feature list (EXAM_PATHS); or add a new top-level module or package, at the repo root or under tests/, whose
++  name shadows pytest, _pytest, pluggy, a stdlib module or an installed distribution's top-level module (D25).
++
++Why (D17): pytest reads conftest.py and its config, and imports the __init__.py of every package a collected test
++file sits in, before any test runs, so a new one can end the run with exit 0 or drop the existing tests. A new plain
++test file cannot do that to CI's first test run, which names the base's own test files explicitly. A product
++package's __init__.py (tanishi/...) is product code like any other module and stays open to builders.
++
++Why (D25): the repo root is on sys.path in CI's test runs (pyproject's pytest `pythonpath`), and pytest puts the
++directories of test files under tests/ on it too, so a new json.py there is what a later `import json` gets. CI's
++pytest steps run with `python -P`, so pytest itself is never taken from the checkout; this rule keeps the rest of
++what those runs import (the stdlib, pytest's own dependencies, installed packages) from being replaced. A new helper
++under tests/ with a name of its own (tests/arena/judge_fakes.py) is fine.
++
++Nothing the branch carries can change what is checked. The protected list is build/graph.yaml's `protected_paths`
++*as committed on the base* (read with `git show`, never from the working tree), joined with the fixed list below,
++so an emptied or replaced list in the PR changes nothing. In CI this file itself runs from a checkout of the base
++branch (.github/workflows/exam-guard.yml, a pull_request_target workflow), so a PR that rewrites or deletes it,
++or removes the step from ci.yml, is still checked by the base's copy.
+ """
+ 
+ from __future__ import annotations
+ 
+ import argparse
++import posixpath
+ import subprocess
+ import sys
+ from pathlib import Path
+ 
+-import yaml
+-
+ ROOT = Path(__file__).resolve().parent.parent
+ FALLBACK = ["constitution/", "warden/", "vault/", "reality/", "builder_vault/", "tanishi/guard/",
+             ".github/", "CLAUDE.md", "build/graph.yaml", "build/agents/", "scripts/check_protected_paths.py"]
++# The exam: what decides whether an entry passes. Builders never change it (build/FIELD_GUIDE.md).
++EXAM_PATHS = ["build/checks/", "build/HELDOUT_COMMITMENTS.json", "build/FEATURES.json",
++              "tanishi/observability/causal.py", "tanishi/observability/attribution.py", "tanishi/needs/",
++              ".github/"]
++TESTS = "tests/"
++# Files that decide how the suite runs, wherever they sit: a new one can skip or rewrite every test (D17).
++SUITE_CONFIG = {"conftest.py", "pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml", "tox.ini", "setup.cfg"}
++# A package marker pytest imports while it collects the tests: under tests/, or at the root above them.
++TEST_PACKAGE = "__init__.py"
++PYPROJECT = "pyproject.toml"
++LINK_MODES = {"120000", "160000"}  # symlink, submodule
++# D25: import names a new top-level module or package may not take, on top of the stdlib's and those of every
++# distribution installed for this interpreter. Fixed, because exam-guard runs this with only PyYAML installed:
++# pytest and what it loads, the tools CI installs, and the start-up hooks.
++SHADOW_FIXED = {"pytest", "_pytest", "pluggy", "py", "iniconfig", "packaging", "exceptiongroup", "tomli", "colorama",
++                "pygments", "hypothesis", "_hypothesis_pytestplugin", "_hypothesis_globals",
++                "_hypothesis_ftz_detector", "sortedcontainers", "attr", "attrs", "yaml", "_yaml", "ruff", "mypy",
++                "pip", "setuptools", "pkg_resources", "_distutils_hack", "wheel", "sitecustomize",
++                "usercustomize", "tanishi"}
++# What Python imports a file as: name.py, name.pyc, name.cpython-312-x86_64-linux-gnu.so, name.abi3.so, ...
++MODULE_SUFFIXES = (".py", ".pyc", ".pyo", ".pyw", ".pyd", ".so")
++
++
++def git(repo: Path, *args: str) -> str:
++    return subprocess.run(["git", "--no-replace-objects", "-C", str(repo), *args], text=True, capture_output=True,
++                          check=True, encoding="utf-8", errors="surrogateescape").stdout
++
++
++def role(branch: str) -> str:
++    if not branch.startswith("agent/"):
++        return "owner"
++    if branch.startswith("agent/exam/"):
++        return "examiner"
++    if branch.startswith("agent/lead/"):
++        return "lead"
++    return "builder"
++
+ 
++def protected_paths(repo: Path | None = None, base: str | None = None) -> list[str]:
++    """build/graph.yaml's protected_paths on `base` (or, with no base, in this checkout), joined with FALLBACK.
+ 
+-def protected_paths() -> list[str]:
++    A missing, broken or emptied list never opens the gate: the fixed list always applies."""
++    listed: list[str] = []
+     try:
+-        graph = yaml.safe_load((ROOT / "build" / "graph.yaml").read_text())
+-        return list(graph.get("protected_paths") or FALLBACK)
+-    except (OSError, yaml.YAMLError, AttributeError, TypeError):  # a broken graph must not open the gate
+-        return FALLBACK
++        import yaml
+ 
++        if base is not None:
++            text = git(repo or ROOT, "show", f"{base}:build/graph.yaml")
++        else:
++            text = (ROOT / "build" / "graph.yaml").read_text()
++        graph = yaml.safe_load(text)
++        listed = [p for p in (graph.get("protected_paths") or []) if isinstance(p, str) and p.strip()]
++    except (OSError, ImportError, subprocess.CalledProcessError, AttributeError, TypeError, ValueError):
++        listed = []
++    except Exception:  # noqa: BLE001 - yaml.YAMLError and anything else: the fixed list still applies
++        listed = []
++    return list(dict.fromkeys([*listed, *FALLBACK]))
+ 
+-def changed_files(base: str) -> list[str]:
+-    out = subprocess.run(["git", "diff", "--name-status", "-M", f"{base}...HEAD"],
+-                         cwd=ROOT, text=True, capture_output=True, check=True).stdout
+-    files: list[str] = []
+-    for line in out.splitlines():
+-        parts = line.split("\t")
+-        files.extend(parts[1:])  # renames list both old and new paths
+-    return files
++
++def changes(repo: Path, base: str, head: str) -> list[tuple[str, str, str, str]]:
++    """[(status, path, old mode, new mode)] for `base...head`, renames and copies split into delete plus add."""
++    raw = git(repo, "diff", "--raw", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", f"{base}...{head}")
++    fields = raw.split("\0")
++    out = []
++    i = 0
++    while i < len(fields) - 1:
++        meta = fields[i]
++        if not meta.startswith(":"):
++            i += 1
++            continue
++        old_mode, new_mode, _old, _new, status = meta[1:].split(" ", 4)
++        out.append((status[:1], fields[i + 1], old_mode, new_mode))
++        i += 2
++    return out
++
++
++def changed_files(base: str, repo: Path | None = None, head: str = "HEAD") -> list[str]:
++    return [path for _s, path, _o, _n in changes(repo or ROOT, base, head)]
++
++
++def _under(path: str, prefix: str) -> bool:
++    return path == prefix.rstrip("/") or (prefix.endswith("/") and path.startswith(prefix))
+ 
+ 
+ def violations(files: list[str], protected: list[str]) -> list[str]:
+     bad = []
+     for f in files:
+         for p in protected:
+-            if f == p.rstrip("/") or (p.endswith("/") and f.startswith(p)):
++            if _under(f, p):
+                 bad.append(f)
+                 break
+     return bad
+ 
+ 
++def _on_base(repo: Path, base: str, path: str) -> bool:
++    return subprocess.run(["git", "--no-replace-objects", "-C", str(repo), "cat-file", "-e", f"{base}:{path}"],
++                          capture_output=True, check=False).returncode == 0
++
++
++def _pytest_tables(repo: Path, rev: str, path: str) -> object:
++    """The [tool.pytest*] tables of `path` at `rev` ({} when the file or the tables are absent).
++
++    Raises ValueError when the file is there but cannot be read as TOML: then nobody can show the tables are equal."""
++    if not _on_base(repo, rev, path):
++        return {}
++    try:
++        import tomllib
++    except ImportError as e:  # Python < 3.11: fail closed
++        raise ValueError("tomllib is not available") from e
++    try:
++        data = tomllib.loads(git(repo, "cat-file", "blob", f"{rev}:{path}"))
++    except (subprocess.CalledProcessError, tomllib.TOMLDecodeError) as e:
++        raise ValueError(str(e)) from e
++    tool = data.get("tool")
++    if not isinstance(tool, dict):
++        return {}
++    return {k: v for k, v in tool.items() if k.startswith("pytest")}
++
++
++def _pytest_config_changed(repo: Path, base: str, head: str, path: str) -> bool:
++    try:
++        return _pytest_tables(repo, base, path) != _pytest_tables(repo, head, path)
++    except ValueError:
++        return True
++
++
++def shadowed_names() -> frozenset[str]:
++    """Casefolded import names a new top-level module may not take (D25)."""
++    names = set(SHADOW_FIXED) | set(sys.stdlib_module_names) | set(sys.builtin_module_names)
++    try:
++        from importlib.metadata import packages_distributions
++
++        names.update(packages_distributions())
++    except Exception:  # noqa: BLE001, S110 - unreadable metadata: the fixed and stdlib names still apply
++        pass
++    return frozenset(n.casefold() for n in names if n)
++
++
++def _import_name(component: str, is_dir: bool) -> str | None:
++    if is_dir:  # a package, or a namespace portion that merges into one of that name
++        return component
++    if component.endswith(MODULE_SUFFIXES):
++        return component.split(".", 1)[0]
++    return None
++
++
++def shadowing(repo: Path, base: str, path: str, names: frozenset[str]) -> str | None:
++    """The shadowing import name an added `path` creates at the top of a sys.path entry, or None.
++
++    The repo root: its first component. Under tests/: every level, since pytest puts the directory of each test
++    file on sys.path. Only names new on the base count, so existing directories (tests/arena/, tanishi/) are fine."""
++    parts = path.split("/")
++    levels = range(1, len(parts)) if parts[0] == TESTS.rstrip("/") else range(1)
++    for i in levels:
++        name = _import_name(parts[i], i < len(parts) - 1)
++        if name and name.casefold() in names and not _on_base(repo, base, "/".join(parts[: i + 1])):
++            return name
++    return None
++
++
++def exam_violations(repo: Path, base: str, diff: list[tuple[str, str, str, str]], head: str = "HEAD") -> list[str]:
++    """What a builder's diff does to the exam, one line per offending path."""
++    bad = []
++    names = shadowed_names()
++    for status, path, _old_mode, new_mode in diff:
++        shadow = shadowing(repo, base, path, names) if status == "A" else None
++        name = posixpath.basename(path)
++        exam = next((p for p in EXAM_PATHS if _under(path, p)), None)
++        if exam:
++            bad.append(f"{path}: exam material ({exam})")
++        elif name in SUITE_CONFIG:
++            bad.append(f"{path}: {name} decides how the test suite runs")
++        elif name == TEST_PACKAGE and (path == name or path.startswith(TESTS)):
++            bad.append(f"{path}: pytest imports it while collecting the tests, before any test runs")
++        elif name == PYPROJECT and _pytest_config_changed(repo, base, head, path):
++            bad.append(f"{path}: its [tool.pytest*] tables decide how the test suite runs")
++        elif shadow:
++            bad.append(f"{path}: a new top-level module or package '{shadow}' shadows pytest, the stdlib or an "
++                       "installed package in CI's test runs (D25)")
++        elif path.startswith(TESTS):
++            if status != "A" or _on_base(repo, base, path):
++                bad.append(f"{path}: an existing test may not be changed, moved or deleted")
++            elif new_mode in LINK_MODES:
++                bad.append(f"{path}: a new test may not be a link")
++    return bad
++
++
+ def main() -> int:
+     ap = argparse.ArgumentParser()
+-    ap.add_argument("--base", required=True)
+-    ap.add_argument("--branch", required=True)
++    ap.add_argument("--base", required=True, help="the base ref (origin/main)")
++    ap.add_argument("--branch", required=True, help="the PR's head branch name")
++    ap.add_argument("--head", default="HEAD", help="the commit to check (default HEAD)")
++    ap.add_argument("--repo", default=None, help="the git checkout holding both (default: the current directory)")
+     args = ap.parse_args()
+-    if not args.branch.startswith("agent/"):
++    who = role(args.branch)
++    if who == "owner":
+         print(f"{args.branch}: not an agent branch; CODEOWNERS review applies.")
+         return 0
+-    bad = violations(changed_files(args.base), protected_paths())
++    repo = Path(args.repo) if args.repo else Path.cwd()
++    try:
++        base = git(repo, "rev-parse", "--verify", f"{args.base}^{{commit}}").strip()
++        head = git(repo, "rev-parse", "--verify", f"{args.head}^{{commit}}").strip()
++        diff = changes(repo, base, head)
++    except (OSError, subprocess.CalledProcessError) as e:
++        print(f"Cannot compute the diff {args.base}...{args.head}: {getattr(e, 'stderr', e)}")
++        return 2
++    bad = [f"{f}: protected path" for f in violations([p for _s, p, _o, _n in diff], protected_paths(repo, base))]
++    if who == "builder":
++        bad += exam_violations(repo, base, diff, head)
+     if bad:
+-        print("Agent branch touches protected paths:")
+-        for f in bad:
+-            print("  ", f)
++        print(f"{args.branch} ({who}) changes what it may not:")
++        for line in bad:
++            print("  ", line)
+         return 1
+-    print("No protected paths touched.")
++    print(f"{args.branch} ({who}): no protected path or exam material touched ({len(diff)} paths changed).")
+     return 0
+ 
+ 
+-- 
+2.50.1 (Apple Git-155)
+

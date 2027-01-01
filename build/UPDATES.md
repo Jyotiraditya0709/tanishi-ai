@@ -2,6 +2,12 @@
 
 Newest first. One short entry after each merged entry, written for the owner, without jargon.
 
+## 2027-01-01: the 48-hour sprint is ready to start
+- Level 3 is now 15 jobs, F12 to F26. The plan is to build all of them in 48 hours. None is built yet.
+- 20 of your 22 waiting pull requests are combined into one, so one green check and one merge can land them.
+- Agents now get a map of the code and checked notes on the tools they need, so they do not search for the same things again.
+- Some proofs take longer than the building. Running for 30 days takes 30 days.
+
 ## 2026-12-27: a privacy slip, fixed, and most builds now pass their exams
 - Your shell tells programs where your real Tanishi memory lives. Some agents' tests followed that pointer and wrote test
   notes into your real memory. One overwrote where you live. A fix is ready (#78); please approve it first, and check that

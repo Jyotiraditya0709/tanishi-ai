@@ -14,16 +14,15 @@ Examples of what she auto-learns:
 
 import json
 import re
-from datetime import datetime
-from typing import Optional
+from collections.abc import Awaitable, Callable
 
-from tanishi.config.models import CLAUDE_DEFAULT
-from tanishi.core.privacy import cloud_block_reason
-from tanishi.core.spend_gate import paid_create
-from tanishi.memory.manager import MemoryManager, MemoryEntry
+from tanishi.memory.manager import MemoryEntry, MemoryManager, new_memory_id
+
+# `local_chat(prompt)`: the local model's reply to one prompt, or None when there is no local model to ask.
+LocalChat = Callable[[str], Awaitable[str | None]]
 
 
-# Prompt that Claude uses to extract facts from conversation
+# Prompt the local model uses to extract facts from conversation
 EXTRACTION_PROMPT = """Analyze this conversation exchange and extract any personal facts, preferences, events, relationships, or important information that should be remembered about the user.
 
 USER said: {user_message}
@@ -53,11 +52,17 @@ class AutoMemory:
 
     After each exchange, analyzes the conversation and stores
     any new facts without the user needing to use /remember.
+
+    The exchange is personal memory (D26): the user's words, and a reply that may quote facts saved with /remember.
+    So extraction runs on the local model only (`local_chat`, usually `TanishiBrain.local_model_reply`), and is
+    skipped when there is none. It never goes to a cloud model: `claude_client` is accepted so older callers keep
+    working, and is never used.
     """
 
-    def __init__(self, memory: MemoryManager, claude_client=None):
+    def __init__(self, memory: MemoryManager, claude_client=None, local_chat: LocalChat | None = None):
         self.memory = memory
-        self.claude_client = claude_client
+        self.claude_client = claude_client  # never called (D26); kept for the old signature
+        self.local_chat = local_chat
         self.enabled = True
         self._extraction_count = 0
 
@@ -65,17 +70,13 @@ class AutoMemory:
         self,
         user_message: str,
         assistant_response: str,
-        model: str = CLAUDE_DEFAULT,
+        model: str = "",
     ) -> list[MemoryEntry]:
         """
         Analyze a conversation exchange and auto-store any facts.
-        Returns list of newly stored memories.
+        Returns list of newly stored memories. `model` is ignored: the local model is the only one asked.
         """
-        if not self.enabled or not self.claude_client:
-            return []
-
-        # The extractor is a cloud model: in privacy or offline mode nothing is learned automatically.
-        if cloud_block_reason():
+        if not self.enabled or self.local_chat is None:
             return []
 
         # Skip very short exchanges (greetings, etc.)
@@ -92,21 +93,11 @@ class AutoMemory:
                 assistant_response=assistant_response[:500],
             )
 
-            # F01: a paid call like any other, so the spend cap, the kill switch and a down Warden all apply
-            # (a refused check raises SpendRefused, below, and nothing is paid for or learned).
-            response = await paid_create(
-                self.claude_client,
-                model=model,
-                max_tokens=500,
-                messages=[{"role": "user", "content": prompt}],
-            )
+            reply = await self.local_chat(prompt)
+            if not reply:
+                return []
 
-            raw = response.content[0].text.strip()
-
-            # Clean up potential markdown wrapping
-            raw = raw.strip("`").strip()
-            if raw.startswith("json"):
-                raw = raw[4:].strip()
+            raw = _json_array_text(reply)
 
             facts = json.loads(raw)
 
@@ -127,7 +118,7 @@ class AutoMemory:
                 if is_duplicate:
                     continue
 
-                entry_id = f"auto_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{self._extraction_count}"
+                entry_id = new_memory_id("auto")
                 self._extraction_count += 1
 
                 entry = MemoryEntry(
@@ -182,3 +173,13 @@ class AutoMemory:
                     if not existing:
                         self.memory.set_core(key, value)
                     break
+
+
+def _json_array_text(reply: str) -> str:
+    """The JSON array in a model's reply: without a markdown fence, from the first '[' to the last ']'."""
+    raw = reply.strip()
+    fence = re.search(r"```(?:json)?\s*([\s\S]*?)```", raw, re.IGNORECASE)
+    if fence:
+        raw = fence.group(1).strip()
+    start, end = raw.find("["), raw.rfind("]")
+    return raw[start:end + 1] if 0 <= start < end else raw
