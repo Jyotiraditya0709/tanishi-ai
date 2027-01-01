@@ -48,6 +48,7 @@ from tanishi.needs import records as need_records
 from tanishi.publisher import receipt as fmt
 from tanishi.publisher._git import ObjectStore
 from tanishi.publisher.rerun import ollama_digest
+from tanishi.sandbox.backends import SandboxUnavailable, pick_loopback_backend
 
 KIND = "rehearsal"
 ACTOR = "rehearsal"
@@ -418,6 +419,11 @@ def run_turn(
         endpoint = parse_endpoint(os.environ.get(judge_mod.ENDPOINT_ENV))
     except EndpointError as e:
         raise UsageError(str(e)) from None
+    try:
+        pick_loopback_backend(trusted=True)  # the executor reaches the local model only through this grant
+    except SandboxUnavailable as e:
+        raise UsageError(f"this machine cannot isolate the executor with a loopback grant, so no attempt could be "
+                         f"graded and nothing is started: {e}") from None
     try:
         digest = ollama_digest(model, base_url=endpoint.url)
     except Exception as e:  # noqa: BLE001 - no model server: nothing can be judged, so nothing is started
