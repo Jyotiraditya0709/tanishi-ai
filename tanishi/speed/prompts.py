@@ -15,6 +15,9 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 
+from tanishi.brains import claude_plan
+
+SYSTEM = claude_plan._SYSTEM  # F14's system text: the baseline's, unchanged
 TECHNIQUES = ("caching", "parallel", "clearing", "routing")
 STRONG = "sonnet"
 CHEAP = "haiku"
