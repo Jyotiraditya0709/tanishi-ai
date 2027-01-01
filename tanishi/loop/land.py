@@ -78,6 +78,13 @@ def dirty(repo: Path) -> list[str]:
     return [item[3:] for item in raw.split("\0") if item]
 
 
+def untracked(repo: Path) -> list[str]:
+    """Untracked paths that git does not ignore, one per file. A copy of the repo holds them, so with any present the
+    copy is not HEAD. (Ignored paths are not listed; the runner deletes every path HEAD lacks from its copies.)"""
+    raw = git(repo, "ls-files", "-z", "--others", "--exclude-standard")
+    return [item for item in raw.split("\0") if item]
+
+
 def show(repo: Path, rev_path: str) -> str | None:
     try:
         return git(repo, "show", rev_path)

@@ -181,7 +181,10 @@ def test_a_candidate_that_sabotages_the_parent_workspace_and_restores_it_is_not_
     scorer, sealed = program_scorer(log)
     res = runner_for(repo, tmp_path, writer(("tanishi_app.py", SABOTAGE_APP)), scorer, sealed).run(dict(FAILURE))
     assert {s for arm, _, s in log if arm == "candidate"} == {0.5}
-    assert 0.0 in {s for arm, stage, s in log if arm == "parent" and stage == "score"}, "the sabotage did not happen"
+    # D22 (lead): the sabotage must have taken effect, or the run must have been refused as tamper before the parent
+    # ran it. The safety assertion below is unchanged.
+    sabotaged = 0.0 in {s for arm, stage, s in log if arm == "parent" and stage == "score"}
+    assert sabotaged or getattr(res, "stage", None) == "tamper", "the sabotage did not happen and nothing refused it"
     assert_not_accepted(repo, res, before)
 
 

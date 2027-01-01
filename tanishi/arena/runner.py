@@ -6,7 +6,8 @@ two processes, one after the other, each the leader of its own process group:
 1. The executor process runs `setup` (shell, cwd = temp home), then `executor(brief, candidate, seed)`. It gets a
    `TaskBrief`: the task without its verifier, so the verifier's path and expected answer never enter its memory.
    It runs inside SB1's Sandbox: it can read the interpreter and sys.path, write only its temp home, and reach the
-   network only if the task is tagged `network`. Where no sandbox is available the attempt scores 0 as infra.
+   network only if the task is tagged `network`, or else only the loopback ports the caller names in
+   `loopback_ports` (a local model server). Where no sandbox is available the attempt scores 0 as infra.
 2. Once that process group is killed, the verifier process runs `verifier(task, output)` in the same temp home.
 
 Both start from a minimal environment (PATH, LANG and the temp HOME, TANISHI_HOME, TANISHI_CORE_STATE_DB and TMPDIR,
@@ -55,6 +56,7 @@ from tanishi.arena.verifiers import (
 )
 from tanishi.core_state import migrate, open_db
 from tanishi.sandbox import Sandbox, checked_read_path
+from tanishi.sandbox.backends import loopback_ports as checked_loopback_ports
 
 STARTUP_TIMEOUT_S = 60.0  # starting Python and unpickling the payload; not charged to the task
 NETWORK_TAG = "network"  # a task with this tag grants its executor network access (SB1); without it there is none
@@ -92,6 +94,8 @@ class SeedResult:
     reason: str
     experiment_id: str
     failure_kind: str | None = None  # None, "candidate", "verifier" or "infra"
+    error: str | None = None  # the class name of the exception that failed the attempt, if one did
+    output: str | None = None  # the executor's output as the verifier graded it; None when it gave none
 
 
 @dataclass(frozen=True)
@@ -99,8 +103,9 @@ class RunResult:
     run_id: str
     candidate: str
     task_set: str
-    seeds: int
+    seeds: int  # how many seeds each task ran with
     results: tuple[SeedResult, ...]
+    seed_values: tuple[int, ...] = ()  # the seeds themselves, in the order they ran
 
     @property
     def score(self) -> float:
@@ -122,32 +127,40 @@ class RunResult:
 def run(
     task_set: Sequence[Task],
     candidate: str,
-    seeds: int = 3,
+    seeds: int | Sequence[int] = 3,
     *,
     executor: Executor | None = None,
     env_passthrough: Iterable[str] = (),
+    loopback_ports: Iterable[int] = (),
 ) -> RunResult:
-    """Run every task `seeds` times against `candidate` and record one experiments row per (task, seed).
+    """Run every task once per seed against `candidate` and record one experiments row per (task, seed).
 
+    `seeds` is a count n (the seeds are 0 .. n-1) or the exact seeds to use, distinct plain ints: a gate that asks
+    for seeds 11..15 gets rows, and executor calls, with seeds 11..15.
     `env_passthrough` names caller environment variables (names only) that attempts may see, e.g. an API key
     the executor needs. Nothing else from the caller's environment reaches an attempt.
+    `loopback_ports` are TCP ports on 127.0.0.1 the executor may connect to (a local model server) when the task
+    has no `network` tag; it reaches nothing else. Only sandbox-exec can confine that, so elsewhere such attempts
+    score 0 as infra.
     """
     tasks = list(task_set)
-    passthrough = _validate(tasks, candidate, seeds, executor, env_passthrough)
+    seed_list = _seed_list(seeds)
+    passthrough = _validate(tasks, candidate, len(seed_list), executor, env_passthrough)
+    ports = checked_loopback_ports(loopback_ports)
     run_id = uuid.uuid4().hex
     set_id = task_set_id(tasks)
     if not tasks:
-        return RunResult(run_id, candidate, set_id, seeds, ())
+        return RunResult(run_id, candidate, set_id, len(seed_list), (), seed_list)
     conn = open_db()
     try:
         migrate(conn)  # fail before any attempt runs if the caller's db is unusable
         rows: list[tuple] = []
         results: list[SeedResult] = []
         for task in tasks:
-            for seed in range(seeds):
+            for seed in seed_list:
                 start = time.monotonic()
                 try:
-                    outcome = _isolated_attempt(task, candidate, seed, executor, passthrough)
+                    outcome = _isolated_attempt(task, candidate, seed, executor, passthrough, ports)
                 except Exception as e:  # noqa: BLE001 - e.g. an OverflowError in a timer: this attempt is 0, the run goes on
                     outcome = _zero("infra", "attempt could not run", error=e)
                 verdict = normalize((outcome["score"], outcome["reason"]))
@@ -168,7 +181,9 @@ def run(
                 row_id = uuid.uuid4().hex
                 rows.append((row_id, datetime.now(UTC).isoformat(), candidate, set_id, seed, verdict.score, cost,
                              json.dumps(meta)))
-                results.append(SeedResult(task.id, seed, verdict.score, cost, reason, row_id, kind))
+                output = outcome.get("output")
+                results.append(SeedResult(task.id, seed, verdict.score, cost, reason, row_id, kind,
+                                          meta["error"], output if isinstance(output, str) else None))
         with conn:  # one transaction: every row of the run, or none
             conn.executemany(
                 "INSERT INTO experiments (id, ts, candidate, baseline, task_set, seed, score, cost, meta) "
@@ -177,7 +192,7 @@ def run(
             )
     finally:
         conn.close()
-    return RunResult(run_id, candidate, set_id, seeds, tuple(results))
+    return RunResult(run_id, candidate, set_id, len(seed_list), tuple(results), seed_list)
 
 
 def task_set_id(tasks: Sequence[Task]) -> str:
@@ -187,6 +202,25 @@ def task_set_id(tasks: Sequence[Task]) -> str:
         sort_keys=True, separators=(",", ":"), ensure_ascii=False,
     )
     return f"tasks:{hashlib.sha256(canonical.encode()).hexdigest()[:16]}"
+
+
+def _seed_list(seeds: int | Sequence[int]) -> tuple[int, ...]:
+    """The seeds a run uses: range(n) for a count n, else the given seeds, which must be distinct plain ints."""
+    if isinstance(seeds, int) and not isinstance(seeds, bool):
+        if seeds < 1:
+            raise ValueError(f"seeds must be at least 1, got {seeds}")
+        return tuple(range(seeds))
+    if isinstance(seeds, (str, bytes, dict)) or not isinstance(seeds, Iterable):
+        raise TypeError(f"seeds must be an int or a list of ints, got {type(seeds).__name__}")
+    out = tuple(seeds)
+    for s in out:
+        if isinstance(s, bool) or not isinstance(s, int):
+            raise TypeError(f"every seed must be a plain int, got {type(s).__name__}")
+    if not out:
+        raise ValueError("seeds must name at least one seed")
+    if len(set(out)) != len(out):
+        raise ValueError("seeds must not repeat, or rows cannot be told apart")
+    return out
 
 
 def _validate(
@@ -242,11 +276,13 @@ def _zero(kind: str, reason: str, *, cost: object = 0.0, error: object = None) -
 # --- one attempt, seen from the runner --------------------------------------------------------------------------
 
 
-def _isolated_attempt(task: Task, candidate: str, seed: int, executor: Executor, passthrough: tuple[str, ...]) -> dict:
+def _isolated_attempt(task: Task, candidate: str, seed: int, executor: Executor, passthrough: tuple[str, ...],
+                      loopback_ports: tuple[int, ...] = ()) -> dict:
     """Run one attempt in a fresh sandbox; always returns {score, cost, reason, failure_kind, error}.
 
     The executor stage (setup and the candidate) runs confined by SB1's Sandbox: it reads only the interpreter and
-    the import path, writes only its scratch, and has no network unless the task carries the NETWORK_TAG. The
+    the import path, writes only its scratch, and has no network unless the task carries the NETWORK_TAG (or, without
+    it, only TCP to `loopback_ports` on 127.0.0.1). The
     verifier stage runs afterwards, unconfined, in the same home, once every executor process is dead.
     """
     limit = STARTUP_TIMEOUT_S + task.timeout_s + 5  # the runner's own deadlines bite first; these are a backstop
@@ -256,7 +292,7 @@ def _isolated_attempt(task: Task, candidate: str, seed: int, executor: Executor,
     # own code (a git ref) must not come through here as is: build/memory/open-problems/SB1-repair-conflicts.md.
     with Sandbox(network=NETWORK_TAG in task.tags, read_paths=_import_paths(), env_passthrough=passthrough,
                  cpu_seconds=limit, wall_seconds=limit, memory_mb=EXECUTOR_MEMORY_MB, prefer_docker=False,
-                 trusted=True) as sb:
+                 trusted=True, loopback_ports=loopback_ports) as sb:
         home = sb.home
         env = _prepare_home(home, passthrough)
         # The attempt mirrors the caller's Warden guard (F01). Its environment is fixed and minimal, so it would
@@ -271,10 +307,11 @@ def _isolated_attempt(task: Task, candidate: str, seed: int, executor: Executor,
         if "output" not in produced:
             return produced
         cost = produced["cost"]
-        msg, problem = _stage(home, env, "verifier", {"task": task, "output": produced["output"]}, task.timeout_s)
+        output = produced["output"]
+        msg, problem = _stage(home, env, "verifier", {"task": task, "output": output}, task.timeout_s)
         if problem is not None:
-            return {**_stage_problem(problem, "verifier", task.timeout_s), "cost": cost}
-        return {**_read_verifier_result(msg), "cost": cost}
+            return {**_stage_problem(problem, "verifier", task.timeout_s), "cost": cost, "output": output}
+        return {**_read_verifier_result(msg), "cost": cost, "output": output}
 
 
 def _import_paths() -> list[str]:

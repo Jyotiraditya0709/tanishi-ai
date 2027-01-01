@@ -17,6 +17,8 @@
 - **Confinement.** Default-deny (see backends.py): the interpreter, system libraries and `read_paths` are readable
   (minus guarded and database names inside them), scratch is writable, nothing else is reachable; the folder holding
   a read path may be listed, not read. No network unless `network=True`, and never a unix socket by path.
+  `loopback_ports=(p, ...)` grants TCP to those ports on 127.0.0.1 and nothing else (sandbox-exec only; elsewhere
+  the constructor raises SandboxUnavailable, since Landlock and Docker cannot limit a connection to one host).
 - **Limits.** `cpu_seconds` (RLIMIT_CPU, which the candidate cannot raise), `memory_mb` (resident memory of every
   process of the run, polled; RLIMIT_AS is not enforced on macOS) and `wall_seconds`, all required to be finite and
   positive: "no limit" cannot be asked for. `max_processes` (a fork past it fails; more live processes than that
@@ -84,7 +86,7 @@ class Sandbox:
     def __init__(self, *, worktree: str | os.PathLike | None = None, network: bool = False, cpu_seconds: float = 10,
                  memory_mb: float = 512, wall_seconds: float = 30, env_passthrough=(), prefer_docker: bool = True,
                  read_paths=(), docker_image: str = backends.DOCKER_IMAGE, trusted: bool | None = None,
-                 max_processes: int = 64, max_disk_mb: float = 128) -> None:
+                 max_processes: int = 64, max_disk_mb: float = 128, loopback_ports=()) -> None:
         self.cpu_seconds = _positive("cpu_seconds", cpu_seconds)
         self.memory_mb = _positive("memory_mb", memory_mb)
         self.wall_seconds = _positive("wall_seconds", wall_seconds)
@@ -100,6 +102,8 @@ class Sandbox:
             if not isinstance(n, str) or not _VAR_NAME.fullmatch(n) or n in _RESERVED:
                 raise ValueError(f"env_passthrough cannot pass {n!r}")
         self.network = bool(network)
+        # TCP to these ports on 127.0.0.1 only (e.g. a local model server); moot when `network` grants everything.
+        self.loopback_ports = () if self.network else backends.loopback_ports(loopback_ports)
         self.worktree = None
         if worktree is not None:
             self.worktree = Path(worktree).resolve(strict=True)
@@ -108,7 +112,10 @@ class Sandbox:
         self.read_paths = tuple(checked_read_path(p) for p in read_paths)
         self.list_paths = _listable_parents(self.read_paths)
         self.docker_image = docker_image
-        self.backend = backends.pick_backend(prefer_docker, self.network, trusted)
+        if self.loopback_ports:
+            self.backend = backends.pick_loopback_backend(trusted)
+        else:
+            self.backend = backends.pick_backend(prefer_docker, self.network, trusted)
         self.scratch: Path | None = None
         self.home: Path | None = None
         self.workdir: Path | None = None
@@ -227,7 +234,7 @@ class Sandbox:
             cfg: dict = {"cpu": cpu, "fsize": fsize, "nproc": _process_cap(self.max_processes), "landlock": None}
             if self.backend == "sandbox-exec":
                 profile = backends.darwin_profile(str(self.scratch), list(self.read_paths), self.network, self._tag,
-                                                  list(self.list_paths))
+                                                  list(self.list_paths), self.loopback_ports)
                 argv = [backends.SANDBOX_EXEC, "-p", profile, *argv]
             else:
                 rules = backends.landlock_rules(str(self.scratch), list(self.read_paths), list(self.list_paths))
