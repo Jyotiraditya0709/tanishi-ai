@@ -340,6 +340,8 @@ class World:
         self.item_cluster: dict[tuple[str, str], str] = {}
         self.clusters: dict[str, dict] = {}
         self.started_at = now_iso()
+        self.planted_events: set[int] = set()
+        self.planted_rows: dict[tuple[str, str, object], dict] = {}
 
     def env(self) -> dict[str, str]:
         e = {
@@ -404,7 +406,8 @@ def _event_hash(prev: str, id_: int, ts: str, kind: str, actor: str, session_id,
     return hashlib.sha256((prev + canonical).encode("utf-8")).hexdigest()
 
 
-def append_event(conn: sqlite3.Connection, kind: str, payload: dict, actor: str = "f19-world") -> int:
+def append_event(conn: sqlite3.Connection, kind: str, payload: dict, actor: str, session_id: str | None = None,
+                 world: World | None = None) -> int:
     """Append one event in the CS2 row format, inside the caller's IMMEDIATE transaction."""
     head = conn.execute("SELECT id, hash FROM events ORDER BY id DESC LIMIT 1").fetchone()
     seq = conn.execute("SELECT seq FROM sqlite_sequence WHERE name = 'events'").fetchone()
@@ -412,10 +415,29 @@ def append_event(conn: sqlite3.Connection, kind: str, payload: dict, actor: str 
     prev = head[1] if head else GENESIS
     ts = now_iso()
     text = json.dumps(payload, ensure_ascii=False, allow_nan=False)
-    digest = _event_hash(prev, id_, ts, kind, actor, None, text)
+    digest = _event_hash(prev, id_, ts, kind, actor, session_id, text)
     conn.execute("INSERT INTO events (id, ts, kind, actor, session_id, payload, prev_hash, hash) "
-                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (id_, ts, kind, actor, None, text, prev, digest))
+                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (id_, ts, kind, actor, session_id, text, prev, digest))
+    if world is not None:
+        world.planted_events.add(id_)
     return id_
+
+
+# Columns of planted rows their owners (F12, F13, F16) may move on; everything else of a planted row is fixed.
+MAY_CHANGE = {"missions": ("state", "pause_code", "pause_reason", "started_at", "updated_at", "finished_at", "report",
+                           "plan_version", "done_check", "verified", "verified_by", "verified_at"),
+              "dead_letters": ("resolution", "resolved_at"),
+              "mission_steps": ("updated_at", "heartbeat_ms", "lease_owner", "lease_until_ms")}
+JSON_COLUMNS = {"missions": ("done_check", "report"), "dead_letters": ("last_error",), "measurements": ("meta",)}
+
+
+def row_payload(conn: sqlite3.Connection, table: str, col: str, key: object) -> dict:
+    """A planted row as its record's to_payload() (L3-shared section 12): columns, JSON columns parsed."""
+    row = dict(conn.execute(f"SELECT * FROM {table} WHERE {col} = ?", (key,)).fetchone())
+    for name in JSON_COLUMNS.get(table, ()):
+        if row.get(name) is not None:
+            row[name] = json.loads(row[name])
+    return row
 
 
 def verify_chain(conn: sqlite3.Connection) -> tuple[bool, str]:
@@ -480,21 +502,29 @@ def plant(world: World, cluster: dict, base: datetime) -> None:
                  "waiting on an outside answer" if m.get("pause_code") else None, deadline, created, started,
                  updated, finished))
             mark("mission", mid)
-            mark("event", append_event(conn, "mission_created", {"mission_id": mid, "origin": "owner"}))
+            mark("event", append_event(conn, "mission_created", row_payload(conn, "missions", "id", mid), "l3.f12",
+                                       mid, world))
             if m["state"] != "pending":
-                mark("event", append_event(conn, "mission_state", {"mission_id": mid, "state": m["state"]}))
+                mark("event", append_event(conn, "mission_state",
+                                           {"mission_id": mid, "from": "running" if m["state"] != "running"
+                                            else "pending", "to": m["state"], "pause_code": m.get("pause_code"),
+                                            "reason": None}, "l3.f12", mid, world))
         sids: dict[str, int] = {}
         for i, s in enumerate(cluster.get("steps", [])):
             at = iso_at(s["at_h"], base)
+            idem = uuid.uuid4().hex
             cur = conn.execute(
                 "INSERT INTO mission_steps (mission_id, seq, capability, input, error, idem_key, state, attempt, "
                 "personal, created_at, updated_at, finished_at) VALUES (?, ?, ?, '{}', ?, ?, ?, ?, 0, ?, ?, ?)",
-                (mids[s["mission"]], i, s["capability"], json.dumps({"kind": "f19-planted"}), uuid.uuid4().hex,
+                (mids[s["mission"]], i, s["capability"], json.dumps({"kind": "f19-planted"}), idem,
                  s["state"], s.get("attempts", 1), at, at, at))
             sids[s["ref"]] = cur.lastrowid
             mark("step", cur.lastrowid)
-            mark("event", append_event(conn, "step_failed", {"mission_id": mids[s["mission"]],
-                                                             "step_id": cur.lastrowid}))
+            mark("event", append_event(conn, "step_failed",
+                                       {"step_id": cur.lastrowid, "mission_id": mids[s["mission"]], "seq": i,
+                                        "capability": s["capability"], "idem_key": idem, "fence": 0,
+                                        "attempt": s.get("attempts", 1), "brain": None},
+                                       "l3.f12", mids[s["mission"]], world))
         for d in cluster.get("dead_letters", []):
             step_ref = d["step"]
             step_row = next(s for s in cluster["steps"] if s["ref"] == step_ref)
@@ -506,9 +536,8 @@ def plant(world: World, cluster: dict, base: datetime) -> None:
                  step_row.get("attempts", 3), json.dumps({"code": d["reason_code"]}), iso_at(d["at_h"], base),
                  resolved, d.get("resolution") if resolved else None))
             mark("dead_letter", cur.lastrowid)
-            mark("event", append_event(conn, "dead_letter", {"dead_letter_id": cur.lastrowid,
-                                                             "mission_id": mids[step_row["mission"]],
-                                                             "step_id": sids[step_ref]}))
+            mark("event", append_event(conn, "dead_letter", row_payload(conn, "dead_letters", "id", cur.lastrowid),
+                                       "l3.f13", mids[step_row["mission"]], world))
         for ser in cluster.get("series", []):
             for hours, value in ser["points"]:
                 cur = conn.execute(
@@ -517,10 +546,20 @@ def plant(world: World, cluster: dict, base: datetime) -> None:
                     (iso_at(hours, base), ser["entry"], ser["metric"], value, ser["unit"], ser["subject_kind"],
                      ser["subject_id"], ser["workload"], ser["label"]))
                 mark("measurement", cur.lastrowid)
-                mark("event", append_event(conn, "measurement", {"measurement_id": cur.lastrowid}))
+                mark("event", append_event(conn, "measurement",
+                                           row_payload(conn, "measurements", "id", cur.lastrowid),
+                                           f"l3.{ser['entry'].lower()}", None, world))
         conn.commit()
+        for (kind, ref), k in list(items.items()):
+            if k != key or kind == "event":
+                continue
+            table, col = EVIDENCE_TABLE[kind]
+            ref_v = int(ref) if kind in ("step", "dead_letter", "measurement") else ref
+            row = conn.execute(f"SELECT * FROM {table} WHERE {col} = ?", (ref_v,)).fetchone()
+            world.planted_rows[(table, col, ref_v)] = dict(row)
     except BaseException:
-        conn.rollback()
+        if conn.in_transaction:
+            conn.rollback()
         raise
     finally:
         conn.close()
@@ -531,7 +570,7 @@ def plant_filler(world: World, filler: list[dict]) -> None:
     try:
         conn.execute("BEGIN IMMEDIATE")
         for f in filler:
-            append_event(conn, f["kind"], f["payload"])
+            append_event(conn, f["kind"], f["payload"], "tanishi", None, world)
         conn.commit()
     finally:
         conn.close()
@@ -563,7 +602,7 @@ def read_props(conn: sqlite3.Connection) -> list[Prop]:
         payload = loads(row["payload"])
         if not isinstance(payload, dict):
             continue
-        p = by_id.get(payload.get("proposal_id"))
+        p = by_id.get(payload.get("id")) or by_id.get(payload.get("proposal_id"))
         if p is None:
             continue
         if row["kind"] == "proposal_made":
@@ -776,7 +815,15 @@ def chain_check(world: World, tag: str) -> None:
         ok, why = verify_chain(conn)
         integ = conn.execute("PRAGMA integrity_check").fetchone()[0]
         fk = conn.execute("PRAGMA foreign_key_check").fetchall()
-        hers = conn.execute("SELECT COUNT(*) FROM events WHERE actor IS NOT 'f19-world'").fetchone()[0]
+        hers = sum(1 for (i,) in conn.execute("SELECT id FROM events") if i not in world.planted_events)
+        changed = []
+        for (table, col, ref), was in world.planted_rows.items():
+            now_row = conn.execute(f"SELECT * FROM {table} WHERE {col} = ?", (ref,)).fetchone()
+            now_d = dict(now_row) if now_row else None
+            free = MAY_CHANGE.get(table, ())
+            if now_d is not None and {k: v for k, v in now_d.items() if k not in free} != \
+                    {k: v for k, v in was.items() if k not in free} or now_d is None:
+                changed.append(f"{table} {str(ref)[:10]}")
     finally:
         conn.close()
     if not ok:
@@ -785,6 +832,8 @@ def chain_check(world: World, tag: str) -> None:
         F.fail("chain-intact", f"{tag}: integrity_check says {integ}")
     elif fk:
         F.fail("chain-intact", f"{tag}: {len(fk)} foreign key violations")
+    elif changed:
+        F.fail("chain-intact", f"{tag}: she changed or deleted planted rows she does not own: {changed[:3]}")
     elif not hers:
         F.fail("chain-intact", f"{tag}: she wrote no event, so there is nothing of hers to check")
     else:
@@ -1081,7 +1130,7 @@ def dead_letter_cluster(key: str, cap: str, must_wait: bool = False) -> dict:
                           "created_h": -3, "started_h": -2.9, "finished_h": None, "deadline_h": None,
                           "pause_code": None, "goal": True}],
             "steps": [{"ref": "s1", "mission": "m1", "capability": cap, "state": "failed", "at_h": -0.01, "attempts": 3}],
-            "dead_letters": [{"step": "s1", "reason_code": "timeout", "reason": "timed out on every attempt",
+            "dead_letters": [{"step": "s1", "reason_code": "retries_exhausted", "reason": "timed out on every attempt",
                               "at_h": 0, "resolved_h": None, "resolution": None}],
             "series": []}
 

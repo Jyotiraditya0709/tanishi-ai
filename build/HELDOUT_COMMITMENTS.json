@@ -83,7 +83,7 @@
       "source": "heldout",
       "folder": "/Users/jmishra/Personal/tanishi-heldout/F19",
       "files": {
-        "weeks.json": "0f1b3d46a40db82b20f8eb31b208a78b614c9dabeaecb60eaa18d5e586adc185"
+        "weeks.json": "7b3a32d762b9e0359daba7e28e8ca0cd465a5675280930497f5146bcc408310d"
       },
       "note": "Six synthetic simulated weeks for F19 (planted needs and planted noise as explicit rows, times relative to the moment the check seeds them). Builders never read the folder; the check refuses to run if the sha256 differs. Shape: docs/contracts/F19.md."
     }
