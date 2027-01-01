@@ -135,6 +135,18 @@
         "tasks/use/f21-u-quib-1.yaml": "c4d1784f707bbfc7e1d7a6e405ebc5cfe57a8b3066bedfd944a08a1ef8cea089"
       },
       "note": "Held out: builders never read this folder. Synthetic missions, baseline configs and code-graded Arena tasks (tier heldout) for F21. tree_sha256 is sha256 of the lines '<sha256>  <relative path>\\n' for every file, sorted by path, __pycache__ excluded. The check refuses to run if it differs. Shape: docs/contracts/F21.md."
+    },
+    "F13": {
+      "source": "dir",
+      "path": "/Users/jmishra/Personal/tanishi-heldout/F13",
+      "tree_sha256": "660311193a52ad2f279ca334952a8696e84e88320746b21ab635c696fc90bb6b",
+      "files": {
+        "manifest.json": "cd791dc77cde691ce23ed61ede01260769d441fc6dd26ba60d6e836eb2af6a8d",
+        "plans/h1.json": "7451625982079bbd7a68810f50ca7e3f7fb9719f4abb4befd4c8e2d40e5dfd67",
+        "plans/h2.json": "d300a60ab4d69895e605056124a13a2915f2383fe40ac2552c5bc4825aa50fc5",
+        "plans/h3.json": "5af1bd43966cc6703b9711cf9cf7bbe2f8f4f68eaca98e488ecdb1b929687222"
+      },
+      "note": "Three held-out mission plans (ok, fail and flaky steps, dependencies, caps chosen so the outcome does not depend on step order). Builders never read this folder. tree_sha256 is sha256 of the lines '<sha256>  <relative path>\\n' for every file, sorted by path, __pycache__ excluded; the check refuses to run them if it differs. Shape: docs/contracts/F13.md."
     }
   }
 }
