@@ -188,6 +188,14 @@
         "practice.json": "4a69e800c9f751ecd5ad111089df6fda81e9ca2f7cb261d74c1384253c5a776c"
       },
       "note": "Held out: builders never read this folder. Synthetic integer tasks for the F23 fixture agent: practice, held-out, eight fresh batches, monitor traffic and the planted regression's traffic. tree_sha256 is sha256 of the lines '<sha256>  <relative path>\\n' for every file, sorted by path, __pycache__ excluded. Shape: docs/contracts/F23.md."
+    },
+    "F12": {
+      "source": "heldout",
+      "folder": "/Users/jmishra/Personal/tanishi-heldout/F12",
+      "files": {
+        "scenarios.json": "04334a81e9f5b16ef355922b632c3e73649d5f5a3c9b20bd57289cab2223e276"
+      },
+      "note": "F12 exam scenarios: the fake capability names, the mission plans, the random-kill seed and timings, the short lease, and the SQLite versions the runner must refuse or accept. Builders never read the folder; build/checks/f12.py refuses to run if the sha256 differs. Shape: docs/contracts/F12.md."
     }
   }
 }
