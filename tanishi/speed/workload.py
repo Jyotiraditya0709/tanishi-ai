@@ -6,6 +6,7 @@ act through `ToolRegistry.execute()` (and the Warden). Nothing here opens a conn
 """
 from __future__ import annotations
 
+import contextvars
 import copy
 import json
 import urllib.error
@@ -87,9 +88,19 @@ def _post(url: str, args: dict) -> str:
     raise RuntimeError(str(payload.get("error") if isinstance(payload, dict) else payload)[:500] or "tool error")
 
 
+# The text the tool server returned, before the event log's redaction and clipping. `capabilities.call()` records a
+# redacted, clipped copy (what a log may hold); the brain needs the real text. The caller of call() puts a list here
+# and the adapter, which runs in a copy of the caller's context, appends what the server said.
+RAW_TEXT: contextvars.ContextVar[list | None] = contextvars.ContextVar("f24_raw_text", default=None)
+
+
 def _adapter_for(tool: Tool):
     def adapter(**args: Any) -> str:
-        return _post(tool.url, args)
+        text = _post(tool.url, args)
+        holder = RAW_TEXT.get()
+        if holder is not None:
+            holder.append(text)
+        return text
     adapter.__name__ = f"http_{tool.name}"
     return adapter
 

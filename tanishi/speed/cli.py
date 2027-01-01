@@ -75,6 +75,13 @@ def cmd_run(args: argparse.Namespace) -> int:
     summary["rows"] = rows
     (out / f"run-{cfg.label.replace(',', '+')}-s{args.seed}-c{args.concurrency}.json").write_text(
         json.dumps(summary, indent=1), encoding="utf-8")
+    (out / f"trace-{cfg.label.replace(',', '+')}-s{args.seed}-c{args.concurrency}.jsonl").write_text(
+        "\n".join(json.dumps({"mission_id": r.mission.id, "error": r.error, "trace": r.trace}) for r in runs) + "\n",
+        encoding="utf-8")
+    dbg = Path("/private/tmp/tanishi-scratch/builder-f24/dbg3")  # DEBUG-ONLY: removed before the last commit
+    if dbg.is_dir():
+        (dbg / f"trace-{os.getpid()}.jsonl").write_text(
+            "\n".join(json.dumps({"mission_id": r.mission.id, "error": r.error, "trace": r.trace}) for r in runs))
     ok = sum(1 for r in runs if r.effect_ok)
     print(f"{cfg.label}: {len(runs)} missions attempted, {ok} delivered, {wall:.1f}s, {rows} rows")
     return 0

@@ -19,9 +19,11 @@ ACTOR = "l3.f24"
 
 def mission_latency_ms(run: MissionRun) -> float | None:
     """From the first brain or tool request of the mission to the end of its submit."""
-    end = run.t_submit_end
-    if end is None or not run.calls and not run.tools:
+    if not run.calls and not run.tools:
         return None
+    end = run.t_submit_end
+    if end is None:  # no submit ran: the last thing that happened
+        end = run.t_last
     return max(0.0, (end - run.t_first) * 1000.0)
 
 
@@ -44,7 +46,7 @@ def _rows(runs: list[MissionRun], *, arm: str, seed: int, label: str, workload: 
             out.append(l3.Measurement(ts=l3.now_iso(), metric="latency_ms", value=lat, unit="ms",
                                       subject_kind="mission", subject_id=mid,
                                       meta={"brain_calls": len(run.calls), "tool_calls": len(run.tools)}, **base))
-        if run.calls:
+        if True:  # a mission that never reached the brain still has a cost row, 0
             out.append(l3.Measurement(ts=l3.now_iso(), metric="cost_usd", value=run.cost_usd, unit="usd",
                                       subject_kind="mission", subject_id=mid, **base))
     return out

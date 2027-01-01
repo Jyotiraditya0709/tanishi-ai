@@ -7,6 +7,7 @@ runs a second effect, and never runs an effect that came in the same reply as a 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import logging
 import random
@@ -21,7 +22,7 @@ from tanishi.core_state import l3
 from tanishi.speed import prompts
 from tanishi.speed.brain import BrainCall, PlanBrain, Usage
 from tanishi.speed.pricing import call_cost
-from tanishi.speed.workload import Mission, Workload, register_tools
+from tanishi.speed.workload import RAW_TEXT, Mission, Workload, register_tools
 from tanishi.tools.registry import ToolRegistry
 
 logger = logging.getLogger(__name__)
@@ -47,6 +48,7 @@ class MissionRun:
     mission: Mission
     calls: list[BrainCall] = field(default_factory=list)
     tools: list[ToolRec] = field(default_factory=list)
+    trace: list[dict] = field(default_factory=list)  # what was asked, answered and returned, for --out
     effect_attempted: bool = False
     effect_ok: bool = False
     error: str | None = None
@@ -134,6 +136,9 @@ class Runner:
                 await asyncio.sleep(wait)
                 continue
             except cp.BrainRefused as e:
+                if "did not answer" in str(e) and wait is not None:  # `claude auth status` timed out: try again
+                    await asyncio.sleep(1.0)
+                    continue
                 run.error = f"brain refused: {e}"
                 return None
             except cp.BrainError as e:
@@ -165,8 +170,16 @@ class Runner:
             if call is None:
                 return None
             reply = parse_reply(call.structured or {}, offered)
+            run.trace.append({"model": model, "prompt": prompt, "reply": call.structured,
+                              "usage": dataclasses.asdict(call.usage)})
             if model == prompts.CHEAP and self._needs_strong(reply, run):
                 call.kept = False
+                if self.cfg.clearing and reply.notes.strip():
+                    # The cheap model has read the results and written them down. The strong model is asked from
+                    # those notes, not from the raw results again: reading them twice is what costs.
+                    prompt = prompts.build_prompt(
+                        self.cfg, prompts.MissionContext(ctx.objective, [], reply.notes,
+                                                         ctx.dropped + len(ctx.entries)), caps)
                 continue
             return reply
         return None
@@ -174,13 +187,21 @@ class Runner:
     # ------------------------------------------------------------ acting
 
     async def _act(self, run: MissionRun, tool: str, args: dict, model: str) -> prompts.Entry:
+        raw: list[str] = []
+        token = RAW_TEXT.set(raw)
         t0 = time.perf_counter()
-        res = await capabilities.call(self.registry, tool, args, mission_id=run.mission.id, brain=l3.CLAUDE_PLAN,
-                                      model=model, personal=False)
+        try:
+            res = await capabilities.call(self.registry, tool, args, mission_id=run.mission.id, brain=l3.CLAUDE_PLAN,
+                                          model=model, personal=False)
+        finally:
+            RAW_TEXT.reset(token)
         t1 = time.perf_counter()
         ok = res.status == l3.CallStatus.OK
-        text = res.output if isinstance(res.output, str) else json.dumps(res.output)
+        # what the server said, not the log's redacted and clipped copy; an error has no server text
+        text = raw[-1] if ok and raw else (res.output if isinstance(res.output, str) else json.dumps(res.output))
         run.tools.append(ToolRec(tool, args, t0, t1, ok, self.workload.tools[tool].read_only, model))
+        run.trace.append({"tool": tool, "input": args, "ok": ok, "text": text[:600], "status": str(res.status),
+                          "failure_kind": res.failure_kind})
         return prompts.Entry(tool, args, text, ok)
 
     async def run_mission(self, m: Mission) -> MissionRun:
