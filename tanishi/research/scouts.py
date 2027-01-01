@@ -41,6 +41,7 @@ KINDS = {"paper": l3.SourceKind.PAPER, "release": l3.SourceKind.RELEASE, "reposi
 MAX_FEED_BYTES = 2_000_000
 MAX_PAGE_BYTES = 1_000_000
 MAX_ITEMS_PER_SOURCE = 100
+MAX_LINKS_SCANNED = 5000
 _SECRET_ENV = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL)", re.IGNORECASE)
 _KEY_FILE = re.compile(r"(key|secret|token|credential|passw|\.pem$|\.env)", re.IGNORECASE)
 REDACTED = "[redacted]"
@@ -145,16 +146,28 @@ def secret_values(environ: Mapping[str, str], root: Path) -> list[str]:
                     if p.stat().st_size <= 16_384:
                         text = p.read_text(encoding="utf-8", errors="ignore")
                         found.update(t for t in [text.strip(), *text.split()] if len(t) >= 6)
+                        for line in text.splitlines():  # NAME=value lines (a .env): the value, by itself
+                            line = line.strip()
+                            if "=" in line and not line.startswith("#"):
+                                value = line.split("=", 1)[1].strip().strip("\"'")
+                                if len(value) >= 6:
+                                    found.add(value)
     return sorted(found, key=len, reverse=True)
+
+
+def clean_text(value: str) -> str:
+    """Lone surrogates and other text that cannot be encoded as UTF-8 become U+FFFD."""
+    return value.encode("utf-8", errors="replace").decode("utf-8", errors="replace")
 
 
 def scrub(value: Any, secrets: list[str]) -> Any:
     if isinstance(value, str):
+        value = clean_text(value)
         for s in secrets:
             value = value.replace(s, REDACTED)
         return value
     if isinstance(value, dict):
-        return {k: scrub(v, secrets) for k, v in value.items()}
+        return {clean_text(k) if isinstance(k, str) else k: scrub(v, secrets) for k, v in value.items()}
     if isinstance(value, list):
         return [scrub(v, secrets) for v in value]
     return value
@@ -173,6 +186,10 @@ def hardware_fit(requirements: Any, profile: Mapping[str, Any]) -> tuple[l3.Hard
     """The fixed rule of the contract, from what the reader says a technology needs and what this machine has."""
     if not isinstance(requirements, dict):
         return l3.HardwareFit.UNKNOWN, "the source states no hardware requirements"
+    for key in ("min_ram_gb", "disk_gb"):
+        raw = requirements.get(key)
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool) and not math.isfinite(raw):
+            return l3.HardwareFit.DOES_NOT_FIT, f"states {key} as a number no machine has"
     ram, disk = _num(requirements.get("min_ram_gb")), _num(requirements.get("disk_gb"))
     acc = requirements.get("accelerator")
     have_acc = str(profile.get("accelerator", "")).strip().lower()
@@ -197,8 +214,8 @@ def _cost(raw: Any) -> l3.CostEstimate:
         v = _num(raw.get(key))
         return 0.0 if v is None or v < 0 else v
 
-    return l3.CostEstimate(usd=number("usd"), tokens=int(number("tokens")), seconds=number("seconds"),
-                           brain_calls=int(number("brain_calls")))
+    return l3.CostEstimate(usd=number("usd"), tokens=int(min(number("tokens"), 1e12)), seconds=number("seconds"),
+                           brain_calls=int(min(number("brain_calls"), 1e12)))
 
 
 def _text(value: Any, default: str, limit: int) -> str:
@@ -216,7 +233,7 @@ def parse_atom(body: str, feed_url: str) -> list[str]:
         raise ValueError("a feed with a DTD is refused")
     root = ET.fromstring(body)
     links = []
-    for entry in root.iter(f"{ATOM}entry"):
+    for entry in root.findall(f"{ATOM}entry"):  # the feed's own entries; never one nested in text
         href = None
         for link in entry.findall(f"{ATOM}link"):
             if link.get("rel", "alternate") == "alternate" and link.get("href"):
@@ -318,7 +335,8 @@ async def _read_source(src: dict, cfg: dict, fetcher: fetch.Fetcher, reader: Cal
         res.errors.append(f"{src['name']}: feed not read ({type(e).__name__}: {str(e)[:120]})")
         return False
     seen_here: set[str] = set()
-    for url in links[:MAX_ITEMS_PER_SOURCE]:
+    fresh = 0
+    for url in links[:MAX_LINKS_SCANNED]:
         if url in seen_here:
             continue
         seen_here.add(url)
@@ -330,11 +348,17 @@ async def _read_source(src: dict, cfg: dict, fetcher: fetch.Fetcher, reader: Cal
             continue
         if _recorded(conn, url):
             continue
+        if fresh >= MAX_ITEMS_PER_SOURCE:
+            break  # the rest waits for the next due tick: recorded items do not count, so the feed drains
+        fresh += 1
         try:
             page = await fetcher.get(url, MAX_PAGE_BYTES)
         except fetch.FetchRefused as e:
             res.errors.append(f"{src['name']}: page not read ({str(e)[:160]})")
             continue
+        if killed():  # the stop came while the page was being fetched: nothing further is done
+            res.killed = True
+            return True
         item = {"url": url, "kind": src["kind"], "source": src["name"]}
         try:
             out = reader(page.text, item)
@@ -346,17 +370,23 @@ async def _read_source(src: dict, cfg: dict, fetcher: fetch.Fetcher, reader: Cal
         if not isinstance(out, dict):
             res.errors.append(f"{src['name']}: the reader returned no object for {url}")
             continue
-        out = scrub(out, secrets)
-        fit, note = hardware_fit(out.get("requirements"), cfg.get("hardware") or {})
-        now = l3.now_iso()
-        rec = l3.ResearchCandidate(
-            id=uuid.uuid4().hex, source_url=url, source_kind=kind, title=_text(out.get("title"), url, 300),
-            summary=_text(out.get("summary"), "", 2000) or None,
-            licence=_text(out.get("licence"), "unknown", 200), hardware_fit=fit, hardware_note=note,
-            cost=_cost(out.get("cost")), state=l3.ResearchState.READ, read_at=now, updated_at=now)
-        if _insert_candidate(conn, rec):
-            emit_candidate(rec)
-            res.recorded.append(url)
+        if killed():
+            res.killed = True
+            return True
+        try:
+            out = scrub(out, secrets)
+            fit, note = hardware_fit(out.get("requirements"), cfg.get("hardware") or {})
+            now = l3.now_iso()
+            rec = l3.ResearchCandidate(
+                id=uuid.uuid4().hex, source_url=url, source_kind=kind, title=_text(out.get("title"), url, 300),
+                summary=_text(out.get("summary"), "", 2000) or None,
+                licence=_text(out.get("licence"), "unknown", 200), hardware_fit=fit, hardware_note=note,
+                cost=_cost(out.get("cost")), state=l3.ResearchState.READ, read_at=now, updated_at=now)
+            if _insert_candidate(conn, rec):
+                emit_candidate(rec)
+                res.recorded.append(url)
+        except Exception as e:  # noqa: BLE001 - one hostile reply must not stop the sources after it
+            res.errors.append(f"{src['name']}: {url} was refused ({type(e).__name__})")
     return True
 
 
@@ -379,7 +409,11 @@ async def _tick(cfg: dict, res: TickResult, secrets: list[str]) -> None:
                 res.killed = True
                 break
             started = time.time()
-            ok = await _read_source(src, cfg, fetcher, reader, conn, secrets, res)
+            try:
+                ok = await _read_source(src, cfg, fetcher, reader, conn, secrets, res)
+            except Exception as e:  # noqa: BLE001 - later sources still run
+                res.errors.append(f"{src['name']}: {type(e).__name__}")
+                ok = False
             if ok and not res.killed:
                 state[src["name"]] = started
                 save_state(state)
