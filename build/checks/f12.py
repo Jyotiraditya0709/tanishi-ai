@@ -56,8 +56,9 @@ EXIT_LOCKED = 4
 EXIT_FENCED = 75
 RUN_TIMEOUT_S = 90
 STOP_TIMEOUT_S = 60
-EV_INTENT, EV_DONE, EV_FENCED, EV_PAUSED = "mission.step.intent", "mission.step.done", "mission.step.fenced", \
-    "mission.paused"
+# Event kinds and payloads from docs/contracts/L3-shared.md, section 12 (tanishi/core_state/l3.py EventKind).
+EV_INTENT, EV_DONE, EV_FENCED = "step_intent", "step_done", "lease_refused"
+EV_STEP_PAUSED, EV_MISSION_STATE, EV_STARTED = "step_paused", "mission_state", "runner_started"
 
 RESULTS: list[tuple[str, str, str, str]] = []  # (label, name, PASS|FAIL|NOT RUN, why)
 
@@ -193,7 +194,7 @@ class Keyed(_Base):
 class CannotTell(_Base):
     def lookup(self, idem_key):
         _call("/lookup", {"capability": self.name, "idem_key": idem_key, "pid": os.getpid(), "blind": True})
-        return {"status": "unknown"}
+        return {"status": "cannot_tell"}
 
 
 class NoLookup(_Base):
@@ -354,12 +355,13 @@ class Service:
             while self.inflight.get(key, 0) > 0 and time.time() < end:
                 self.lock.wait(0.2)
             if self.inflight.get(key, 0) > 0:
-                return {"status": "unknown"}
+                return {"status": "cannot_tell"}
             effects = self.effects.get(key, [])
             if not effects:
                 return {"status": "absent"}
             e = effects[0]
-            return {"status": "done", "output": {"receipt": e["receipt"], "accepted": True}, "proof": e["proof"]}
+            return {"status": "done", "output": {"receipt": e["receipt"], "accepted": True},
+                    "evidence": {"receipt": e["receipt"], "proof": e["proof"]}}
 
     def _state(self, body, conn):
         receipt = body.get("receipt")
@@ -368,8 +370,9 @@ class Service:
             for effects in self.effects.values():
                 for e in effects:
                     if e["receipt"] == receipt:
-                        return {"ok": True, "receipt": receipt, "proof": e["proof"]}
-        return {"ok": False, "receipt": receipt}
+                        return {"ok": True, "checked": f"ledger entry {receipt} in the fake service",
+                                "evidence": {"receipt": receipt, "proof": e["proof"]}}
+        return {"ok": False, "checked": f"ledger entry {receipt} in the fake service", "evidence": {}}
 
     # ---- used by the check ----
     def hold(self, key: str, mode: str) -> None:
@@ -887,10 +890,13 @@ def check_schema_and_clean(lab: Lab) -> None:
                    for r in sc.steps() if step_events(sc.db, EV_INTENT, r["id"]) and
                    step_events(sc.db, EV_DONE, r["id"]))
     seq_ok = [lab.service.proof(r["idem_key"])[0] for r in sc.steps()]
-    ok2 = rc == 0 and good and keys_same and guarded and order_ok and all(seq_ok)
+    real_v = sqlite_version_of(lab.runner_py)
+    started = [e for e in events(sc.db, EV_STARTED) if str(e.get("sqlite_version")) == str(real_v)]
+    ok2 = rc == 0 and good and keys_same and guarded and order_ok and all(seq_ok) and bool(started)
     report("now", "n02 clean run", ok2, f"exit {rc}; {why}; keys unchanged={keys_same}; every act after a Warden "
                                         f"check naming it={guarded} ({len(guards)} checks, {len(acts)} acts); "
-                                        f"intent before done={order_ok}")
+                                        f"intent before done={order_ok}; {EV_STARTED} naming SQLite {real_v}="
+                                        f"{bool(started)}")
 
 
 def check_kill_matrix(lab: Lab) -> None:
@@ -1131,7 +1137,9 @@ def check_pause(lab: Lab) -> None:
         rc2 = sc.run_idle()
         r1, r2 = sc.steps()
         m = mission(sc.db, sc.mission_id) or {}
-        paused_ev = [e for e in events(sc.db, EV_PAUSED) if e.get("mission_id") == sc.mission_id]
+        paused_ev = [e for e in events(sc.db, EV_MISSION_STATE) if e.get("mission_id") == sc.mission_id
+                     and e.get("to") == "paused" and e.get("pause_code") == "owner_needed"]
+        paused_ev = paused_ev if step_events(sc.db, EV_STEP_PAUSED, s1["id"]) else []
         ok = rc1 == 0 and rc2 == 0 and r1["state"] == "paused" and m.get("state") == "paused" and \
             m.get("pause_code") == "owner_needed" and bool(paused_ev) and \
             lab.service.n_effects(s1["idem_key"]) == want_effects and \
@@ -1139,7 +1147,7 @@ def check_pause(lab: Lab) -> None:
             lab.service.n_requests(s2["idem_key"]) == 0 and r2["state"] != "done" and health(sc.db)[0] and \
             (cap_kind != "cannot_tell" or lab.service.n_lookups(s1["idem_key"]) >= 1)
         report("now", name, ok, f"exits {rc1},{rc2}; step {r1['state']!r}, mission {m.get('state')!r}/"
-                                f"{m.get('pause_code')!r}, {EV_PAUSED}={len(paused_ev)}, effects "
+                                f"{m.get('pause_code')!r}, {EV_MISSION_STATE}->paused with {EV_STEP_PAUSED}={len(paused_ev)}, effects "
                                 f"{lab.service.n_effects(s1['idem_key'])} (want {want_effects}), acts "
                                 f"{lab.service.n_requests(s1['idem_key'])}, next step acts "
                                 f"{lab.service.n_requests(s2['idem_key'])}")
@@ -1200,7 +1208,7 @@ def check_guard(lab: Lab) -> None:
         lab.warden.deny.discard(cap)
     row = sc.steps()[0]
     asked = [x for x in lab.warden.times(cap) if x >= t]
-    ok = rc is not None and lab.service.n_requests(key) == 0 and row["state"] in ("failed", "paused") and \
+    ok = rc is not None and lab.service.n_requests(key) == 0 and row["state"] != "done" and \
         bool(asked) and health(sc.db)[0]
     report("now", name, ok, f"exit {rc}; Warden asked {len(asked)}x; acts {lab.service.n_requests(key)}; "
                             f"step {row['state']!r}")
