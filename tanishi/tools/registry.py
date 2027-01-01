@@ -12,6 +12,7 @@ with the final answer incorporating the tool's output.
 """
 
 import asyncio
+import contextvars
 import json
 import inspect
 import logging
@@ -34,6 +35,16 @@ EVENT_LOG_UNAVAILABLE = "Event log unavailable: the tool was not run."
 # The Warden gate (node W1, on by default since F01). None: follow TANISHI_GUARD, read at each call
 # (tanishi/safety_switch.py: on unless explicitly 0/false/off/no). True or False forces it, for tests.
 _GUARD_ON: bool | None = None
+
+
+# The mission the running code belongs to (F14). Set by tanishi.capabilities.mission_scope(). Inside a mission a tool
+# with no capability contract is refused (see ToolRegistry._refuse).
+_mission: contextvars.ContextVar[str | None] = contextvars.ContextVar("tanishi_mission", default=None)
+
+
+def current_mission() -> str | None:
+    """The id of the mission the running code belongs to, or None outside any mission."""
+    return _mission.get()
 
 
 def guard_on() -> bool:
@@ -181,10 +192,14 @@ class ToolRegistry:
     def __init__(self):
         self.tools: dict[str, ToolDefinition] = {}
         self._approval_callback: Optional[Callable] = None
+        # F14: tool name -> its capability contract, for the tools that have one. A tool missing here cannot run
+        # inside a mission. tanishi.capabilities.register_capability() fills it.
+        self.contracts: dict[str, Any] = {}
 
     def register(self, tool: ToolDefinition):
-        """Register a tool."""
+        """Register a tool. A plain registration has no capability contract (and so cannot run in a mission)."""
         self.tools[tool.name] = tool
+        self.contracts.pop(tool.name, None)
 
     def set_approval_callback(self, callback: Callable):
         """Set the function to call when a tool needs user approval."""
@@ -282,6 +297,17 @@ class ToolRegistry:
                 output="",
                 tool_name=tool_name,
                 error=f"Unknown tool: {tool_name}. I must be dreaming about capabilities I don't have yet.",
+            )
+
+        # F14: inside a mission, only a tool that has a capability contract may run.
+        if current_mission() is not None and tool_name not in self.contracts:
+            return ToolResult(
+                success=False,
+                output="",
+                tool_name=tool_name,
+                execution_time_ms=(time.time() - start) * 1000,
+                error=f"'{tool_name}' has no capability contract, so it cannot run inside a mission.",
+                failure_kind=REFUSED,
             )
 
         # Check if approval needed (fail-closed: no callback => deny)
