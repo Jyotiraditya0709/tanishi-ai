@@ -60,6 +60,24 @@
         "turns/headroom/tasks/h4.yaml": "dd295d032b6ce85b4249aeb4dbf8a8db5cb7b06618c59191fc0776579cc47ea2"
       },
       "note": "Held out: builders never read this folder. tree_sha256 is sha256 of the lines '<sha256>  <relative path>\\n' for every file, sorted by path, __pycache__ excluded. Shape: docs/contracts/F10.md."
+    },
+    "F09": {
+      "source": "dir",
+      "path": "/Users/jmishra/Personal/tanishi-heldout/F09",
+      "tree_sha256": "fad8a9a1703a6906308936ccf765426279b5886ccf1c4c6b8563e09e935a6e68",
+      "files": {
+        "conftest.py": "9fbbba9c27bba092445cb9a5f2cc0ccfb28de9cfd741b92e62539cb3db96a293",
+        "f09x_warden.py": "0c2c24a032ef2ecc732ce29c9bbaf625ea1812264dcf3f094b0028d9fc064e00",
+        "pytest.ini": "cbe9f75018efc666402dd5e8a7ce20e162aa2b7c62cd590729faece94071ead4",
+        "test_f09x_attribution.py": "b584cbf509f5175484abbc54f66f80f1589ac86dc5642d5c7563098efaf81002",
+        "test_f09x_causal.py": "fbd7d7d95fd567393d504fbf73fdeea1aa625d1e7f3f451cd4a8b58277de8ee4",
+        "test_f09x_guard_client.py": "0d1200d3d69facd121b27cc9520d29e47377e695b57187328405d924342083bb",
+        "test_f09x_privacy.py": "49769b3ae963227a486b34d9b4822244e34ce8612b011f9492fed0559db1fc64",
+        "test_f09x_registry_gate.py": "b60d917bae082f774520b20401e2a9a5eae308b6cce675fc5f64af65ede29749",
+        "test_f09x_sandbox_paths.py": "70c65f6104fceade3179bab28166d76a829b0306a7fc989756097f9340e5bb76",
+        "test_f09x_sandbox_runs.py": "931e445a4a61c37d526367ab6cf0858014de7becd45e92f2ebcca288c189b716"
+      },
+      "note": "Held out: builders never read this folder. Examiner-owned pytest files that build/checks/f09.py runs against every surviving mutant, next to the repo's tests. tree_sha256 is sha256 of the lines '<sha256>  <relative path>\\n' for every file, sorted by path, __pycache__ and .hypothesis excluded. Shape: docs/contracts/F09.md."
     }
   }
 }
