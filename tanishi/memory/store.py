@@ -35,7 +35,12 @@ from typing import Any
 
 import httpx
 
-from tanishi.core.privacy import CloudBlockedError, ensure_cloud_allowed, is_cloud_model_tag, is_local_model
+from tanishi.core.privacy import (
+    CloudBlockedError,
+    ensure_cloud_allowed,
+    is_cloud_model_tag,
+    is_local_model,
+)
 from tanishi.core_state import l3
 from tanishi.core_state.db import migrate, open_db
 from tanishi.core_state.events import emit
@@ -158,7 +163,7 @@ def _overlap(a_from: str, a_to: str | None, b_from: str, b_to: str | None) -> bo
 
 def remember(content: str, *, kind: str, epistemic: str, source: str, observed_at: str,
              expires_at: str | None = None, subject: str | None = None, predicate: str | None = None,
-             object: str | None = None, derived_from: list[str] | None = None,  # noqa: A002 - the contract's name
+             object: str | None = None, derived_from: list[str] | None = None,
              confidence: float | None = None, personal: bool = True) -> str:
     """Store one memory and return its id. Raises ValueError, writing nothing, when it is not well formed.
 
@@ -542,7 +547,7 @@ def _ask_ollama(model: str, prompt: str) -> str:
     resp.raise_for_status()
     content = (resp.json().get("message") or {}).get("content")
     if not isinstance(content, str):
-        raise ValueError("the model sent no text")
+        raise TypeError("the model sent no text")
     return content.strip()
 
 
