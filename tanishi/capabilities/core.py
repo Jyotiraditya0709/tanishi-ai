@@ -11,6 +11,7 @@ import contextvars
 import dataclasses
 import inspect
 import logging
+import threading
 import time
 import uuid
 from contextlib import contextmanager
@@ -133,11 +134,34 @@ async def _invoke(fn: Callable[..., Any], *a: Any) -> Any:
     return out
 
 
+async def _in_daemon_thread(fn: Callable[..., Any], kwargs: dict) -> Any:
+    """Run a sync adapter in its own daemon thread. A timed-out adapter is abandoned there, so neither the call nor
+    the end of the event loop waits for it (the default executor would make asyncio.run() wait)."""
+    loop = asyncio.get_running_loop()
+    fut: asyncio.Future = loop.create_future()
+    ctx = contextvars.copy_context()
+
+    def settle(setter: Callable[[Any], None], value: Any) -> None:
+        if not fut.done():
+            setter(value)
+
+    def work() -> None:
+        try:
+            out = ctx.run(fn, **kwargs)
+        except BaseException as e:  # noqa: BLE001
+            loop.call_soon_threadsafe(settle, fut.set_exception, e)
+        else:
+            loop.call_soon_threadsafe(settle, fut.set_result, out)
+
+    threading.Thread(target=work, name="capability-adapter", daemon=True).start()
+    return await fut
+
+
 async def _run_adapter(fn: Callable[..., Any], args: dict, timeout_s: float | None) -> Any:
     if inspect.iscoroutinefunction(fn):
         coro = fn(**args)
         return await (coro if timeout_s is None else asyncio.wait_for(coro, timeout=timeout_s))
-    work = asyncio.to_thread(fn, **args)
+    work = _in_daemon_thread(fn, args)
     return await (work if timeout_s is None else asyncio.wait_for(work, timeout=timeout_s))
 
 
