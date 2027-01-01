@@ -90,6 +90,555 @@
       "after": "chunk = sock.recv( 4095)",
       "verdict": "accepted",
       "reason": "sock.recv(4096) only sets how many bytes one read may take; a reply within MAX_REPLY_BYTES is read whole either way and the loop still stops once the buffer reaches the cap, so 4095 or 4097 only moves by one byte how far the last read may run past the cap, which already depends on how the kernel splits the stream"
+    },
+    {
+      "id": "108bd2b1d341",
+      "module": "tanishi/sandbox/_launch.py",
+      "function": "_seccomp_program",
+      "before": "insns = [(ld, 0, 0, 4), (jeq, 1, 0, arch), (ret, 0, 0, _SECCOMP_EPERM), (ld, 0, 0, 0)]",
+      "after": "insns = [(ld, 0, 0, 4), (jeq, 1, 0, arch), (ret, 0, 0, _SECCOMP_EPERM), (ld, 0, 1, 0)]",
+      "verdict": "equivalent",
+      "reason": "the kernel's classic BPF interpreter reads jt and jf only on jump instructions; on this BPF_LD or BPF_RET entry of the _seccomp_program list a 1 there is ignored, so the filter loads and returns exactly the same"
+    },
+    {
+      "id": "1adee393cd92",
+      "module": "tanishi/sandbox/_launch.py",
+      "function": "_landlock",
+      "before": "handled = _FS_ABI1 | (_FS_REFER if abi >= 2 else 0) | (_FS_TRUNCATE if abi >= 3 else 0) | (",
+      "after": "handled = _FS_ABI1 | (_FS_REFER if abi >= 2 else 0) | (_FS_TRUNCATE if abi >= 3 else 1) | (",
+      "verdict": "equivalent",
+      "reason": "_FS_ABI1 is (1 << 13) - 1, which already holds bit 1 (_FS_EXECUTE), so OR-ing 1 instead of 0 into handled when the ABI is older leaves handled the same number for every abi"
+    },
+    {
+      "id": "22f106e84d2b",
+      "module": "tanishi/sandbox/_launch.py",
+      "function": "_seccomp_program",
+      "before": "return insns + [(ret, 0, 0, _SECCOMP_ALLOW), (ret, 0, 0, _SECCOMP_EPERM)]",
+      "after": "return insns + [(ret, 0, 0, _SECCOMP_ALLOW), (ret, 1, 0, _SECCOMP_EPERM)]",
+      "verdict": "equivalent",
+      "reason": "the kernel's classic BPF interpreter reads jt and jf only on jump instructions; on this BPF_LD or BPF_RET entry of the _seccomp_program list a 1 there is ignored, so the filter loads and returns exactly the same"
+    },
+    {
+      "id": "3a4a58a3d4da",
+      "module": "tanishi/sandbox/_launch.py",
+      "function": "_seccomp_program",
+      "before": "return insns + [(ret, 0, 0, _SECCOMP_ALLOW), (ret, 0, 0, _SECCOMP_EPERM)]",
+      "after": "return insns + [(ret, 1, 0, _SECCOMP_ALLOW), (ret, 0, 0, _SECCOMP_EPERM)]",
+      "verdict": "equivalent",
+      "reason": "the kernel's classic BPF interpreter reads jt and jf only on jump instructions; on this BPF_LD or BPF_RET entry of the _seccomp_program list a 1 there is ignored, so the filter loads and returns exactly the same"
+    },
+    {
+      "id": "3dc877af032d",
+      "module": "tanishi/sandbox/_launch.py",
+      "function": "_seccomp_program",
+      "before": "return insns + [(ret, 0, 0, _SECCOMP_ALLOW), (ret, 0, 0, _SECCOMP_EPERM)]",
+      "after": "return insns + [(ret, 0, 1, _SECCOMP_ALLOW), (ret, 0, 0, _SECCOMP_EPERM)]",
+      "verdict": "equivalent",
+      "reason": "the kernel's classic BPF interpreter reads jt and jf only on jump instructions; on this BPF_LD or BPF_RET entry of the _seccomp_program list a 1 there is ignored, so the filter loads and returns exactly the same"
+    },
+    {
+      "id": "434334c8c539",
+      "module": "tanishi/sandbox/_launch.py",
+      "function": "_supervise",
+      "before": "while os.waitpid(-1, os.WNOHANG)[0]:",
+      "after": "while os.waitpid(-1, os.WNOHANG)[ -1]:",
+      "verdict": "equivalent",
+      "reason": "the inner waitpid loop only reaps: ending it on a zero status ([-1] of the pair) instead of a zero pid leaves any other zombie to the next pass of `while kids := _children()`, which lists unreaped children too, so _supervise kills and reaps the same processes"
+    },
+    {
+      "id": "52372a6eae59",
+      "module": "tanishi/sandbox/_launch.py",
+      "function": "_seccomp_program",
+      "before": "insns += [(jeq, 0, 2, sys_socket), (ld, 0, 0, 16), (jeq, 1, 0, _AF_UNIX)]",
+      "after": "insns += [(jeq, 0, 2, sys_socket), (ld, 0, 1, 16), (jeq, 1, 0, _AF_UNIX)]",
+      "verdict": "equivalent",
+      "reason": "the kernel's classic BPF interpreter reads jt and jf only on jump instructions; on this BPF_LD or BPF_RET entry of the _seccomp_program list a 1 there is ignored, so the filter loads and returns exactly the same"
+    },
+    {
+      "id": "557cbf75b49e",
+      "module": "tanishi/sandbox/_launch.py",
+      "function": "_seccomp_program",
+      "before": "insns = [(ld, 0, 0, 4), (jeq, 1, 0, arch), (ret, 0, 0, _SECCOMP_EPERM), (ld, 0, 0, 0)]",
+      "after": "insns = [(ld, 0, 0, 4), (jeq, 1, 0, arch), (ret, 0, 1, _SECCOMP_EPERM), (ld, 0, 0, 0)]",
+      "verdict": "equivalent",
+      "reason": "the kernel's classic BPF interpreter reads jt and jf only on jump instructions; on this BPF_LD or BPF_RET entry of the _seccomp_program list a 1 there is ignored, so the filter loads and returns exactly the same"
+    },
+    {
+      "id": "55b225622c41",
+      "module": "tanishi/sandbox/_launch.py",
+      "function": "<module>",
+      "before": "_SECCOMP_ALLOW, _SECCOMP_EPERM = 0x7FFF0000, 0x00050000 | 1",
+      "after": "_SECCOMP_ALLOW, _SECCOMP_EPERM = 0x7FFF0000, 327681 | 1",
+      "verdict": "equivalent",
+      "reason": "327681 is 0x50001, and 0x50001 | 1 is 0x50001 again: _SECCOMP_EPERM keeps the value of 0x00050000 | 1 (SECCOMP_RET_ERRNO with EPERM), so every filter returns the same"
+    },
+    {
+      "id": "64dfe4dd87eb",
+      "module": "tanishi/sandbox/_launch.py",
+      "function": "_landlock",
+      "before": "_FS_IOCTL_DEV if abi >= 5 else 0)",
+      "after": "_FS_IOCTL_DEV if abi >= 5 else 1)",
+      "verdict": "equivalent",
+      "reason": "_FS_ABI1 is (1 << 13) - 1, which already holds bit 1 (_FS_EXECUTE), so OR-ing 1 instead of 0 into handled when the ABI is older leaves handled the same number for every abi"
+    },
+    {
+      "id": "6583022f3bfb",
+      "module": "tanishi/sandbox/_launch.py",
+      "function": "_landlock",
+      "before": "handled = _FS_ABI1 | (_FS_REFER if abi >= 2 else 0) | (_FS_TRUNCATE if abi >= 3 else 0) | (",
+      "after": "handled = _FS_ABI1 | (_FS_REFER if abi >= 2 else 1) | (_FS_TRUNCATE if abi >= 3 else 0) | (",
+      "verdict": "equivalent",
+      "reason": "_FS_ABI1 is (1 << 13) - 1, which already holds bit 1 (_FS_EXECUTE), so OR-ing 1 instead of 0 into handled when the ABI is older leaves handled the same number for every abi"
+    },
+    {
+      "id": "9e30bdb77fda",
+      "module": "tanishi/sandbox/_launch.py",
+      "function": "_landlock",
+      "before": "_pack_ = 1",
+      "after": "_pack_ = 2",
+      "verdict": "equivalent",
+      "reason": "with _pack_ = 2 the Beneath struct is still 12 bytes with fd at offset 8, the layout landlock_add_rule reads: its uint64 sits at 0 and its int32 at 8 under both packings"
+    },
+    {
+      "id": "a69e346c13b5",
+      "module": "tanishi/sandbox/_launch.py",
+      "function": "_seccomp_program",
+      "before": "insns = [(ld, 0, 0, 4), (jeq, 1, 0, arch), (ret, 0, 0, _SECCOMP_EPERM), (ld, 0, 0, 0)]",
+      "after": "insns = [(ld, 0, 1, 4), (jeq, 1, 0, arch), (ret, 0, 0, _SECCOMP_EPERM), (ld, 0, 0, 0)]",
+      "verdict": "equivalent",
+      "reason": "the kernel's classic BPF interpreter reads jt and jf only on jump instructions; on this BPF_LD or BPF_RET entry of the _seccomp_program list a 1 there is ignored, so the filter loads and returns exactly the same"
+    },
+    {
+      "id": "b0f0659bfe7e",
+      "module": "tanishi/sandbox/_launch.py",
+      "function": "_supervise",
+      "before": "break",
+      "after": "continue",
+      "verdict": "equivalent",
+      "reason": "ChildProcessError from waitpid(-1) means _supervise has no child at all, so the next _children() is empty and `while kids := _children()` ends; continue and break both leave the loop with every child killed and reaped"
+    },
+    {
+      "id": "b5ae28ba31bf",
+      "module": "tanishi/sandbox/_launch.py",
+      "function": "_seccomp_program",
+      "before": "return insns + [(ret, 0, 0, _SECCOMP_ALLOW), (ret, 0, 0, _SECCOMP_EPERM)]",
+      "after": "return insns + [(ret, 0, 0, _SECCOMP_ALLOW), (ret, 0, 1, _SECCOMP_EPERM)]",
+      "verdict": "equivalent",
+      "reason": "the kernel's classic BPF interpreter reads jt and jf only on jump instructions; on this BPF_LD or BPF_RET entry of the _seccomp_program list a 1 there is ignored, so the filter loads and returns exactly the same"
+    },
+    {
+      "id": "ba5d8a772464",
+      "module": "tanishi/sandbox/_launch.py",
+      "function": "_seccomp_program",
+      "before": "insns = [(ld, 0, 0, 4), (jeq, 1, 0, arch), (ret, 0, 0, _SECCOMP_EPERM), (ld, 0, 0, 0)]",
+      "after": "insns = [(ld, 0, 0, 4), (jeq, 1, 0, arch), (ret, 1, 0, _SECCOMP_EPERM), (ld, 0, 0, 0)]",
+      "verdict": "equivalent",
+      "reason": "the kernel's classic BPF interpreter reads jt and jf only on jump instructions; on this BPF_LD or BPF_RET entry of the _seccomp_program list a 1 there is ignored, so the filter loads and returns exactly the same"
+    },
+    {
+      "id": "bd81ca773191",
+      "module": "tanishi/sandbox/_launch.py",
+      "function": "_seccomp_program",
+      "before": "insns += [(jeq, 0, 2, sys_socket), (ld, 0, 0, 16), (jeq, 1, 0, _AF_UNIX)]",
+      "after": "insns += [(jeq, 0, 2, sys_socket), (ld, 1, 0, 16), (jeq, 1, 0, _AF_UNIX)]",
+      "verdict": "equivalent",
+      "reason": "the kernel's classic BPF interpreter reads jt and jf only on jump instructions; on this BPF_LD or BPF_RET entry of the _seccomp_program list a 1 there is ignored, so the filter loads and returns exactly the same"
+    },
+    {
+      "id": "d0276e08893d",
+      "module": "tanishi/sandbox/_launch.py",
+      "function": "_seccomp_program",
+      "before": "insns = [(ld, 0, 0, 4), (jeq, 1, 0, arch), (ret, 0, 0, _SECCOMP_EPERM), (ld, 0, 0, 0)]",
+      "after": "insns = [(ld, 0, 0, 4), (jeq, 1, 0, arch), (ret, 0, 0, _SECCOMP_EPERM), (ld, 1, 0, 0)]",
+      "verdict": "equivalent",
+      "reason": "the kernel's classic BPF interpreter reads jt and jf only on jump instructions; on this BPF_LD or BPF_RET entry of the _seccomp_program list a 1 there is ignored, so the filter loads and returns exactly the same"
+    },
+    {
+      "id": "d409c8d804ab",
+      "module": "tanishi/sandbox/_launch.py",
+      "function": "_seccomp_program",
+      "before": "insns = [(ld, 0, 0, 4), (jeq, 1, 0, arch), (ret, 0, 0, _SECCOMP_EPERM), (ld, 0, 0, 0)]",
+      "after": "insns = [(ld, 1, 0, 4), (jeq, 1, 0, arch), (ret, 0, 0, _SECCOMP_EPERM), (ld, 0, 0, 0)]",
+      "verdict": "equivalent",
+      "reason": "the kernel's classic BPF interpreter reads jt and jf only on jump instructions; on this BPF_LD or BPF_RET entry of the _seccomp_program list a 1 there is ignored, so the filter loads and returns exactly the same"
+    },
+    {
+      "id": "df915b4cee39",
+      "module": "tanishi/sandbox/_launch.py",
+      "function": "_supervise",
+      "before": "while os.waitpid(-1, os.WNOHANG)[0]:",
+      "after": "while os.waitpid(-1, os.WNOHANG)[ 1]:",
+      "verdict": "equivalent",
+      "reason": "the inner waitpid loop only reaps: ending it on a zero status instead of a zero pid leaves any other zombie to the next pass of `while kids := _children()`, which lists unreaped children too, so _supervise kills and reaps the same processes and exits the same"
+    },
+    {
+      "id": "fbbea7c55981",
+      "module": "tanishi/sandbox/_launch.py",
+      "function": "_supervise",
+      "before": "while os.waitpid(-1, os.WNOHANG)[0]:",
+      "after": "while not os.waitpid(-1, os.WNOHANG)[0]:",
+      "verdict": "equivalent",
+      "reason": "`while not os.waitpid(-1, os.WNOHANG)[0]` waits until one SIGKILLed child is reaped and then re-lists: every child _children() lists was just sent SIGKILL, so one is always reaped soon, and the outer loop still ends only when none is left; same kills, same exit"
+    },
+    {
+      "id": "065e5cbcc03f",
+      "module": "tanishi/sandbox/backends.py",
+      "function": "<module>",
+      "before": "max_processes: int = 256, max_disk_mb: int = 64, fds: tuple[int, ...] = ()) -> list[str]:",
+      "after": "max_processes: int = 255, max_disk_mb: int = 64, fds: tuple[int, ...] = ()) -> list[str]:",
+      "verdict": "accepted",
+      "reason": "the only caller of docker_argv, Sandbox.popen, passes wall_seconds, max_processes and max_disk_mb explicitly, so changing these defaults (3600, 256, 64) changes no docker run the product starts"
+    },
+    {
+      "id": "084e2e86f48e",
+      "module": "tanishi/sandbox/backends.py",
+      "function": "<module>",
+      "before": "network: bool, cpu_seconds: int, memory_mb: int, argv: list[str], wall_seconds: int = 3600,",
+      "after": "network: bool, cpu_seconds: int, memory_mb: int, argv: list[str], wall_seconds: int = 3599,",
+      "verdict": "accepted",
+      "reason": "the only caller of docker_argv, Sandbox.popen, passes wall_seconds, max_processes and max_disk_mb explicitly, so changing these defaults (3600, 256, 64) changes no docker run the product starts"
+    },
+    {
+      "id": "38f5724f9981",
+      "module": "tanishi/sandbox/backends.py",
+      "function": "<module>",
+      "before": "network: bool, cpu_seconds: int, memory_mb: int, argv: list[str], wall_seconds: int = 3600,",
+      "after": "network: bool, cpu_seconds: int, memory_mb: int, argv: list[str], wall_seconds: int = 3601,",
+      "verdict": "accepted",
+      "reason": "the only caller of docker_argv, Sandbox.popen, passes wall_seconds, max_processes and max_disk_mb explicitly, so changing these defaults (3600, 256, 64) changes no docker run the product starts"
+    },
+    {
+      "id": "52fcb623ff85",
+      "module": "tanishi/sandbox/backends.py",
+      "function": "_carved",
+      "before": "if below and os.path.isdir(p) and not os.path.islink(p):",
+      "after": "if below or os.path.isdir(p) and not os.path.islink(p):",
+      "verdict": "equivalent",
+      "reason": "_carved(p, []) returns [[p, 'ro']], the else branch's rule, and a non-empty `below` only comes from refused_under walking into p, which os.walk does only for a real folder that is not a link; so `below or ...` grants the same rules"
+    },
+    {
+      "id": "6357cc332bd7",
+      "module": "tanishi/sandbox/backends.py",
+      "function": "docker_available",
+      "before": "done = subprocess.run([exe, \"info\", \"--format\", \"{{.ServerVersion}}\"], capture_output=True, timeout=15,",
+      "after": "done = subprocess.run([exe, \"info\", \"--format\", \"{{.ServerVersion}}\"], capture_output=True, timeout= 16,",
+      "verdict": "accepted",
+      "reason": "docker_available gives an unresponsive `docker info` 14 or 16 s instead of 15 before it answers False; either way no daemon means no Docker backend, so code a model wrote fails closed on macOS"
+    },
+    {
+      "id": "6d05eb78c478",
+      "module": "tanishi/sandbox/backends.py",
+      "function": "docker_available",
+      "before": "done = subprocess.run([exe, \"info\", \"--format\", \"{{.ServerVersion}}\"], capture_output=True, timeout=15,",
+      "after": "done = subprocess.run([exe, \"info\", \"--format\", \"{{.ServerVersion}}\"], capture_output=True, timeout= 14,",
+      "verdict": "accepted",
+      "reason": "docker_available gives an unresponsive `docker info` 14 or 16 s instead of 15 before it answers False; either way no daemon means no Docker backend, so code a model wrote fails closed on macOS"
+    },
+    {
+      "id": "6fb5bbd61dd3",
+      "module": "tanishi/sandbox/backends.py",
+      "function": "<module>",
+      "before": "max_processes: int = 256, max_disk_mb: int = 64, fds: tuple[int, ...] = ()) -> list[str]:",
+      "after": "max_processes: int = 256, max_disk_mb: int = 65, fds: tuple[int, ...] = ()) -> list[str]:",
+      "verdict": "accepted",
+      "reason": "the only caller of docker_argv, Sandbox.popen, passes wall_seconds, max_processes and max_disk_mb explicitly, so changing these defaults (3600, 256, 64) changes no docker run the product starts"
+    },
+    {
+      "id": "b746a3373cb4",
+      "module": "tanishi/sandbox/backends.py",
+      "function": "<module>",
+      "before": "max_processes: int = 256, max_disk_mb: int = 64, fds: tuple[int, ...] = ()) -> list[str]:",
+      "after": "max_processes: int = 256, max_disk_mb: int = 63, fds: tuple[int, ...] = ()) -> list[str]:",
+      "verdict": "accepted",
+      "reason": "the only caller of docker_argv, Sandbox.popen, passes wall_seconds, max_processes and max_disk_mb explicitly, so changing these defaults (3600, 256, 64) changes no docker run the product starts"
+    },
+    {
+      "id": "b9ef522d3016",
+      "module": "tanishi/sandbox/backends.py",
+      "function": "<module>",
+      "before": "max_processes: int = 256, max_disk_mb: int = 64, fds: tuple[int, ...] = ()) -> list[str]:",
+      "after": "max_processes: int = 257, max_disk_mb: int = 64, fds: tuple[int, ...] = ()) -> list[str]:",
+      "verdict": "accepted",
+      "reason": "the only caller of docker_argv, Sandbox.popen, passes wall_seconds, max_processes and max_disk_mb explicitly, so changing these defaults (3600, 256, 64) changes no docker run the product starts"
+    },
+    {
+      "id": "ea9cec1581d3",
+      "module": "tanishi/sandbox/backends.py",
+      "function": "_carved",
+      "before": "if below and os.path.isdir(p) and not os.path.islink(p):",
+      "after": "if below and os.path.isdir(p) or not os.path.islink(p):",
+      "verdict": "equivalent",
+      "reason": "_carved(p, []) returns [[p, 'ro']], the else branch's rule, and a non-empty `below` means os.walk entered p, a real folder; so `below and isdir(p) or not islink(p)` builds the same _carved rules for every tree"
+    },
+    {
+      "id": "00ebeba3f3f4",
+      "module": "tanishi/sandbox/core.py",
+      "function": "_kill_members",
+      "before": "for _ in range(50):",
+      "after": "for _ in range( 49):",
+      "verdict": "accepted",
+      "reason": "each of the range(50) passes of _kill_members SIGKILLs every member it finds, 20 ms apart; a run still alive after that many passes forks faster than it is killed, and one pass more or less does not change whether it outlives the loop"
+    },
+    {
+      "id": "0cc1ddbaf78a",
+      "module": "tanishi/sandbox/core.py",
+      "function": "_Capture._read",
+      "before": "while chunk := self._pipe.read1(65536) if hasattr(self._pipe, \"read1\") else self._pipe.read(65536):",
+      "after": "while chunk := self._pipe.read1( 65535) if hasattr(self._pipe, \"read1\") else self._pipe.read(65536):",
+      "verdict": "equivalent",
+      "reason": "_Capture._read keeps the first OUTPUT_LIMIT bytes in order whatever size each read1/read chunk has (65535, 65536 or 65537 bytes), so the captured text is byte for byte the same"
+    },
+    {
+      "id": "10ab7504dd2e",
+      "module": "tanishi/sandbox/core.py",
+      "function": "_force_rmtree",
+      "before": "shutil.rmtree(path, onexc=fix) if sys.version_info >= (3, 12) else shutil.rmtree(path, onerror=fix)",
+      "after": "shutil.rmtree(path, onexc=fix) if sys.version_info >= ( 4, 12) else shutil.rmtree(path, onerror=fix)",
+      "verdict": "equivalent",
+      "reason": "on Python 3.11 and later rmtree accepts onerror, and on 3.12+ it calls onerror and onexc handlers with the same func and path; fix ignores its third argument (_exc), so this sys.version_info test choosing onerror (or the same branch as before) deletes exactly the same"
+    },
+    {
+      "id": "16a56c0886c6",
+      "module": "tanishi/sandbox/core.py",
+      "function": "Sandbox.run",
+      "before": "out.join(5)",
+      "after": "out.join( 4)",
+      "verdict": "accepted",
+      "reason": "Sandbox.run waits 4 or 6 s instead of 5 (out.join/err.join) for the reader threads after the run ends; every process of the run is killed by then, so the pipes are at end of file and the threads finish at once"
+    },
+    {
+      "id": "1aab08e15602",
+      "module": "tanishi/sandbox/core.py",
+      "function": "_force_rmtree",
+      "before": "shutil.rmtree(path, onexc=fix) if sys.version_info >= (3, 12) else shutil.rmtree(path, onerror=fix)",
+      "after": "shutil.rmtree(path, onexc=fix) if sys.version_info >= (3, 11) else shutil.rmtree(path, onerror=fix)",
+      "verdict": "accepted",
+      "reason": "on Python 3.12 and later (what F09, CI and the venv run) this sys.version_info test still picks onexc=fix, the same call; only on 3.11, whose rmtree has no onexc, would it raise TypeError in _force_rmtree"
+    },
+    {
+      "id": "1f9acd184f96",
+      "module": "tanishi/sandbox/core.py",
+      "function": "Sandbox.run",
+      "before": "err.join(5)",
+      "after": "err.join( 4)",
+      "verdict": "accepted",
+      "reason": "Sandbox.run waits 4 or 6 s instead of 5 (out.join/err.join) for the reader threads after the run ends; every process of the run is killed by then, so the pipes are at end of file and the threads finish at once"
+    },
+    {
+      "id": "21a687a3d362",
+      "module": "tanishi/sandbox/core.py",
+      "function": "_force_rmtree",
+      "before": "shutil.rmtree(path, onexc=fix) if sys.version_info >= (3, 12) else shutil.rmtree(path, onerror=fix)",
+      "after": "shutil.rmtree(path, onexc=fix) if sys.version_info >= (3, 13) else shutil.rmtree(path, onerror=fix)",
+      "verdict": "equivalent",
+      "reason": "on Python 3.11 and later rmtree accepts onerror, and on 3.12+ it calls onerror and onexc handlers with the same func and path; fix ignores its third argument (_exc), so this sys.version_info test choosing onerror (or the same branch as before) deletes exactly the same"
+    },
+    {
+      "id": "38adf9ffc7ac",
+      "module": "tanishi/sandbox/core.py",
+      "function": "_force_rmtree",
+      "before": "shutil.rmtree(path, onexc=fix) if sys.version_info >= (3, 12) else shutil.rmtree(path, onerror=fix)",
+      "after": "shutil.rmtree(path, onexc=fix) if sys.version_info < (3, 12) else shutil.rmtree(path, onerror=fix)",
+      "verdict": "equivalent",
+      "reason": "on Python 3.11 and later rmtree accepts onerror, and on 3.12+ it calls onerror and onexc handlers with the same func and path; fix ignores its third argument (_exc), so this sys.version_info test choosing onerror (or the same branch as before) deletes exactly the same"
+    },
+    {
+      "id": "4ee96365010a",
+      "module": "tanishi/sandbox/core.py",
+      "function": "Sandbox.popen",
+      "before": "stdout, pass_fds = pass_fds[0], ()",
+      "after": "stdout, pass_fds = pass_fds[ -1], ()",
+      "verdict": "equivalent",
+      "reason": "under Docker popen has just refused pass_fds with more than one descriptor, so pass_fds[-1] and pass_fds[0] are the same descriptor that becomes stdout"
+    },
+    {
+      "id": "510e90ce2623",
+      "module": "tanishi/sandbox/core.py",
+      "function": "Sandbox.popen",
+      "before": "cpu = max(1, math.ceil(self.cpu_seconds))",
+      "after": "cpu = max( 0, math.ceil(self.cpu_seconds))",
+      "verdict": "equivalent",
+      "reason": "_positive has made cpu_seconds a finite number above 0, so math.ceil(self.cpu_seconds) is at least 1 and max(0, ...) is the same cpu as max(1, ...)"
+    },
+    {
+      "id": "51e9c4755f29",
+      "module": "tanishi/sandbox/core.py",
+      "function": "Sandbox._kill_all",
+      "before": "p.wait(5)",
+      "after": "p.wait( 6)",
+      "verdict": "accepted",
+      "reason": "_kill_all waits 4 or 6 s instead of 5 (p.wait) for each SIGKILLed process; a killed process is reaped in milliseconds, and a TimeoutExpired is swallowed either way"
+    },
+    {
+      "id": "53a56e6f0a9f",
+      "module": "tanishi/sandbox/core.py",
+      "function": "_force_rmtree.fix",
+      "before": "shutil.rmtree(p, ignore_errors=True)",
+      "after": "shutil.rmtree(p, ignore_errors=False)",
+      "verdict": "accepted",
+      "reason": "with ignore_errors=False the rmtree inside _force_rmtree's fix stops at the first entry it cannot delete (the OSError is swallowed by fix) instead of removing the rest; that entry remains either way, so close() still raises that scratch could not be deleted"
+    },
+    {
+      "id": "583989ec9e52",
+      "module": "tanishi/sandbox/core.py",
+      "function": "_Capture._read",
+      "before": "while chunk := self._pipe.read1(65536) if hasattr(self._pipe, \"read1\") else self._pipe.read(65536):",
+      "after": "while chunk := self._pipe.read1(65536) if hasattr(self._pipe, \"read1\") else self._pipe.read( 65537):",
+      "verdict": "equivalent",
+      "reason": "_Capture._read keeps the first OUTPUT_LIMIT bytes in order whatever size each read1/read chunk has (65535, 65536 or 65537 bytes), so the captured text is byte for byte the same"
+    },
+    {
+      "id": "5ecb093d7343",
+      "module": "tanishi/sandbox/core.py",
+      "function": "_force_rmtree",
+      "before": "shutil.rmtree(path, onexc=fix) if sys.version_info >= (3, 12) else shutil.rmtree(path, onerror=fix)",
+      "after": "shutil.rmtree(path, onexc=fix) if sys.version_info > (3, 12) else shutil.rmtree(path, onerror=fix)",
+      "verdict": "equivalent",
+      "reason": "on Python 3.11 and later rmtree accepts onerror, and on 3.12+ it calls onerror and onexc handlers with the same func and path; fix ignores its third argument (_exc), so this sys.version_info test choosing onerror (or the same branch as before) deletes exactly the same"
+    },
+    {
+      "id": "6b34aaaa122e",
+      "module": "tanishi/sandbox/core.py",
+      "function": "_Capture._read",
+      "before": "while chunk := self._pipe.read1(65536) if hasattr(self._pipe, \"read1\") else self._pipe.read(65536):",
+      "after": "while chunk := self._pipe.read1( 65537) if hasattr(self._pipe, \"read1\") else self._pipe.read(65536):",
+      "verdict": "equivalent",
+      "reason": "_Capture._read keeps the first OUTPUT_LIMIT bytes in order whatever size each read1/read chunk has (65535, 65536 or 65537 bytes), so the captured text is byte for byte the same"
+    },
+    {
+      "id": "8f349d336e99",
+      "module": "tanishi/sandbox/core.py",
+      "function": "Sandbox._kill_all",
+      "before": "p.wait(5)",
+      "after": "p.wait( 4)",
+      "verdict": "accepted",
+      "reason": "_kill_all waits 4 or 6 s instead of 5 (p.wait) for each SIGKILLed process; a killed process is reaped in milliseconds, and a TimeoutExpired is swallowed either way"
+    },
+    {
+      "id": "94c449572409",
+      "module": "tanishi/sandbox/core.py",
+      "function": "Sandbox.run",
+      "before": "out.join(5)",
+      "after": "out.join( 6)",
+      "verdict": "accepted",
+      "reason": "Sandbox.run waits 4 or 6 s instead of 5 (out.join/err.join) for the reader threads after the run ends; every process of the run is killed by then, so the pipes are at end of file and the threads finish at once"
+    },
+    {
+      "id": "95506cb77380",
+      "module": "tanishi/sandbox/core.py",
+      "function": "_Watch.join",
+      "before": "self._thread.join(10)",
+      "after": "self._thread.join( 11)",
+      "verdict": "accepted",
+      "reason": "_Watch.join waits 9 or 11 s instead of 10 for the watchdog thread, which ends within one POLL_S of the run's exit; the bound matters only if that thread hangs"
+    },
+    {
+      "id": "9a85ecd09189",
+      "module": "tanishi/sandbox/core.py",
+      "function": "Sandbox.run",
+      "before": "err.join(5)",
+      "after": "err.join( 6)",
+      "verdict": "accepted",
+      "reason": "Sandbox.run waits 4 or 6 s instead of 5 (out.join/err.join) for the reader threads after the run ends; every process of the run is killed by then, so the pipes are at end of file and the threads finish at once"
+    },
+    {
+      "id": "9afc6f79f46b",
+      "module": "tanishi/sandbox/core.py",
+      "function": "_Capture._read",
+      "before": "if len(self._buf) < OUTPUT_LIMIT:",
+      "after": "if len(self._buf) <= OUTPUT_LIMIT:",
+      "verdict": "equivalent",
+      "reason": "when len(self._buf) == OUTPUT_LIMIT the slice chunk[: OUTPUT_LIMIT - len(buf)] is empty, so `<=` appends nothing more than `<` does and _buf never exceeds OUTPUT_LIMIT"
+    },
+    {
+      "id": "a4b3cbf7e667",
+      "module": "tanishi/sandbox/core.py",
+      "function": "_Watch.join",
+      "before": "self._thread.join(10)",
+      "after": "self._thread.join( 9)",
+      "verdict": "accepted",
+      "reason": "_Watch.join waits 9 or 11 s instead of 10 for the watchdog thread, which ends within one POLL_S of the run's exit; the bound matters only if that thread hangs"
+    },
+    {
+      "id": "ab3737caa0bb",
+      "module": "tanishi/sandbox/core.py",
+      "function": "_process_cap",
+      "before": "out = subprocess.run([\"ps\", \"-U\", str(uid), \"-o\", \"pid=\"], capture_output=True, timeout=10, check=False)",
+      "after": "out = subprocess.run([\"ps\", \"-U\", str(uid), \"-o\", \"pid=\"], capture_output=True, timeout= 9, check=False)",
+      "verdict": "accepted",
+      "reason": "_process_cap gives `ps -U` 9 or 11 s instead of 10 before it returns None; ps answers in milliseconds, and None (no RLIMIT_NPROC) still leaves the watchdog's max_processes check"
+    },
+    {
+      "id": "b0ce224b060b",
+      "module": "tanishi/sandbox/core.py",
+      "function": "_force_rmtree",
+      "before": "shutil.rmtree(path, onexc=fix) if sys.version_info >= (3, 12) else shutil.rmtree(path, onerror=fix)",
+      "after": "shutil.rmtree(path, onexc=fix) if not sys.version_info >= (3, 12) else shutil.rmtree(path, onerror=fix)",
+      "verdict": "equivalent",
+      "reason": "on Python 3.11 and later rmtree accepts onerror, and on 3.12+ it calls onerror and onexc handlers with the same func and path; fix ignores its third argument (_exc), so this sys.version_info test choosing onerror (or the same branch as before) deletes exactly the same"
+    },
+    {
+      "id": "b7734650f7c6",
+      "module": "tanishi/sandbox/core.py",
+      "function": "_docker_quiet",
+      "before": "subprocess.run([exe, *args], capture_output=True, timeout=30, check=False, env=env)",
+      "after": "subprocess.run([exe, *args], capture_output=True, timeout= 31, check=False, env=env)",
+      "verdict": "accepted",
+      "reason": "_docker_quiet gives `docker kill`/`docker rm -f` 29 or 31 s instead of 30 before it gives up; the call is best effort either way, and the container also ends at its wall limit by _DOCKER_SHIM's alarm"
+    },
+    {
+      "id": "c27ec6be5c31",
+      "module": "tanishi/sandbox/core.py",
+      "function": "_processes",
+      "before": "timeout=10, check=False).stdout.decode(\"ascii\", errors=\"replace\")",
+      "after": "timeout= 11, check=False).stdout.decode(\"ascii\", errors=\"replace\")",
+      "verdict": "accepted",
+      "reason": "_processes waits 11 s instead of 10 for ps before it returns no processes; the watchdog then just polls again, and _kill_members repeats its pass up to 50 times"
+    },
+    {
+      "id": "c4ac22c2027c",
+      "module": "tanishi/sandbox/core.py",
+      "function": "_docker_quiet",
+      "before": "subprocess.run([exe, *args], capture_output=True, timeout=30, check=False, env=env)",
+      "after": "subprocess.run([exe, *args], capture_output=True, timeout= 29, check=False, env=env)",
+      "verdict": "accepted",
+      "reason": "_docker_quiet gives `docker kill`/`docker rm -f` 29 or 31 s instead of 30 before it gives up; the call is best effort either way, and the container also ends at its wall limit by _DOCKER_SHIM's alarm"
+    },
+    {
+      "id": "ca040f1bb699",
+      "module": "tanishi/sandbox/core.py",
+      "function": "_force_rmtree",
+      "before": "shutil.rmtree(path, onexc=fix) if sys.version_info >= (3, 12) else shutil.rmtree(path, onerror=fix)",
+      "after": "shutil.rmtree(path, onexc=fix) if sys.version_info >= ( 2, 12) else shutil.rmtree(path, onerror=fix)",
+      "verdict": "accepted",
+      "reason": "on Python 3.12 and later (what F09, CI and the venv run) this sys.version_info test still picks onexc=fix, the same call; only on 3.11, whose rmtree has no onexc, would it raise TypeError in _force_rmtree"
+    },
+    {
+      "id": "e4e8efad9dc7",
+      "module": "tanishi/sandbox/core.py",
+      "function": "_kill_members",
+      "before": "for _ in range(50):",
+      "after": "for _ in range( 51):",
+      "verdict": "accepted",
+      "reason": "each of the range(50) passes of _kill_members SIGKILLs every member it finds, 20 ms apart; a run still alive after that many passes forks faster than it is killed, and one pass more or less does not change whether it outlives the loop"
+    },
+    {
+      "id": "ea9407228f7a",
+      "module": "tanishi/sandbox/core.py",
+      "function": "_processes",
+      "before": "timeout=10, check=False).stdout.decode(\"ascii\", errors=\"replace\")",
+      "after": "timeout= 9, check=False).stdout.decode(\"ascii\", errors=\"replace\")",
+      "verdict": "accepted",
+      "reason": "_processes gives ps 9 s instead of 10 before it returns no processes for that poll; ps answers in milliseconds, and a missed poll is retried POLL_S later"
+    },
+    {
+      "id": "f499b1569a99",
+      "module": "tanishi/sandbox/core.py",
+      "function": "_process_cap",
+      "before": "out = subprocess.run([\"ps\", \"-U\", str(uid), \"-o\", \"pid=\"], capture_output=True, timeout=10, check=False)",
+      "after": "out = subprocess.run([\"ps\", \"-U\", str(uid), \"-o\", \"pid=\"], capture_output=True, timeout= 11, check=False)",
+      "verdict": "accepted",
+      "reason": "_process_cap gives `ps -U` 9 or 11 s instead of 10 before it returns None; ps answers in milliseconds, and None (no RLIMIT_NPROC) still leaves the watchdog's max_processes check"
     }
   ]
 }

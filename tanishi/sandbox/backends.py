@@ -182,7 +182,7 @@ def landlock_abi() -> int:
     if not sys.platform.startswith("linux"):
         return 0
     try:
-        libc = ctypes.CDLL(None, use_errno=True)
+        libc = ctypes.CDLL(None)  # errno is not read: a failure is just ABI 0
         libc.syscall.restype = ctypes.c_long
         abi = libc.syscall(ctypes.c_long(444), None, ctypes.c_long(0), ctypes.c_long(1))
     except (OSError, AttributeError):
@@ -254,6 +254,8 @@ def docker_available() -> bool:
         try:
             done = subprocess.run([exe, "info", "--format", "{{.ServerVersion}}"], capture_output=True, timeout=15,
                                   check=False, env=env)
+            # `docker info` exits 0 even when no daemon answers ("Docker Desktop is unable to start" on stderr):
+            # only a server version on stdout means there is a daemon to run the container.
             _DOCKER_OK[exe] = done.returncode == 0 and bool((done.stdout or b"").strip())
         except (OSError, subprocess.TimeoutExpired):
             _DOCKER_OK[exe] = False
