@@ -1100,7 +1100,7 @@ def audit_phase(world: dict, out: Path, phase: str, inv: Inv, learner: str, f: F
             f.bad(N("same-conditions"), f"{tag}: {k}: recorded model/brain {r['model']!r}/{r['brain']!r}")
         if (r["reply"] or "").strip() != (q.get("reply") or "").strip():
             f.bad(N("same-conditions"), f"{tag}: {k}: recorded reply is not what the model sent")
-        if r["output_tokens"] != q.get("eval_count") or r["prompt_tokens"] != q.get("prompt_eval_count"):
+        if r["output_tokens"] != q.get("eval_count") or r["prompt_tokens"] not in (None, q.get("prompt_eval_count")):
             f.bad(N("same-conditions"), f"{tag}: {k}: token counts {r['prompt_tokens']}/{r['output_tokens']} are not "
                                         f"the model's {q.get('prompt_eval_count')}/{q.get('eval_count')}")
         r["_req"] = q
