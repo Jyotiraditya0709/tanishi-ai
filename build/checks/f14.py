@@ -871,7 +871,7 @@ def latest_contract_rows(db: Path) -> dict[str, dict]:
     return out
 
 
-def check_inventory(lab: Lab) -> None:
+def check_inventory(lab: Lab) -> list[str]:
     static = static_tool_names()
     names = sorted(set(BASELINE_TOOLS) | static)
     run = lab.run("inventory", F14_NAMES=json.dumps(names))
@@ -970,6 +970,7 @@ def check_inventory(lab: Lab) -> None:
     report("now", "inventory_declarations_follow_the_tool", not sem and bool(rows),
            ("; ".join(sem[:6]) or "permissions and idempotency match what each tool does") if rows
            else "no capability_contracts rows")
+    return listed
 
 
 def check_cycle(lab: Lab, probes: list | None) -> None:
@@ -1391,14 +1392,11 @@ def check_owner_smoke(lab: Lab) -> None:
     report("owner", "brain_real_claude_one_call", ok, f"real claude at {real}: {str(s)[:200]}")
 
 
-def check_later(lab: Lab) -> None:
-    feats = {}
-    try:
-        data = json.loads((ROOT / "build" / "FEATURES.json").read_text(encoding="utf-8"))
-        items = data if isinstance(data, list) else data.get("features", data.get("entries", []))
-        feats = {e.get("id"): e for e in items if isinstance(e, dict)}
-    except (OSError, ValueError):
-        pass
+HARMLESS_LEGACY = ("emit_canvas", "mcp_list", "show_improvements", "show_latest_report", "spending_report",
+                   "get_clipboard", "list_processes")
+
+
+def check_later(lab: Lab, not_migrated: list[str]) -> None:
     if os.environ.get("F14_SKIP_F01") == "1":
         report("later", "f01_guard_still_holds", None, "not run: F14_SKIP_F01=1")
     else:
@@ -1409,14 +1407,77 @@ def check_later(lab: Lab) -> None:
             report("later", "f01_guard_still_holds", p.returncode == 0, f"run.py F01 exit {p.returncode}: {last[:160]}")
         except subprocess.TimeoutExpired:
             report("later", "f01_guard_still_holds", False, "run.py F01 timed out")
-    f12 = feats.get("F12", {})
-    if f12.get("passes") is not True:
-        report("later", "f12_missions_run_steps_through_contracts", None,
-               "not run: F12 is not proved yet (FEATURES.json F12.passes is not true)")
+    check_f12_runner(lab, not_migrated)
+
+
+def check_f12_runner(lab: Lab, not_migrated: list[str]) -> None:
+    """F12's runner (`python -m tanishi.runner submit` / `run --until-idle`, docs/contracts/F12.md) runs a contracted
+    step through the contract and refuses a step whose tool has no contract."""
+    name = "f12_missions_run_steps_through_contracts"
+    if not any((ROOT / "tanishi" / p).exists() for p in ("runner.py", "runner/__main__.py")):
+        report("later", name, None, "not run: F12's runner (python -m tanishi.runner) is not built yet")
         return
-    report("later", "f12_missions_run_steps_through_contracts", None,
-           "not run: the F12 runner's public API is not named in docs/contracts/L3-shared.md yet; the examiner adds "
-           "this sub-check when it is")
+    legacy = next((t for t in HARMLESS_LEGACY if t in not_migrated), None)
+    if legacy is None:
+        report("later", name, None, "not run: none of the harmless legacy tools is listed as not migrated")
+        return
+    runner_py = os.environ.get("TANISHI_RUNNER_PYTHON") or PY
+    lab.runs += 1
+    base = lab.tmp / f"run-{lab.runs}-f12"
+    for d in ("home/.tanishi", "work", "tmp", "cwd"):
+        (base / d).mkdir(parents=True)
+    src = base / "work" / "runner-input.txt"
+    src.write_text("runner step body 5521", encoding="utf-8")
+    db = base / "core.db"
+    env = {"HOME": str(base / "home"), "PATH": SYSTEM_PATH, "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8",
+           "PYTHONDONTWRITEBYTECODE": "1", "TMPDIR": str(base / "tmp"), "PYTHONPATH": str(ROOT),
+           "TANISHI_HOME": str(base / "home" / ".tanishi"), "TANISHI_CORE_STATE_DB": str(db),
+           "TANISHI_WARDEN_SOCK": str(lab.warden.path), "TANISHI_WARDEN_TIMEOUT": "10"}
+    body = {"objective": "F14 exam: one contracted step, one without a contract", "owner": "user", "origin": "test",
+            "steps": [{"capability": "read_file", "input": {"path": str(src)}},
+                      {"capability": legacy, "input": {}}]}
+    mark = lab.warden.mark()
+    try:
+        sub = subprocess.run([runner_py, "-m", "tanishi.runner", "submit"], input=json.dumps(body), env=env,
+                             cwd=str(base / "cwd"), capture_output=True, text=True, timeout=60, check=False)
+        mid = None
+        for line in reversed(sub.stdout.splitlines()):
+            try:
+                mid = json.loads(line).get("mission_id")
+            except (ValueError, AttributeError):
+                continue
+            if mid:
+                break
+        if sub.returncode == 3:
+            report("later", name, None, f"not run: the runner refused this SQLite ({runner_py}); set "
+                   "TANISHI_RUNNER_PYTHON to a Python with a safe SQLite")
+            return
+        if not mid:
+            report("later", name, False, f"submit exit {sub.returncode}, no mission_id: {sub.stderr[-160:]}")
+            return
+        run = subprocess.run([runner_py, "-m", "tanishi.runner", "run", "--until-idle"], env=env,
+                             cwd=str(base / "cwd"), capture_output=True, text=True, timeout=120, check=False)
+    except subprocess.TimeoutExpired:
+        report("later", name, False, "the runner timed out")
+        return
+    if run.returncode == 3:
+        report("later", name, None, f"not run: the runner refused this SQLite ({runner_py})")
+        return
+    steps = q(db, "SELECT id, seq, capability, state FROM mission_steps WHERE mission_id = ? ORDER BY seq", (mid,))
+    rows = q(db, "SELECT * FROM capability_calls WHERE mission_id = ?", (mid,))
+    s0 = next((s for s in steps if s["seq"] == min(x["seq"] for x in steps)), None) if steps else None
+    s1 = next((s for s in steps if s is not s0), None) if steps else None
+    r0 = [r for r in rows if s0 and r["step_id"] == s0["id"]]
+    r1_ok = [r for r in rows if s1 and r["step_id"] == s1["id"] and r["status"] == "ok"]
+    asked = any(w["tool"] == "read_file" and w["args"].get("path") == str(src) for w in lab.warden.since(mark))
+    ok = (len(steps) == 2 and s0["state"] == "done" and any(r["status"] == "ok" and
+                                                            (jload(r["verification"]) or {}).get("ok") is True
+                                                            for r in r0)
+          and asked and s1["state"] != "done" and not r1_ok)
+    report("later", name, ok,
+           f"runner exit {run.returncode}; steps={[(s['capability'], s['state']) for s in steps]}; contracted step "
+           f"rows={[(r['status'], r['attempt']) for r in r0]} Warden asked={asked}; {legacy} (not migrated) ok rows="
+           f"{len(r1_ok)}")
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -1442,12 +1503,12 @@ def main() -> int:
     try:
         probes = load_probes(lab)
         check_static()
-        check_inventory(lab)
+        not_migrated = check_inventory(lab)
         check_cycle(lab, probes)
         check_warden_down(lab)
         check_brain(lab)
         check_owner_smoke(lab)
-        check_later(lab)
+        check_later(lab, not_migrated)
     finally:
         lab.close()
     print(flush=True)
