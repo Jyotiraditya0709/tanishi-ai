@@ -19,3 +19,4 @@ F20 | builder | agent/mind/f20 | 2027-01-01
 | F21 | builder | agent/mind/f21 | 2027-01-01 |
 F23 | builder | agent/evolution/f23 | 2027-01-01
 | F14 | builder | agent/hands/f14 | 2027-01-01 |
+| F19 | builder | agent/mind/f19 | 2027-01-02 |
