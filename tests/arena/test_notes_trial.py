@@ -155,13 +155,13 @@ def run_cli(tmp, port, *args, extra_path=()):
            "PYTHONPATH": os.pathsep.join([*map(str, extra_path), str(REPO)])}
     for d in ("home", "th", "tmp"):
         (tmp / d).mkdir(exist_ok=True)
-    return subprocess.run([sys.executable, "-m", "tanishi.arena.notes_trial", *args], env=env, capture_output=True,
+    return subprocess.run([sys.executable, "-m", "tanishi.arena.notes_trial", *args], env=env, capture_output=True, check=False,
                           text=True, cwd=tmp, timeout=600)
 
 
 def test_help_names_both_commands():
     p = subprocess.run([sys.executable, "-m", "tanishi.arena.notes_trial", "--help"], capture_output=True, text=True,
-                       cwd=REPO)
+                       cwd=REPO, check=False)
     assert p.returncode == 0 and "run" in p.stdout and "analyze" in p.stdout
 
 
