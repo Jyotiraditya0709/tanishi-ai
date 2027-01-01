@@ -110,10 +110,11 @@ def verify_search_files(args: dict, before: Any, result: ToolResult) -> l3.Verif
 
 
 def verify_run_command(args: dict, before: Any, result: ToolResult) -> l3.Verification:
-    """The tool reports success only for exit code 0 (or a known exit 1 that is an answer). The command's own effects
-    are not inspected: a contract that cares writes a follow-up step that does."""
-    return l3.Verification(ok=bool(result.success and result.output), checked="the shell returned and gave output",
-                           evidence={"chars": len(result.output)}, at=l3.now_iso())
+    """A shell reply proves nothing about the state the command was meant to change (D40), so this default never says
+    ok. A step that knows what the command should have done passes `state_check=` to call(), which replaces this."""
+    return l3.Verification(
+        ok=False, checked="not verified: no state to inspect was declared for this command (the reply alone proves "
+        "nothing)", evidence={"chars": len(result.output)}, at=l3.now_iso())
 
 
 def verify_system_info(args: dict, before: Any, result: ToolResult) -> l3.Verification:
@@ -165,7 +166,7 @@ _SPECS = [
     _spec("search_files", timeout_s=30, permission=P.ALONE, idempotency=I.PURE, verify=verify_search_files,
           verify_text="the directory searched exists now"),
     _spec("run_command", timeout_s=600, permission=P.GATED, idempotency=I.NONE, verify=verify_run_command,
-          verify_text="the shell returned with exit status zero and output; the command's own effects are not inspected",
+          verify_text="not verified unless the step declares state to inspect (state_check): the shell reply alone proves nothing",
           cost=l3.CostEstimate(seconds=30)),
     _spec("get_system_info", timeout_s=10, permission=P.ALONE, idempotency=I.PURE, verify=verify_system_info,
           verify_text="the reply names this machine's operating system"),

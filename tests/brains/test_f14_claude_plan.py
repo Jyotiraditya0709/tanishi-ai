@@ -123,3 +123,18 @@ def test_one_call_at_a_time(fake):
     finally:
         cp.subprocess.run = real
     assert worst[0] == 1 and len(out) == 2
+
+
+def test_settings_that_could_put_a_key_in_play_refuse(fake, tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    (home / ".claude" / "settings.json").write_text(json.dumps({"apiKeyHelper": "x"}))
+    with pytest.raises(cp.BrainRefused):
+        cp.ask_plan("s", "p", SCHEMA)
+    (home / ".claude" / "settings.json").write_text(json.dumps({"env": {"ANTHROPIC_API_KEY": "x"}}))
+    with pytest.raises(cp.BrainRefused):
+        cp.ask_plan("s", "p", SCHEMA)
+    assert not starts(fake)[0]
+    (home / ".claude" / "settings.json").write_text(json.dumps({"theme": "dark"}))
+    assert cp.ask_plan("s", "p", SCHEMA) == {"answer": "hi"}
