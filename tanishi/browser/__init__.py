@@ -40,4 +40,4 @@ async def run_task(task: dict) -> dict:
     return await _run(task)
 
 
-__all__ = ["register", "run_task", "current", "close"]
+__all__ = ["close", "current", "register", "run_task"]

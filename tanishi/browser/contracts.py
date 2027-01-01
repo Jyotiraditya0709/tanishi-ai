@@ -33,8 +33,8 @@ def _schema(properties: dict, required: list[str]) -> dict:
 
 def browser_contracts(now: str | None = None) -> list[l3.CapabilityContract]:
     now = now or l3.now_iso()
-    common = dict(version=1, adapter=ADAPTER, has_lookup=False, personal=True, migrated=l3.MigrationStatus.CONTRACT,
-                  updated_at=now)
+    common = {"version": 1, "adapter": ADAPTER, "has_lookup": False, "personal": True,
+              "migrated": l3.MigrationStatus.CONTRACT, "updated_at": now}
     return [
         l3.CapabilityContract(
             name="browser.open", tool_name="browser_open", description="Open a page on an allowed origin and read "

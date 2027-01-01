@@ -9,7 +9,8 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import time
-from typing import Any, Awaitable, Callable
+from collections.abc import Awaitable, Callable
+from typing import Any
 
 from tanishi.browser import contracts
 from tanishi.browser.session import BrowserSession, Failed, Refused
@@ -157,4 +158,4 @@ def register_tools(registry: ToolRegistry, hands: Hands) -> list[str]:
     return names
 
 
-__all__ = ["Hands", "register_tools", "current_brain"]
+__all__ = ["Hands", "current_brain", "register_tools"]

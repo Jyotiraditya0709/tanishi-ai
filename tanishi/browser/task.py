@@ -80,7 +80,10 @@ def _text(result: Any) -> str:
 
 async def run_task(task: dict) -> dict:
     """Run one browser task. Returns a dict with at least "answer". Never raises for a refusal or a model error."""
-    from tanishi.browser import current, register  # the registry and hands registered by register()
+    from tanishi.browser import (  # the registry and hands registered by register()
+        current,
+        register,
+    )
 
     out: dict[str, Any] = {"task_id": task.get("task_id"), "answer": "", "steps": [], "finished": False}
     reason = privacy.cloud_block_reason()
@@ -151,7 +154,7 @@ async def run_task(task: dict) -> dict:
         current_brain.reset(token)
         try:
             await hands.session.run(hands.session.op_blank)
-        except Exception:  # noqa: BLE001 - nothing to blank if no browser was started
+        except Exception:  # noqa: BLE001, S110 - nothing to blank if no browser was started
             pass
 
 

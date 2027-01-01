@@ -42,7 +42,7 @@ def chat(messages: list[dict]) -> tuple[str, str]:
                        "options": {"temperature": 0}}).encode()
     req = urllib.request.Request(endpoint.url + "/api/chat", data=body, headers={"Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT_S) as resp:  # noqa: S310 - loopback only, checked above
+        with urllib.request.urlopen(req, timeout=TIMEOUT_S) as resp:
             data = json.loads(resp.read(MAX_REPLY_BYTES))
         text = data["message"]["content"]
     except Exception as e:  # noqa: BLE001

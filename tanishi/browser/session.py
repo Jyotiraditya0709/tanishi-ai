@@ -24,9 +24,10 @@ import shutil
 import threading
 import time
 import uuid
+from collections.abc import Coroutine
 from concurrent.futures import Future
 from pathlib import Path
-from typing import Any, Coroutine
+from typing import Any
 from urllib.parse import urljoin
 
 from tanishi.browser import origins, snapshot
@@ -61,14 +62,14 @@ class Failed(Exception):
         self.evidence = evidence or {}
 
 
-_LIVE: list["BrowserSession"] = []
+_LIVE: list[BrowserSession] = []
 
 
 def _close_all() -> None:
-    for s in list(_LIVE):
+    for s in _LIVE:
         try:
             s.close()
-        except Exception:  # noqa: BLE001 - exit path
+        except Exception:  # noqa: BLE001, S110 - exit path
             pass
 
 
@@ -193,7 +194,7 @@ class BrowserSession:
     async def _dismiss(dialog) -> None:
         try:
             await dialog.dismiss()  # a confirm() is answered "cancel"; never accepted
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001, S110
             pass
 
     def _on_nav(self, frame) -> None:
@@ -219,12 +220,12 @@ class BrowserSession:
         if ctx is not None:
             try:
                 await asyncio.wait_for(ctx.close(), 5)
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001, S110
                 pass
         if pw is not None:
             try:
                 await asyncio.wait_for(pw.stop(), 5)
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001, S110
                 pass
 
     def close(self) -> None:
@@ -236,7 +237,7 @@ class BrowserSession:
             return
         try:
             asyncio.run_coroutine_threadsafe(self._teardown(), loop).result(12)
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001, S110
             pass
         loop.call_soon_threadsafe(loop.stop)
         thread.join(3)
@@ -268,7 +269,7 @@ class BrowserSession:
                 if req.is_navigation_request():
                     # The browser would follow this redirect without asking us again. Let it navigate instead,
                     # so the next hop comes back through this guard.
-                    body = ('<!doctype html><meta http-equiv="refresh" content="0;url=%s">' % html.escape(target))
+                    body = f'<!doctype html><meta http-equiv="refresh" content="0;url={html.escape(target)}">'
                     await route.fulfill(status=200, content_type="text/html", body=body)
                     return
                 url = target
@@ -277,7 +278,7 @@ class BrowserSession:
         except Exception:  # noqa: BLE001 - whatever went wrong, the request does not go out by another path
             try:
                 await route.abort("failed")
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001, S110
                 pass
 
     async def _ws(self, ws) -> None:
@@ -286,7 +287,7 @@ class BrowserSession:
                 ws.connect_to_server()
             else:
                 await ws.close(code=1008, reason="blocked")
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001, S110
             pass
 
     # ------------------------------------------------------------ reading the page
@@ -408,7 +409,7 @@ class BrowserSession:
         if expect:
             deadline = time.monotonic() + VERIFY_WAIT_S
             while True:
-                ok, seen = await self._expected(expect)
+                ok, _ = await self._expected(expect)
                 if ok or time.monotonic() >= deadline:
                     break
                 await asyncio.sleep(0.25)
@@ -449,7 +450,7 @@ class BrowserSession:
             self._epoch += 1
             if self._page is not None and not self._page.is_closed():
                 await self._page.goto("about:blank", timeout=5000)
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001, S110
             pass
 
     async def op_blank(self) -> None:
