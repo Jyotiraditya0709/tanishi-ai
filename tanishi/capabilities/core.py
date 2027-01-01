@@ -14,12 +14,20 @@ import logging
 import threading
 import time
 import uuid
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from typing import Any, Callable, Iterator
+from typing import Any
 
 from tanishi.core_state import events, l3
 from tanishi.tools import registry as reg
-from tanishi.tools.registry import FAILURE_KINDS, REFUSED, ToolDefinition, ToolFailure, ToolRegistry, ToolResult
+from tanishi.tools.registry import (
+    FAILURE_KINDS,
+    REFUSED,
+    ToolDefinition,
+    ToolFailure,
+    ToolRegistry,
+    ToolResult,
+)
 
 from . import store
 from .schema import validate
@@ -175,7 +183,7 @@ def _make_handler(entry: _Entry) -> Callable[..., Any]:
             return await _run_adapter(entry.adapter, args, entry.legacy_timeout)
         try:
             return await _run_adapter(entry.adapter, args, ctx.timeout_s)
-        except (asyncio.TimeoutError, TimeoutError):
+        except TimeoutError:
             return ToolFailure(f"Timeout after {ctx.timeout_s}s", kind="timeout")
         except Exception as e:  # noqa: BLE001 - the contract's retry policy decides, not the registry
             return ToolFailure(f"{type(e).__name__}: {e}", kind=reg._exception_kind(e))
@@ -289,9 +297,8 @@ async def _attempt(registry: ToolRegistry, entry: _Entry, name: str, args: dict,
                    model: str | None, personal: bool) -> l3.CallResult:
     c = entry.contract
     started, t0 = l3.now_iso(), time.perf_counter()
-    status, kind = l3.CallStatus.FAILED, None
+    status = l3.CallStatus.FAILED
     warden = l3.WardenDecision.ALLOW if reg.guard_on() else l3.WardenDecision.OFF
-    output: Any = None
     verification: l3.Verification | None = None
 
     def row(*, s: l3.CallStatus, k: str | None, out: Any, v: l3.Verification | None) -> l3.CallResult:
@@ -357,7 +364,7 @@ async def call(registry: ToolRegistry, name: str, args: dict, *, mission_id: str
     is_personal = c.personal if personal is None else bool(personal)
     if brain == l3.CLAUDE_PLAN and (c.personal or is_personal):
         return _pre_act_refusal(name, c.version, "a personal step never goes to the Claude plan brain", REFUSED,
-                                personal=True, **{**common})
+                                personal=True, **common)
     if c.permission == l3.Permission.REFUSED:
         return _pre_act_refusal(name, c.version, f"{name} is refused by its contract", REFUSED,
                                 personal=is_personal, **common)

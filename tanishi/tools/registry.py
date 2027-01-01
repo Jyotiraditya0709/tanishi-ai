@@ -13,18 +13,19 @@ with the final answer incorporating the tool's output.
 
 import asyncio
 import contextvars
-import json
 import inspect
+import json
 import logging
 import time
 import uuid
-from typing import Any, Callable, Optional, Self
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any, Self
 
+from tanishi import safety_switch
 from tanishi.config import tool_params as tool_cfg
 from tanishi.core_state import predictions
 from tanishi.core_state.events import current_task, emit, redact
-from tanishi import safety_switch
 from tanishi.guard import check as guard_check
 
 logger = logging.getLogger(__name__)
@@ -151,10 +152,10 @@ class ToolDefinition:
     requires_approval: bool = False  # If True, ask user before executing
     category: str = "general"        # "search", "filesystem", "system", "code", "communication"
     risk_level: str = "low"          # "low", "medium", "high"
-    timeout_override: Optional[float] = None  # None=DEFAULT_TOOL_TIMEOUT; 0=handler owns timeout
+    timeout_override: float | None = None  # None=DEFAULT_TOOL_TIMEOUT; 0=handler owns timeout
 
 
-def _registry_timeout_seconds(tool: ToolDefinition) -> Optional[float]:
+def _registry_timeout_seconds(tool: ToolDefinition) -> float | None:
     """Return registry wait_for cap in seconds, or None if the handler owns timing."""
     if tool.timeout_override is not None:
         if tool.timeout_override == 0:
@@ -166,7 +167,7 @@ def _registry_timeout_seconds(tool: ToolDefinition) -> Optional[float]:
 async def _run_handler_with_timeout(
     handler: Callable,
     tool_input: dict,
-    timeout_s: Optional[float],
+    timeout_s: float | None,
 ) -> Any:
     if inspect.iscoroutinefunction(handler):
         coro = handler(**tool_input)
@@ -191,7 +192,7 @@ class ToolRegistry:
 
     def __init__(self):
         self.tools: dict[str, ToolDefinition] = {}
-        self._approval_callback: Optional[Callable] = None
+        self._approval_callback: Callable | None = None
         # F14: tool name -> its capability contract, for the tools that have one. A tool missing here cannot run
         # inside a mission. tanishi.capabilities.register_capability() fills it.
         self.contracts: dict[str, Any] = {}
@@ -371,11 +372,11 @@ class ToolRegistry:
                     tool_name=tool_name,
                     execution_time_ms=elapsed,
                 )
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 cap = timeout_s if timeout_s is not None else tool_cfg.DEFAULT_TOOL_TIMEOUT
                 last_error, last_kind = f"Timeout after {cap}s", "timeout"
             except Exception as e:
-                last_error, last_kind = f"{type(e).__name__}: {str(e)}", _exception_kind(e)
+                last_error, last_kind = f"{type(e).__name__}: {e!s}", _exception_kind(e)
 
         elapsed = (time.time() - start) * 1000
         return ToolResult(

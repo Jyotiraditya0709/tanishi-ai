@@ -17,7 +17,6 @@ import asyncio
 import json
 import os
 import re
-import shutil
 import subprocess
 import tempfile
 import threading
@@ -32,7 +31,7 @@ ENV_SWITCH = "TANISHI_CLAUDE_PLAN"
 _ON = {"1", "true", "on", "yes"}
 # A short list, so that nothing secret can reach the child (an API key would beat the subscription login).
 ENV_KEEP = ("HOME", "PATH", "USER", "LOGNAME", "TMPDIR", "LANG")
-_LIMIT = re.compile(r"hit your .*limit|usage limit|rate.?limit|limit reached", re.I)
+_LIMIT = re.compile(r"hit your .*limit|usage limit|rate.?limit|limit reached", re.IGNORECASE)
 _AUTH_TTL_S = 60.0
 
 _lock = threading.Lock()  # one call at a time: the plan's limits are shared with the agents that build her
@@ -76,7 +75,7 @@ def _check_login(env: dict[str, str], cwd: str) -> None:
     if time.monotonic() < _auth_ok_until:
         return
     try:
-        r = subprocess.run(["claude", "auth", "status"], capture_output=True, text=True, cwd=cwd, env=env, timeout=30)
+        r = subprocess.run(["claude", "auth", "status"], capture_output=True, text=True, cwd=cwd, env=env, timeout=30, check=False)
     except FileNotFoundError:
         raise BrainRefused("the claude command is not installed") from None
     except subprocess.TimeoutExpired:
@@ -107,7 +106,7 @@ def ask_plan(system: str, prompt: str, schema: dict, *, model: str = "sonnet", t
                     "--json-schema", json.dumps(schema)]
             try:
                 r = subprocess.run(argv, input=prompt, text=True, capture_output=True, cwd=empty, env=env,
-                                   timeout=timeout)
+                                   timeout=timeout, check=False)
             except FileNotFoundError:
                 raise BrainRefused("the claude command is not installed") from None
             except subprocess.TimeoutExpired:

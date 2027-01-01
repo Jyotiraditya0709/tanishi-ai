@@ -5,7 +5,7 @@ import dataclasses
 import logging
 import sqlite3
 import threading
-from typing import Iterable
+from collections.abc import Iterable
 
 from tanishi.core_state import db, l3
 
