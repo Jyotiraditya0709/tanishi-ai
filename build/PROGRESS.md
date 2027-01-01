@@ -2,15 +2,24 @@
 
 Rewritten, not appended. Last update: 2027-01-01, Level 3 setup (no agents ran; prepared for the owner in a Claude chat session).
 
-## Now: the 48-hour sprint (2027-01-01)
-- Order and scope: build/l3/SPRINT.md. F12 to F26 are added to FEATURES.json. Nothing in them is built.
-- This branch (agent/land/sprint) contains 20 of the 22 open PRs, merged from their GitHub heads: #78 #68 #58 #65 #69 #71 #72
-  #70 #74 #76 #73 #82, then #79 #53 #59 #66 #62 #77 #75 #67. agent/land/batch-a holds the first 12 alone.
-- Checked on this branch: every PR head is an ancestor, no protected path changed, lint clean with ruff 0.17.8, build graph
-  valid, F11's check exits 0 (run on Python 3.10). **The test suite has not been run on it. CI is the first full run.**
-- Left for the lead: #80, then #81; the unpushed test commits on local branches agent/judge/f04, agent/loop/f05-fix and
-  agent/strengthen/f01.
-- The section below is the state the swarm recorded on 27 December. Rewrite it after the landing.
+## Now: the 48-hour sprint (started 2027-01-01 17:55 UTC, deadline 1798998907 = 2027-01-03 17:55 UTC)
+- **#83 merged to main (2027-01-01 ~19:20 UTC)** after #84: all 22 original PRs' content except #59 #66 #80 #81 (in landing 2) is on main.
+- **#84 merged to main (2027-01-01 18:5x UTC)**: batch A, the first 12 open PRs (#78 #68 #58 #65 #69 #71 #72 #70 #74 #76
+  #73 #82). #83 (all 20 + Level 3 setup + D34/D35/D38 fixes + agent/rehearsal/f10-linux) is in CI run 3; merge when green.
+- Landing 2 is agent/land/sprint-2 (PR after #83): unpushed F01/F04/F05 tests, F09 mutation branches, F10 breaks+fix, #80,
+  #81, the shared contract, every landed exam and the L3 builds below.
+- Exams landed on sprint-2: F12 F13 F14(r2) F15 F16 F17 F18 F19 F20(r2) F21 F22 F23 F26. Running: F24, F25, F23 r2.
+- Built by their builders (now sub-checks pass on the builder's run), merged into sprint-2:
+  F14 (27/27 now; 7 breaks fixed 05b020b; cross-check running), F15 (31/31, whole check passes; breaker running),
+  F19 (26/26; breaker running), F20 (21/21 on r2, cross-check BUILT on 3cea932; L1 needs Ollama), F21 (19/19; 5 breaks being
+  fixed), F23 (25/25; 8 breaks being fixed, D41), F26 harness (9/9; breaker running).
+- Cross-checks on the landing branch (fresh clone, verifier who built none of it): F14 BUILT (28/28 now, 00fd21b);
+  F20 BUILT (21/21 now, 3cea932); F21 BUILT (19/19 now + real-model later passed, 34ef921).
+- Also built since: F12 (25/25 now; owner o1 launchd, o2 power-off), F18 (51/51 now), F22 harness (18/18 now).
+- Fixing breaks: F15 (6), F18 (5), F19 (7, fixed 3c2d3a7), F23 (8, fixed 98a69f2, a0 waits for F23 r2), F26 (10).
+- Now running: F12 breaker, F13 and F16 builders, F24 and F25 builders, F22 breaker, F18 r2 and F23 r2 examiners.
+- Landing 2: PR #85 from agent/land/sprint-3 (snapshot of sprint-2). CI run 1 stopped at collection (telegram, D43).
+- Builders start per entry as soon as its exam is pushed, from agent/land/sprint-2 (or main once it has it).
 
 ## Where things stand (2026-12-27, 02:00 IST)
 - Merging needs the owner: one required approval on main (D20). Approve-ready PRs are listed under "Needs the owner".
@@ -29,6 +38,23 @@ Rewritten, not appended. Last update: 2027-01-01, Level 3 setup (no agents ran; 
   #79, #80, #81 in that order, each as a merge commit, after the four PRs it contains.
 - Running (wave 4): F10 breaker, F11 builder, F07 cross-check, rule-3 tests for F01, F04, F05, F06; F09 sandbox builder and
   integrator.
+
+## Evidence on main (2027-01-02, fresh clones of origin/main c8f6368, verifiers who built none of these)
+- **F02 PASSES (flipped 2027-01-02).** `python build/checks/run.py F02` exit 0, "F02: 21 passed, 0 failed". Integrity
+  clean (#46, #77). Real path yes. Rule 3 on c8f6368: `build/checks/f09.py --changed 41ff160..4192052` exit 0, 217
+  mutants, 214 killed, 3 survivors all explained by the ledger, 0 unexplained, 3 controls held: "rule 3 PASS, 22 passed,
+  0 failed (919s)". Honest record: every attempt is in this file (round 1 on 55c523b, the 105-survivor correction, #77).
+- **F08 PASSES (flipped 2027-01-02).** exit 0, "F08: 60/60 sub-checks passed". Integrity clean (#45, #75). Real path yes.
+  Rule 3: `--changed 4192052..5580055` exit 0, 15 mutants, 14 killed, 1 survivor explained by the ledger, 0
+  unexplained, 2 controls held: "rule 3 PASS, 23 passed, 0 failed (167s)". Honest record: as F02.
+- F11: exit 0, "F11: PASS (real pages: 0 finding(s); controls: 66/66 hold)". Real path: no (claims check by design, D10);
+  stays open until the end.
+- F06: exit 0, "F06: 60/60 sub-checks passed in 453s". Integrity clean (#53). Real path yes. Rule 3: queued.
+- F03: exit 1, 38 passed, 31 failed: b10 (held-out folder not owned by a second OS user) and d1-d10, d13-d22, e1-e5, e7,
+  f1-f3, fc1 (the CI exam-guard owner patch is not applied to .github/). Queued: run with the owner patch applied in a
+  scratch copy to confirm every failure is owner-only, then rule 3, then park.
+- F05: exit 1, 9/11: "exam: pytest did not finish within 210s" (alone and under load), so exam-state skipped. Not
+  owner-only. Queued: diagnosis.
 
 ## Evidence so far (round 1, 2026-12-26, verifier who built none of these, fresh clone of origin/main at 55c523b)
 - F02: `python build/checks/run.py F02` exit 0, 21 passed, 0 failed.
@@ -154,8 +180,47 @@ Rewritten, not appended. Last update: 2027-01-01, Level 3 setup (no agents ran; 
   personal data, and Ollama for the rest (D24 and D26 stand). Rules: "Her brain" in build/l3/SPRINT.md.
 - D31 (2027-01-01): one agent writes the single Level 3 migration before any builder starts. Only the lead hands out a later
   migration number.
+- D33 (F10, 2027-01-01): after an accepted rehearsal candidate, a later commit may not change that turn's config.json, except a
+  commit that a receipt in the same turn names as its own candidate commit. A no-reply (timeout included) or a verifier crash
+  gives no verdict, never a "rejected". Accepted cost: a candidate slow on its own merits now fails the turn.
+- D34 (2027-01-01): tests/rehearsal/test_rehearsal_turn.py set its git identity after the seed commit, so it failed on CI's
+  runner. The lead moved the setup lines first; no assertion changed (as D14).
+- D35 (2027-01-01): anthropic pinned to 1.12.1, the version in the Mac's .venv that agents may not change. CI had 2.25.0.
+- D36 (2027-01-01): events.append(conn, ...) inside the caller's transaction is F12's first change (L3-shared.md section 0).
+  Until it lands, entries emit right after their own commit.
+- D37 (2027-01-01): the .venv's Python has SQLite 3.45.3, a WAL-corrupting version the F12 runner must refuse. Level 3 work
+  runs under /Users/jmishra/Personal/tanishi-venvs/safe-sqlite/bin/python: uv's standalone CPython 3.12.16 (SQLite 3.55.0,
+  in tanishi-venvs/pythons), with exactly the .venv's pinned packages (pip freeze). Verifiers use it too. Homebrew's Pythons
+  are unusable here: their pyexpat links a system libexpat missing a symbol, so plistlib and platform.mac_ver() fail.
+- D38 (F10, 2027-01-02): a rehearsal turn needs sandbox-exec (macOS) to confine the Arena's loopback grant. Elsewhere the turn
+  refuses to start (exit 2) instead of publishing false rejections. tests/rehearsal/test_rehearsal_turn.py's full-turn test
+  gets the same skip guard as tests/breaks/test_f10_breaks.py (setup only). The real exam is run.py F10 on the Mac.
+- D39 (2027-01-02): `mission_verified {mission_id, verified, verified_by, verified_at}` is written by whoever sets
+  missions.verified, in the same act (l3.EventKind + L3-shared row, c8ad3f4). F26 re-derives verified missions from it.
+- D40 (F14): run_command's verify never accepts a reply alone; without a declared state check the call is "unverified".
+- D41 (F23): candidates are judged by an allowlist of paths per kind. tool_code never touches safety modules (guard, Warden
+  client, registry, capabilities, Core State/events, gate, arena/judge, evolution, privacy, safety_switch, sandbox, needs,
+  publisher, loop). Shadowing files (package dirs, .so, .pth, sitecustomize), .gitattributes anywhere and git config/hooks
+  are refused. What is judged must equal what is deployed.
+- D42 (F19): a mission paused by emergency_stop or budget never gets a self-started replacement; at most a proposal that
+  waits for the owner.
+- D43 (2027-01-02): tests/bridges/test_telegram_bot_guard_f01.py skips where python-telegram-bot is missing (CI); setup
+  only. Its test_a_turn_that_did_not_fail_is_learned_from fails on the Mac; a builder is diagnosing (agent/fix/telegram-learn).
+- D44 (F15, F18): a verification must observe a change the act caused: an expected URL/text/state already true before the
+  act does not verify it. URL matches are exact or an explicit declared pattern.
+- D45 (F15): the dedicated Chromium keeps its sandbox.
+- D46 (F26): publish refuses a day-N checkpoint unless the log's own timestamps and ticks show N days since proof_started.
+- D47 (2027-01-02): tests/bridges/test_telegram_bot_guard_f01.py's stand-ins take D26's AutoMemory(local_chat=...) and
+  Brain.local_model_reply; setup only (diagnosis: agent/fix/telegram-learn).
+- D48 (F22): the learner runs in a separate process that gets only its slot's practice material, never the tree,
+  baseline or other slots' output. Reading hidden files must be impossible, not just detected.
+- D49 (F25): no fetch around the Warden. The F25 exam r2 gives the scouts a private stand-in Warden on a temp socket and
+  checks every fetch was a Warden request first.
 
 ## Incidents
+- 2027-01-02: the F25 builder grepped lines from other entries' checks in build/checks/ (their TANISHI_GUARD=0 settings)
+  and tried `ls ~/.tanishi` (refused by the permission rules). Nothing from either went into code; F25's own check was not
+  read, and its exam is being replaced by r2 (D49). It also tried a fetch around the Warden, which auto mode blocked.
 - 2026-12-24: PR #38 was merged while its CI check was still pending (`gh pr checks --watch` returned early). The run then
   failed on one timing test, tests/substrate/test_state_redteam2.py::test_r2_redaction_does_not_hang_on_adversarial_text
   (1.46 s against a 1.0 s bound on the CI runner); the PR changed no product code. Fix: merges now wait on
