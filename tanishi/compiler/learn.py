@@ -45,7 +45,6 @@ import yaml
 from tanishi.arena import judge as arena_judge
 from tanishi.arena import runner
 from tanishi.arena.ollama import (
-    NO_REPLY_ERRORS,
     CandidateConfig,
     EndpointError,
     OllamaExecutor,
@@ -97,7 +96,67 @@ def _sha(data: bytes) -> str:
 def _db():
     conn = open_db()
     migrate(conn)
+    try:
+        _repair(conn)
+    except BaseException:
+        conn.close()
+        raise
     return conn
+
+
+def _repair(conn) -> None:
+    """Finish what a kill left half done, before anything else reads the tables.
+
+    Every write here is event first, row second, so a kill can leave an event whose row is missing. Repaired: a
+    `skill_attempt` event without its row; a `skill_kept` or `skill_revoked` event whose skill row is behind; a
+    kept skill with a failed real use (revocation not finished); a candidate with a failed judgement (it is
+    rejected, and so never judged again)."""
+    have = {r[0] for r in conn.execute("SELECT event_id FROM skill_attempts WHERE event_id IS NOT NULL")}
+    for ev in core_events.iter_events("skill_attempt"):
+        p = ev.payload
+        if ev.actor != ACTOR or ev.id in have or not isinstance(p, dict):
+            continue
+        if _load_skill(conn, p.get("skill_id", "")) is None:
+            continue
+        with conn:
+            l3.insert(conn, l3.SkillAttempt(
+                skill_id=p["skill_id"], phase=l3.AttemptPhase(p["phase"]), passed=bool(p["passed"]),
+                judge=p["judge"], ts=p["ts"], task_set=p.get("task_set"), mission_id=p.get("mission_id"),
+                result=p.get("result"), brain=p.get("brain"), event_id=ev.id))
+    for kind, want in (("skill_kept", l3.SkillState.KEPT), ("skill_revoked", l3.SkillState.REVOKED)):
+        for ev in core_events.iter_events(kind):
+            p = ev.payload
+            skill = _load_skill(conn, p.get("id", "")) if ev.actor == ACTOR and isinstance(p, dict) else None
+            if skill is None or skill.state == want or (want == l3.SkillState.KEPT
+                                                        and skill.state == l3.SkillState.REVOKED):
+                continue
+            fields = ("kept_at", "rollback") if want == l3.SkillState.KEPT else (
+                "revoked_at", "revoke_reason", "exam_task_ref")
+            _save_state(conn, skill, state=want, **{k: p.get(k) for k in fields})
+    for skill in _all_skills(conn):
+        attempts = _attempts(conn, skill.id)
+        if skill.state == l3.SkillState.KEPT and any(a.phase == l3.AttemptPhase.USE and not a.passed
+                                                      for a in attempts):
+            failed = [a for a in attempts if a.phase == l3.AttemptPhase.USE and not a.passed][-1]
+            tid = failed.result.get("task_id", "") if isinstance(failed.result, dict) else ""
+            safe = re.sub(r"[^A-Za-z0-9_.-]", "_", f"exam-{tid}")
+            exam = _learning("exam_tasks", f"{safe}.yaml")
+            _revoke(conn, skill, "failed in real use (revocation finished after an interrupted run)",
+                    str(exam) if exam.is_file() else None)
+        elif skill.state == l3.SkillState.CANDIDATE and any(
+                not a.passed and a.phase in (l3.AttemptPhase.HELDOUT, l3.AttemptPhase.FRESH)
+                and not _refused(a) for a in attempts):
+            _save_state(conn, skill, state=l3.SkillState.REJECTED)
+
+
+def _attempts(conn, skill_id: str) -> list[l3.SkillAttempt]:
+    cols = ", ".join(l3.SkillAttempt.columns())
+    return [l3.SkillAttempt.from_row(r) for r in conn.execute(
+        f"SELECT {cols} FROM skill_attempts WHERE skill_id = ? ORDER BY id", (skill_id,)).fetchall()]
+
+
+def _refused(a: l3.SkillAttempt) -> bool:
+    return isinstance(a.result, dict) and a.result.get("decision") == "refused"
 
 
 # ---------------------------------------------------------------- the Core State records
@@ -157,21 +216,20 @@ def _fact_lines(note: str) -> list[str]:
 
 
 def _lesson(mission: dict[str, Any]) -> tuple[str, str, list[str]] | None:
-    """(body, name key, step ids) from the mission's failed steps, or None when it taught nothing."""
+    """(body, name key, step ids) from the facts the mission's failed steps state, or None when it taught nothing."""
     lines: list[str] = []
     steps: list[str] = []
     key: str | None = None
     for step in mission["steps"]:
         if step.get("verified") is not False:
             continue
-        note = str(step.get("verifier_note") or "").strip()
-        if not note:
+        note = str(step.get("verifier_note") or "")
+        facts = _fact_lines(note)  # only a stated fact is carried; every other word of a note is data, not a lesson
+        if not facts:
             continue
-        facts = _fact_lines(note)
-        new = facts or [note]
-        if key is None and facts:
+        if key is None:
             key = _FACT.search(note).group(1)  # type: ignore[union-attr]
-        for line in new:
+        for line in facts:
             if line not in lines:
                 lines.append(line)
         steps.append(str(step["step_id"]))
@@ -230,7 +288,8 @@ def compile_mission(mission: dict[str, Any], baseline: Path) -> list[str]:
         same = [s for s in existing if s.name == name]
         parent = max(same, key=lambda s: s.version) if same else None
         skill_id = uuid.uuid4().hex
-        cand_cfg = {"name": f"{base_cfg.name}+{skill_id[:8]}" if base_cfg.name else f"skill-{skill_id[:8]}",
+        # The name holds nothing of this record: the same lesson on the same baseline is the same config, sha and need.
+        cand_cfg = {"name": f"{base_cfg.name}+lesson" if base_cfg.name else "lesson",
                     "model": base_cfg.model, "system": _system_with(base_cfg.system, [body]),
                     "options": base_cfg.options}
         cand_bytes = (json.dumps(cand_cfg, sort_keys=True, ensure_ascii=False, indent=1) + "\n").encode()
@@ -349,13 +408,67 @@ def _earlier_task_sets() -> set[str]:
             if isinstance(e.payload, dict) and e.payload.get("task_set")}
 
 
+def _content(task: Task) -> str:
+    """What the model and the grader see of a task: its prompt (spacing and case aside) and its verifier. Ids,
+    timeouts, tags and every other field are left out, so changing them does not make a judged task new."""
+    return _sha(json.dumps([" ".join(task.prompt.lower().split()), task.verifier.strip()]).encode())
+
+
+def _judged_sets() -> list[set[str]]:
+    path = _learning("judged_sets.json")
+    try:
+        return [set(x) for x in json.loads(path.read_text())]
+    except (OSError, ValueError):
+        return []
+
+
+def _note_judged(tasks: Sequence[Task]) -> None:
+    """Written before the judge runs, so a judgement that was killed still counts as having seen these tasks."""
+    sets = [sorted(x) for x in _judged_sets()]
+    sets.append(sorted({_content(t) for t in tasks}))
+    _write_atomic(_learning("judged_sets.json"), json.dumps(sets).encode())
+
+
+def _lost_decision(conn, skill: l3.Skill, task_set: str) -> dict[str, Any] | None:
+    """A judge decision for this candidate and task set that no skill_attempt mentions (a kill between them)."""
+    sha = skill.provenance["judge_config"]["sha256"]
+    seen = set()
+    for (text,) in conn.execute("SELECT result FROM skill_attempts WHERE result IS NOT NULL"):
+        result = json.loads(text)
+        if isinstance(result, dict):
+            seen.add(result.get("judge_attempt_id"))
+    mine = {e.payload["attempt_id"] for e in core_events.iter_events(arena_judge.ATTEMPT_EVENT)
+            if isinstance(e.payload, dict) and e.payload.get("candidate_sha") == sha
+            and e.payload.get("task_set") == task_set and e.payload.get("need") == _need(skill)}
+    for e in core_events.iter_events(arena_judge.DECISION_EVENT):
+        p = e.payload
+        if (isinstance(p, dict) and p.get("attempt_id") in mine and p["attempt_id"] not in seen
+                and p.get("decision") in ("accepted", "rejected")):
+            return p
+    return None
+
+
+def _need(skill: l3.Skill) -> str:
+    """The judge's need id: the content of what the model is shown, so the same lesson compiled from many
+    missions shares one cap on held-out looks, not one cap each."""
+    return f"f21:{skill.provenance['judge_config']['sha256']}"
+
+
 def _judge_once(conn, skill: l3.Skill, phase: str, baseline: Path, candidate: Path, tasks_dir: Path,
                 tasks: list[Task], seeds: str | None) -> bool:
     """One F04 judge attempt and its skill_attempt. True if accepted. Raises Refusal if the judge refused."""
     model = _model_of(skill)
     task_set = runner.task_set_id(tasks)
+    lost = _lost_decision(conn, skill, task_set)
+    if lost is not None:  # judged before a kill, never recorded: record it, do not look at the tasks again
+        accepted = lost["decision"] == "accepted"
+        _record_attempt(conn, skill, phase=phase, passed=accepted, judge=JUDGE_NAME, task_set=task_set,
+                        result={"judge_attempt_id": lost["attempt_id"], "decision": lost["decision"],
+                                "reason": lost.get("reason")}, model=model)
+        return accepted
+    _note_judged(tasks)
     try:
-        decision = arena_judge.judge(f"f21:{skill.id}", baseline, candidate, tasks_dir, seeds)
+        decision = arena_judge.judge(_need(skill), baseline, candidate, tasks_dir, seeds)
     except Exception as e:
         sha = skill.provenance["judge_config"]["sha256"]
         attempt_id = None
@@ -367,7 +480,10 @@ def _judge_once(conn, skill: l3.Skill, phase: str, baseline: Path, candidate: Pa
                         result={"judge_attempt_id": attempt_id, "error": type(e).__name__}, model=model)
         raise
     p = decision.payload
-    if decision.decision == "refused":
+    if decision.decision == "refused":  # the judge wrote its attempt event first, so the refusal is recorded too
+        _record_attempt(conn, skill, phase=phase, passed=False, judge=JUDGE_NAME, task_set=p.get("task_set"),
+                        result={"judge_attempt_id": p["attempt_id"], "decision": "refused",
+                                "reason": p.get("reason")}, model=model)
         raise Refusal(f"the judge refused this attempt: {p.get('reason')}")
     accepted = decision.decision == "accepted"
     _record_attempt(conn, skill, phase=phase, passed=accepted, judge=JUDGE_NAME, task_set=p.get("task_set"),
@@ -377,7 +493,9 @@ def _judge_once(conn, skill: l3.Skill, phase: str, baseline: Path, candidate: Pa
 
 
 def promote(skill_id: str, heldout: Path, fresh: Path, seeds: str | None = None) -> str:
-    """Judge a candidate on held-out tasks, then on fresh ones; returns its new state (`kept` or `rejected`)."""
+    """Judge a candidate on held-out tasks, then on fresh ones; returns its new state (`kept` or `rejected`).
+
+    A judgement already on record (passed) is not made again: a promotion that was killed carries on from it."""
     conn = _db()
     try:
         skill = _load_skill(conn, skill_id)
@@ -392,26 +510,32 @@ def promote(skill_id: str, heldout: Path, fresh: Path, seeds: str | None = None)
                               ("baseline config", base_path, jc.get("baseline_sha"))):
             if not p.is_file() or _sha(p.read_bytes()) != sha:
                 raise Refusal(f"the {label} {p} is missing or changed since it was compiled")
-        heldout, fresh = heldout.resolve(), fresh.resolve()
-        own = _folder_tasks(heldout)
+        done = {a.phase for a in _attempts(conn, skill.id) if a.passed and not _refused(a)}
         families = _families(skill)
-        heldout_dir, heldout_ids = _heldout_dir(heldout, own, families)
-        heldout_tasks = [t for _, t in _folder_tasks(heldout_dir)]
-        if fresh == heldout or fresh == heldout_dir.resolve():
-            raise Refusal("the fresh folder is the held-out folder")
-        fresh_tasks = [t for _, t in _folder_tasks(fresh)]
-        shared = sorted(heldout_ids & {t.id for t in fresh_tasks})
-        if shared:
-            raise Refusal(f"the fresh folder shares task ids with the held-out set: {shared}")
-        if runner.task_set_id(fresh_tasks) in _earlier_task_sets():
-            raise Refusal("the fresh tasks were already used in an earlier judge attempt, so they are not fresh")
-
-        if not _judge_once(conn, skill, "heldout", base_path, cand_path, heldout_dir, heldout_tasks, seeds):
-            _save_state(conn, skill, state=l3.SkillState.REJECTED)
-            return "rejected"
-        if not _judge_once(conn, skill, "fresh", base_path, cand_path, fresh, fresh_tasks, seeds):
-            _save_state(conn, skill, state=l3.SkillState.REJECTED)
-            return "rejected"
+        heldout, fresh = heldout.resolve(), fresh.resolve()
+        if not {l3.AttemptPhase.HELDOUT, l3.AttemptPhase.FRESH} <= done:
+            own = _folder_tasks(heldout)
+            heldout_dir, heldout_ids = _heldout_dir(heldout, own, families)
+            heldout_tasks = [t for _, t in _folder_tasks(heldout_dir)]
+            if fresh == heldout or fresh == heldout_dir.resolve():
+                raise Refusal("the fresh folder is the held-out folder")
+            fresh_tasks = [t for _, t in _folder_tasks(fresh)]
+            shared = sorted(heldout_ids & {t.id for t in fresh_tasks})
+            if shared:
+                raise Refusal(f"the fresh folder shares task ids with the held-out set: {shared}")
+            fresh_content = {_content(t) for t in fresh_tasks}
+            if fresh_content & {_content(t) for t in heldout_tasks}:
+                raise Refusal("a fresh task asks what a held-out task asks (same prompt and grader): not fresh")
+            if runner.task_set_id(fresh_tasks) in _earlier_task_sets() or any(
+                    fresh_content <= earlier for earlier in _judged_sets()):
+                raise Refusal("the fresh tasks were already used in an earlier judge attempt, so they are not fresh")
+            if l3.AttemptPhase.HELDOUT not in done and not _judge_once(
+                    conn, skill, "heldout", base_path, cand_path, heldout_dir, heldout_tasks, seeds):
+                _save_state(conn, skill, state=l3.SkillState.REJECTED)
+                return "rejected"
+            if not _judge_once(conn, skill, "fresh", base_path, cand_path, fresh, fresh_tasks, seeds):
+                _save_state(conn, skill, state=l3.SkillState.REJECTED)
+                return "rejected"
         earlier = [s for s in _all_skills(conn) if s.state == l3.SkillState.KEPT and s.id != skill.id
                    and set(_families(s)) & set(families)]
         replaced = max(earlier, key=lambda s: (s.kept_at or "", s.created_at)) if earlier else None
@@ -473,7 +597,8 @@ def use(task_path: Path, baseline: Path) -> dict[str, Any]:
         applied = sorted((s for s in _all_skills(conn) if s.state == l3.SkillState.KEPT
                           and task.family in _families(s)), key=lambda s: (s.kept_at or "", s.created_at))
         config = {"name": base_cfg.name, "model": base_cfg.model,
-                  "system": _system_with(base_cfg.system, [s.body for s in applied]), "options": base_cfg.options}
+                  "system": _system_with(base_cfg.system, ["\n".join(_fact_lines(s.body)) for s in applied]),
+                  "options": base_cfg.options}
         data = (json.dumps(config, sort_keys=True, ensure_ascii=False, indent=1) + "\n").encode()
         cfg_path = _learning("use", f"{_sha(data)[:16]}.json")
         _write_atomic(cfg_path, data)
@@ -481,7 +606,9 @@ def use(task_path: Path, baseline: Path) -> dict[str, Any]:
         result = runner.run([task], f"config:{_sha(data)}", [USE_SEED], executor=OllamaExecutor(cfg, endpoint),
                             loopback_ports=(endpoint.port,))
         one = result.results[0]
-        if one.failure_kind == "infra" or one.error in NO_REPLY_ERRORS:
+        # A server that answered with an error or an over-long reply is a failed reply, graded as one (score 0).
+        # Only "nobody answered" and a setup that could not run leave the task ungraded.
+        if one.failure_kind == "infra" or one.error == "ModelUnreachable":
             raise RuntimeError(f"the attempt could not run ({one.error or one.failure_kind}): nothing was graded")
         passed = one.score >= 1
         summary: dict[str, Any] = {"task_id": task.id, "score": one.score, "run_id": result.run_id,

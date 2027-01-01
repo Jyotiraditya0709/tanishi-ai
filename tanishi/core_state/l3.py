@@ -301,6 +301,7 @@ class EventKind(StrEnum):
 
     MISSION_CREATED = "mission_created"
     MISSION_STATE = "mission_state"
+    MISSION_VERIFIED = "mission_verified"  # D39: {mission_id, verified, verified_by, verified_at}
     STEP_INTENT = "step_intent"
     STEP_DONE = "step_done"
     STEP_UNKNOWN = "step_unknown"

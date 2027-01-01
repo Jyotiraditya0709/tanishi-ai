@@ -3,16 +3,17 @@
 Rewritten, not appended. Last update: 2027-01-01, Level 3 setup (no agents ran; prepared for the owner in a Claude chat session).
 
 ## Now: the 48-hour sprint (started 2027-01-01 17:55 UTC, deadline 1798998907 = 2027-01-03 17:55 UTC)
-- Landing 1 is PR #83 (agent/land/sprint). CI run 2: 3984 passed, 1 failed (the full rehearsal turn: on Linux the Arena cannot
-  confine its loopback grant, so every attempt scored 0 and showed as "rejected"). Fixed: agent/rehearsal/f10-linux (turn refuses
-  to start without an isolating backend) + D38 skip guard (5155f1b). CI run 3 running. Fallback PR #84 = agent/land/batch-a
-  (first 12 PRs) also in CI; whichever is green first merges, then the other merges main.
-- Landing 2 is agent/land/sprint-2 (PR after #83): the unpushed F01/F04/F05 test commits, F09 mutation branches, F10 breaks+fix,
-  #80, #81, the shared contract, all landed exams and the L3 builds below.
-- Exams landed on sprint-2: F12 F13 F14 F15 F16 F17 F19 F20 F21 F23. Running: F18 F22 F24 F25 F26, F20 r2 (breaker's exam gap).
-- Built by their builders (now sub-checks pass on the builder's run; not yet verified): F20 (18/18 now; 9 breaks fixed at
-  18b1d71), F21 (19/19 now; real-model later passed once), F23 (25/25 now, Docker scoring), F14 (27/27 now). Merged into sprint-2.
-- Breakers running: F21, F23, F14. Builders running: F12, F15, F19.
+- **#83 merged to main (2027-01-01 ~19:20 UTC)** after #84: all 22 original PRs' content except #59 #66 #80 #81 (in landing 2) is on main.
+- **#84 merged to main (2027-01-01 18:5x UTC)**: batch A, the first 12 open PRs (#78 #68 #58 #65 #69 #71 #72 #70 #74 #76
+  #73 #82). #83 (all 20 + Level 3 setup + D34/D35/D38 fixes + agent/rehearsal/f10-linux) is in CI run 3; merge when green.
+- Landing 2 is agent/land/sprint-2 (PR after #83): unpushed F01/F04/F05 tests, F09 mutation branches, F10 breaks+fix, #80,
+  #81, the shared contract, every landed exam and the L3 builds below.
+- Exams landed on sprint-2: F12 F13 F14(r2) F15 F16 F17 F18 F19 F20(r2) F21 F22 F23 F26. Running: F24, F25, F23 r2.
+- Built by their builders (now sub-checks pass on the builder's run), merged into sprint-2:
+  F14 (27/27 now; 7 breaks fixed 05b020b; cross-check running), F15 (31/31, whole check passes; breaker running),
+  F19 (26/26; breaker running), F20 (21/21 on r2, cross-check BUILT on 3cea932; L1 needs Ollama), F21 (19/19; 5 breaks being
+  fixed), F23 (25/25; 8 breaks being fixed, D41), F26 harness (9/9; breaker running).
+- Builders running: F12, F18, F22.
 - Builders start per entry as soon as its exam is pushed, from agent/land/sprint-2 (or main once it has it).
 
 ## Where things stand (2026-12-27, 02:00 IST)
@@ -172,6 +173,15 @@ Rewritten, not appended. Last update: 2027-01-01, Level 3 setup (no agents ran; 
 - D38 (F10, 2027-01-02): a rehearsal turn needs sandbox-exec (macOS) to confine the Arena's loopback grant. Elsewhere the turn
   refuses to start (exit 2) instead of publishing false rejections. tests/rehearsal/test_rehearsal_turn.py's full-turn test
   gets the same skip guard as tests/breaks/test_f10_breaks.py (setup only). The real exam is run.py F10 on the Mac.
+- D39 (2027-01-02): `mission_verified {mission_id, verified, verified_by, verified_at}` is written by whoever sets
+  missions.verified, in the same act (l3.EventKind + L3-shared row, c8ad3f4). F26 re-derives verified missions from it.
+- D40 (F14): run_command's verify never accepts a reply alone; without a declared state check the call is "unverified".
+- D41 (F23): candidates are judged by an allowlist of paths per kind. tool_code never touches safety modules (guard, Warden
+  client, registry, capabilities, Core State/events, gate, arena/judge, evolution, privacy, safety_switch, sandbox, needs,
+  publisher, loop). Shadowing files (package dirs, .so, .pth, sitecustomize), .gitattributes anywhere and git config/hooks
+  are refused. What is judged must equal what is deployed.
+- D42 (F19): a mission paused by emergency_stop or budget never gets a self-started replacement; at most a proposal that
+  waits for the owner.
 
 ## Incidents
 - 2026-12-24: PR #38 was merged while its CI check was still pending (`gh pr checks --watch` returned early). The run then
