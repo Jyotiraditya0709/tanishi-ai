@@ -32,6 +32,7 @@ from typing import Any
 
 from tanishi.arena import judge as judge_mod
 from tanishi.arena.ollama import (
+    NO_REPLY_ERRORS,
     CandidateConfig,
     ConfigError,
     EndpointError,
@@ -338,6 +339,18 @@ def _run_judge(need_id: str, base_file: Path, cand_file: Path, heldout: Path, se
     return json.loads(out.read_text(encoding="utf-8"))
 
 
+def _require_graded(i: int, result: dict[str, Any]) -> None:
+    """No reply, no verdict (D9): a run whose model never answered (including a timeout), or whose reply crashed the
+    held-out verifier or the harness, scored 0 without being graded. That is not the gate's verdict on the merits."""
+    bad = [r for run in result.get("runs") or [] for r in run.get("results") or []
+           if r.get("error") in NO_REPLY_ERRORS or r.get("error") == "TimeoutError"
+           or r.get("failure_kind") in ("verifier", "infra")]
+    if bad:
+        kinds = sorted({str(r.get("error") or r.get("failure_kind")) for r in bad})
+        raise RehearsalError(f"judge: attempt {i} has {len(bad)} run(s) that were not graded on the merits "
+                             f"({', '.join(kinds)}); a rehearsal shows no verdict for it")
+
+
 def _verdict_matches(judged: dict[str, Any], gate: dict[str, Any]) -> bool:
     v = judged.get("verdict") or {}
     return all(v.get(k) == gate[k] for k in ("real", "effect", "noise", "threshold"))
@@ -483,6 +496,7 @@ def run_turn(
             if decision.get("decision") not in ("accepted", "rejected"):
                 raise RehearsalError(f"judge: attempt {i} was not judged ({decision.get('decision')!r}: "
                                      f"{decision.get('reason')!r}); a rehearsal refuses or drops nothing")
+            _require_graded(i, result)
             judged.append(result)
             say(f"attempt {i}: {decision['decision']}")
     _stage(turn_id, "judge")

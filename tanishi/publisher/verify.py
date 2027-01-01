@@ -6,6 +6,7 @@ come from the base ref (decision D6).
 """
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -212,12 +213,29 @@ def _after_candidate_ok(path: bytes, sibling_dir: str | None) -> bool:
     return p.startswith(turn_dir + "/") or p == f"{fmt.REHEARSAL_DIR}/README.md"
 
 
+def _turn_candidate_commits(root: Path, sibling_dir: str) -> set[str]:
+    """The candidate commits named by the receipts in this rehearsal turn's receipts folder."""
+    found: set[str] = set()
+    for p in fmt.receipt_files(root, sibling_dir):
+        try:
+            found.add(json.loads(p.read_bytes())["candidate"]["commit"])
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return found
+
+
 def _code_after_candidate(root: Path, candidate: str, head: str, sibling_dir: str | None = None) -> list[str]:
     """Problems for every commit after ``candidate`` (up to ``head``) that changes anything but receipt files (for a
     rehearsal receipt: anything outside its own turn's folder and rehearsal/README.md)."""
     problems = []
+    config_path = f"{sibling_dir.rsplit('/', 1)[0]}/config.json".encode() if sibling_dir else None
+    own = _turn_candidate_commits(root, sibling_dir) if sibling_dir else set()
     for commit in commits_between(root, candidate, head):
         other = [p for p in paths_changed_by(root, commit) if not _after_candidate_ok(p, sibling_dir)]
+        # config.json is the candidate's code: only a later attempt's own candidate commit (named by a receipt of
+        # this turn) may change it (D33).
+        if config_path is not None and commit not in own:
+            other += [p for p in paths_changed_by(root, commit) if p == config_path]
         if other:
             shown = ", ".join(p.decode("utf-8", "replace") for p in other[:5])
             problems.append(
