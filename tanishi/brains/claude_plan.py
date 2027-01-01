@@ -91,6 +91,29 @@ def _check_login(env: dict[str, str], cwd: str) -> None:
     _auth_ok_until = time.monotonic() + _AUTH_TTL_S
 
 
+def _check_settings(home: str | None) -> None:
+    """Refuse when the owner's Claude settings could put an API key in play (an apiKeyHelper, or an env block with a
+    key or token). The CLI is not told to ignore settings, so the only safe answer is not to run. Only the names of
+    the keys are looked at; nothing is kept."""
+    if not home:
+        return
+    for fname in ("settings.json", "settings.local.json"):
+        path = os.path.join(home, ".claude", fname)
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        env = data.get("env")
+        risky = "apiKeyHelper" in data or "awsAuthRefresh" in data or (
+            isinstance(env, dict) and any(re.search(r"KEY|TOKEN|SECRET|PASSWORD|ANTHROPIC|AWS_|OPENAI", str(k).upper())
+                                          for k in env))
+        if risky:
+            raise BrainRefused(f"{path} sets an API key, helper or token: the plan brain runs only on the login")
+
+
 def ask_plan(system: str, prompt: str, schema: dict, *, model: str = "sonnet", timeout: float = 300,
              personal: bool = False) -> dict:
     """One `claude -p` call with every tool removed. Returns `structured_output` exactly."""
@@ -100,6 +123,7 @@ def ask_plan(system: str, prompt: str, schema: dict, *, model: str = "sonnet", t
         env = _child_env()
         with tempfile.TemporaryDirectory(prefix="tanishi-claude-") as empty:  # no project files in reach
             _check_login(env, empty)
+            _check_settings(env.get("HOME"))
             argv = ["claude", "-p", "--safe-mode", "--tools", "", "--disallowedTools", "mcp__*",
                     "--strict-mcp-config", "--permission-mode", "dontAsk", "--no-session-persistence",
                     "--model", model, "--system-prompt", system, "--output-format", "json",
