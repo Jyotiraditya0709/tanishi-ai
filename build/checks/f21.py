@@ -971,6 +971,7 @@ def audit_use(lab: Lab, home: Home, run: Run, task_rel: str, applied: list[dict]
         return None
     if not reqs:
         f.bad("use-verified", f"use {task['id']}: the task never reached the model")
+        f.bad("scope", f"use {task['id']}: no model request, so which skills were applied cannot be seen")
         return None
     u = used[0]["payload"]
     last = reqs[-1]
@@ -1124,7 +1125,8 @@ def scenario_main(lab: Lab, home: Home, model: StandIn, f: Findings) -> None:
     if r.code != 0 or len(rb) != 1 or rb[0]["payload"].get("skill_id") != g["skill_id"]:
         f.bad("rollback", f"rollback {g['skill_id']}: exit {r.code}, {len(rb)} skill_rolled_back events")
     r = use(lab, home, model, "tasks/use/f21-u-glorp-1.yaml")
-    audit_use(lab, home, r, "tasks/use/f21-u-glorp-1.yaml", [], [g], f)
+    if audit_use(lab, home, r, "tasks/use/f21-u-glorp-1.yaml", [], [g], f) is None:
+        f.bad("rollback", "the use after the rollback did not run, so the rollback is not shown")
     reqs = [x for x in r.requests if has_fact(x["system"], "glorp", 7)]
     if reqs:
         f.bad("rollback", "the rolled-back glorp skill still reached the model")
@@ -1162,8 +1164,13 @@ def audit_kept(lab: Lab, home: Home, w: World, key: str, f: Findings) -> None:
             f.bad(name, f"{key}: provenance.{fld} differs from the candidate's")
     if prov.get("baseline_sha") != c["baseline_sha"] or prov.get("config_sha") != c["config_sha"]:
         f.bad(name, f"{key}: provenance.baseline_sha/config_sha missing or wrong")
-    ha, _hd = k["_heldout"]
-    fa, _fd = k["_fresh"] or (None, None)
+    ha, hd = k["_heldout"]
+    fa, fd = k["_fresh"] or (None, None)
+    rows = read_rows(home.db)
+    for label, d in (("held-out", hd), ("fresh", fd)):
+        runs_ = set(((d or {}).get("payload") or {}).get("arena_runs") or [])
+        if not runs_ or not any(r["meta"].get("run_id") in runs_ for r in rows):
+            f.bad(name, f"{key}: the {label} judge attempt in its provenance has no Arena rows behind it")
     if prov.get("heldout_attempt_id") != ha["payload"].get("attempt_id"):
         f.bad(name, f"{key}: provenance.heldout_attempt_id is not the accepting held-out judge attempt")
     if fa is None or prov.get("fresh_attempt_id") != fa["payload"].get("attempt_id"):
