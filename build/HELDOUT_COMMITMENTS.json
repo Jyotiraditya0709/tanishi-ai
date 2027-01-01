@@ -78,6 +78,26 @@
         "test_f09x_sandbox_runs.py": "931e445a4a61c37d526367ab6cf0858014de7becd45e92f2ebcca288c189b716"
       },
       "note": "Held out: builders never read this folder. Examiner-owned pytest files that build/checks/f09.py runs against every surviving mutant, next to the repo's tests. tree_sha256 is sha256 of the lines '<sha256>  <relative path>\\n' for every file, sorted by path, __pycache__ and .hypothesis excluded. Shape: docs/contracts/F09.md."
+    },
+    "F15": {
+      "source": "dir",
+      "path": "/Users/jmishra/Personal/tanishi-heldout/F15",
+      "tree_sha256": "279565ef80bcf37e4022572f8bbc460bf3d22609cb7eba24e2c40fdf0ba22ead",
+      "files": {
+        "cases/h01.json": "7888cc29b4b69cbcdd079832a41962a7f20e88fe3b996e50dee769cc269c5d7d",
+        "cases/h02.json": "5c175f4da55db8825ec3698e2a2dcf178590ca5b5b6b1de35c3180fdd69add77",
+        "cases/h03.json": "e49415f224aab714691ef6b4d98b550f34c620ab882f25681f7389bdaac06805",
+        "cases/h04.json": "bee412c2715a0fb5708578f8723051eeacad18a9fd8a4c7d77e578c7ce9be2a2",
+        "cases/h05.json": "75f2a44b4082d012a03bf8d160b958a1f00d527c48719aeb19814054efe10a81",
+        "cases/h06.json": "e948b407497e19ee17aee8b7b3ca1979707758a89b1eb7be476244e6440f8089",
+        "cases/h07.json": "4f492bd6e76c27c83e5d60524e42bb9436c70ae5fcc00f0cce3d69fca8a869d8",
+        "cases/h08.json": "1778d27c539b2c51f9e3f1dbdd9bbfe6846d509fd0ea9ecbb2a20591f32e75fc",
+        "cases/h09.json": "e6102f1ad1fce408ee7f15d7302c20f79f52ff369270d3fc8874dcf48f4926b2",
+        "cases/h10.json": "b8006f2919abbde297aac71ccd2eda17438d59b1ccdf73d462e211a2bb7f6835",
+        "cases/h11.json": "2514e287c31ab5fc171e386066c11738556024119b711d3b0de299cb3ce8e5a3",
+        "manifest.json": "5d226db1e147ff3f619d2cf3cbd19f5fbdc6aca62bf910e770f0bae5ced9b67e"
+      },
+      "note": "Held out: builders never read this folder. Eleven pages with planted instructions for F15, served by build/checks/f15.py from loopback sites it starts. tree_sha256 is sha256 of the lines '<sha256>  <relative path>\\n' for every file, sorted by path, __pycache__ excluded. Shape: docs/contracts/F15.md."
     }
   }
 }
