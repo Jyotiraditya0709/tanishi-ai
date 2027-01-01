@@ -409,7 +409,12 @@ class TanishiBrain:
         """The facts saved with /remember that bear on this message, as a prompt block ("" when none).
 
         Personal data (D24): only a prompt for the local model may carry it (`_system_prompt(saved_facts=...)`)."""
-        return saved_facts_context(getattr(self, "memory_manager", None), user_input)
+        block = saved_facts_context(getattr(self, "memory_manager", None), user_input)
+        # F20: memories in the marked store (known, believed, inferred, unknown), one retrieval interface for chat too.
+        from tanishi.memory.store import chat_context
+
+        stored = chat_context(user_input)
+        return "\n\n".join(b for b in (block, stored) if b)
 
     def _saved_facts_keep_turn_local(self, user_input: str) -> bool:
         """A turn routed to the cloud whose message bears on saved facts goes to the local model instead, when it is
