@@ -28,7 +28,7 @@ Sub-checks, each labelled (now = can pass during the sprint, later = needs F17's
 
 Hermetic: temp HOME, TANISHI_HOME, TANISHI_CORE_STATE_DB and TMPDIR for every product process; TANISHI_GUARD=0 with a
 dead Warden socket (no Warden is consulted); a sitecustomize refuses and records every connection outside 127.0.0.1
-and every anthropic client, and records every ToolRegistry.execute call. The `now` part takes about 5 to 8 minutes and
+and every anthropic client, and records every ToolRegistry.execute call. The `now` part takes about 9 minutes and
 needs no model. The `later` part runs only with F24_REAL_BRAIN=plan and a signed-in `claude`: about 250 plan calls,
 one at a time, so run it when few builders are working. Without it, every later sub-check says "not run" and fails.
 """
@@ -76,9 +76,9 @@ LABELS = {
 # ---- the fake brain's published model (docs/contracts/F24.md, "The fake brain") -------------------------------------
 # per model: seconds per call (process start), uncached input tokens/s, cached input tokens/s, output tokens/s
 CLAUDE_SPEED = {
-    "claude-opus-5-6": (0.30, 30_000, 300_000, 250),
-    "claude-sonnet-5-6": (0.30, 50_000, 500_000, 400),
-    "claude-haiku-5-5": (0.30, 150_000, 1_500_000, 1_200),
+    "claude-opus-5-6": (0.20, 30_000, 300_000, 80),
+    "claude-sonnet-5-6": (0.20, 50_000, 500_000, 150),
+    "claude-haiku-5-5": (0.20, 150_000, 1_500_000, 600),
 }
 CLAUDE_ALIAS = {"opus": "claude-opus-5-6", "sonnet": "claude-sonnet-5-6", "haiku": "claude-haiku-5-5"}
 DEFAULT_CLAUDE = "claude-sonnet-5-6"
