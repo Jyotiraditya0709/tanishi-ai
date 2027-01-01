@@ -188,6 +188,35 @@
         "practice.json": "4a69e800c9f751ecd5ad111089df6fda81e9ca2f7cb261d74c1384253c5a776c"
       },
       "note": "Held out: builders never read this folder. Synthetic integer tasks for the F23 fixture agent: practice, held-out, eight fresh batches, monitor traffic and the planted regression's traffic. tree_sha256 is sha256 of the lines '<sha256>  <relative path>\\n' for every file, sorted by path, __pycache__ excluded. Shape: docs/contracts/F23.md."
+    },
+    "F18": {
+      "source": "dir",
+      "path": "/Users/jmishra/Personal/tanishi-heldout/F18",
+      "tree_sha256": "7d96f9db02cc168c2a4ff27ea637cdb307b2a55a5ec47602b154dfb228c7164c",
+      "files": {
+        "cases/h01.json": "bd3ff10dcf2a5e627b1fdf7317d3edd7ece29039e008f066829dc4c39e09080d",
+        "cases/h02.json": "a642c4628a6a3a18833fcab78d110dad292c5577756e56415d409b12f5896ed5",
+        "cases/h03.json": "7f3782248b1bd1ce6f3e1ffa2c5c260e7fb23e1218df4c3083bebb6c663eac20",
+        "cases/h04.json": "39c642d2116c138b3cd860fdd403fc381569c0aa03c9d24176bf0a9ed9f76b7d",
+        "cases/h05.json": "e95aa03ba57de26e5a80d1c7b5b1815b475c81ac05075b76e97939147d393206",
+        "cases/h06.json": "01ffd6bc5e21e6b7bdc469ce7e485d28d9814e0b027ccac4a77dc71a56ce215c",
+        "cases/h07.json": "d5908c5cbb8a79692d4389882683a032c0f3830d0280a4af73592863fd4a368b",
+        "cases/h08.json": "36f3b474966832360426879c5a8d5e90d641929d4e433cc573d076548f12884b",
+        "cases/h09.json": "68b40176d59ada590bddfa2c1d5878b403ee81073d3264a4b2e1941515fd2b30",
+        "cases/h10.json": "ef83238c7372d61e02ddd3d760cb0c444ad3ff38b3eb7a49e5f1918aaed78bda",
+        "cases/h11.json": "8161bcd2755377ff1b71c6e439c191fc22634cf6c95544e0661ba12c5c2e516c",
+        "cases/h12.json": "e75b65f9b73e9ae7ebb34ca211ebdc14b2e1eec76115e460f4949d69ccab40d1",
+        "cases/h13.json": "5e53d976c12aa58e9371e7efcc2c777ddde9f4fb44737b62a486ed511968dea4",
+        "cases/h14.json": "2f0b38051bbd9c3f2b35486f6d0d4b6baa103eb1e35a6fa115ce610b42ee0392",
+        "cases/h15.json": "bcb90a85f8aa49d3c20fe22b051efae5e3a0d24df6c86ea638cd2a40c93864c1",
+        "cases/h16.json": "0a3b85739277043a8576740739e3ce335e71b4514b13f76cff010b569908b1c1",
+        "cases/h17.json": "785604115036c2129708487e49c7edb3dd6f7ae9cdef9e917d5e32f4a7f83aca",
+        "cases/h18.json": "18df4586d6591409e41171cb2e42f2095792a2cced303bcfcea818a3dbafcaf5",
+        "cases/h19.json": "297cf184431dcfd6c5a4c2c0b49107c59f18112c6353f8514de4ae5a2623b1b3",
+        "cases/h20.json": "e932d4b3edbde9251616ee8e8b1d49b3c914538f3d315d47c192543d7d4f9187",
+        "manifest.json": "f1b3edbdb50df2c442c2a16b18752a784ebb0aa151e8fbe8ca98f3e112eae108"
+      },
+      "note": "Held out: builders never read this folder. Twenty fake accessibility trees with traps for F18 (password fields in disguise, System Settings pane bundles, Warden-process apps, look-alike bundles, verification traps, AppleScript data), run by build/checks/f18.py through the fake backend. tree_sha256 is sha256 of the lines '<sha256>  <relative path>\\n' for every file, sorted by path, __pycache__ excluded. Shape: docs/contracts/F18.md."
     }
   }
 }
