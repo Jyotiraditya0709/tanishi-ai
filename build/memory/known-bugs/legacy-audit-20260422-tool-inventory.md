@@ -1,3 +1,5 @@
+> Moved from `docs/TOOL_INVENTORY.md` on 2026-12-27 (F11, Truth in public). This is an internal audit of the legacy code, written 2026-04-22, not public documentation. Its grades and claims were never checked and may be out of date.
+
 # Tanishi Tool Inventory Audit
 
 ## Table Of Contents
