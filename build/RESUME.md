@@ -6,12 +6,23 @@ you need is in this file, the files it names, and `git log`. Read them before do
 ## 1. Read first, in this order
 1. `build/FIELD_GUIDE.md`: roles, rules, lessons.
 2. `build/PROGRESS.md`: where things stand, decisions D1 onwards, incidents, "Needs the owner".
-3. `build/FEATURES.json`: the 11 entries and the finish line. `python build/check_done.py` says what is still open.
+3. `build/FEATURES.json`: the entries F01 to F26 and the finish line. `python build/check_done.py` says what is still open.
+   Then `build/l3/SPRINT.md` (order and scope until the deadline), `build/l3/PLAN.md`, and `build/l3/MISSION.md` (the
+   owner's words).
 4. `build/CLAIMS.md`, `git log --oneline -30 origin/main`, open PRs:
    `GH_TOKEN=$(gh auth token -u Jyotiraditya0709) gh pr list --state open`.
 5. The original brief and the audit: `/Users/jmishra/Personal/tanishi-audit/STATE_OF_TANISHI.md`.
 
-## 2. The owner's standing instructions (2026-12-24)
+## 2. The owner's orders
+
+**2027-01-01, in force now,** in his words: "I want this work to be done in 48 hrs but everything should be build in 48 hrs
+even you have to launch multiple agents at once. and also install the skills that give agnets all the context so they don't
+search again and again." This is an explicit request for many agents at once. Follow `build/l3/SPRINT.md`. Use the roles in
+`.claude/agents/` with the Agent tool or a workflow; they load the `tanishi-map` and `tanishi-reference` skills.
+The deadline is in `~/Personal/tanishi-run-logs/sprint-deadline`. Do the steps in the sprint's "At the deadline" section
+before it passes, then end the session.
+
+**2026-12-24, still true where the sprint does not say otherwise:**
 The owner asked for this run to be done by a swarm of agents: "Split the work into tracks and give each to a worker in
 its own git worktree", with examiners, builders, breakers and verifiers. That is an explicit request for multi-agent
 orchestration: use the Workflow tool (load the workflow-authoring skill first) or the Agent tool for every wave.
@@ -38,7 +49,7 @@ as they earn it."
 - No paid API calls (the cap is $0). Local Ollama only.
 - Never touch ~/.tanishi, any .env, the live Warden or its checkout, or tanishi-builder-vault.
 - One full test run at a time on this machine: CI is the full run.
-- Workers use only their own scratch folder: /private/tmp/claude-501/s/806252130016/scratchpad/<role>-<entry>/.
+- Workers use only their own scratch folder: /private/tmp/tanishi-scratch/<role>-<entry>/.
 
 ## 4. The owner's parts: park them, do not wait
 The owner will apply the Warden patches (build/owner-patches/F01-*.patch), create the vault OS user, turn on branch
@@ -60,8 +71,8 @@ The flip itself is a lead PR changing only build/FEATURES.json and build/PROGRES
 - You run under `claude -p` with a /goal. A turn that ends while a workflow or agent you started is still running can
   end this session and kill it. After launching background work, wait for its completion notification before ending
   the turn; for CI use `build/ci_wait.sh <pr>` in the foreground.
-- Keep each wave small enough to finish (at most 8 agents) and write its results into git before starting the next, so
-  a lost session costs one wave at most.
+- At most 12 agents at once during the sprint, 8 after it. Write results into git as they arrive, not at the end of a
+  wave, so a lost session costs little.
 - If you hit a usage limit, stop cleanly: run_swarm.sh waits for the reset and starts a new session.
 
 ## 7. Reporting

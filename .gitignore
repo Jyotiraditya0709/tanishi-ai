@@ -52,3 +52,6 @@ skills-lock.json
 /build/bdist.*/
 /build/temp.*/
 .task_card.md
+
+# Worktrees made by Claude Code agents
+.claude/worktrees/

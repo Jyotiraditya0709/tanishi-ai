@@ -36,6 +36,21 @@ Code for an entry can reach main before its check passes; until its row reads pa
 | F09 | Proof the tests are strong | not yet passing |
 | F10 | Rehearsal | not yet passing |
 | F11 | Truth in public | not yet passing |
+| F12 | Missions survive anything | not yet passing |
+| F13 | Limits, watchdogs and honest stops | not yet passing |
+| F14 | One contract for every capability | not yet passing |
+| F15 | Browser hands | not yet passing |
+| F16 | Objectives become plans | not yet passing |
+| F17 | PROOF: one mission, end to end, nobody helping | not yet passing |
+| F18 | Mac hands | not yet passing |
+| F19 | She finds her own work | not yet passing |
+| F20 | Memory that knows what it knows | not yet passing |
+| F21 | Experience becomes tested skill | not yet passing |
+| F22 | PROOF: later unseen tasks go better | not yet passing |
+| F23 | Evolution engine | not yet passing |
+| F24 | Fast and cheap, measured | not yet passing |
+| F25 | She improves how she improves | not yet passing |
+| F26 | PROOF: Level 3, thirty days | not yet passing |
 <!-- /f11:status -->
 
 <!-- f11:aside limits -->
