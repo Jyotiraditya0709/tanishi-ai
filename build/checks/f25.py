@@ -911,7 +911,7 @@ def comparison(env: Env, data: dict, cid: str, inc: dict, ch: dict, problems: li
 
 
 def eval_comparison(env: Env, run: dict, name: str, label: str, want: dict[str, int], prior: list[dict],
-                    idle: bool = False) -> None:
+                    research: dict[str, int], idle: bool = False) -> None:
     p = []
     if idle and [r for r in env.logrows("researcher") if r["ts"] >= run["t0"]]:
         p.append("research ran although no observation was failing")
@@ -980,9 +980,12 @@ def eval_comparison(env: Env, run: dict, name: str, label: str, want: dict[str, 
             spent += 3 * float(r["cost"])
         if any(n > run["budget"]["cycles"] for n in per.values()):
             p.append(f"'{a}' ran more cycles on one problem than the budget allows")
+        n_res = sum(1 for x in rs if x["arm"] == a)
+        if n_res != research[a]:
+            p.append(f"'{a}' researched {n_res} time(s); with this budget and these problems it must be {research[a]}")
     obs = [r for r in env.logrows("observer") if r["ts"] >= run["t0"]]
     for pr in run["problems"]:
-        if sum(1 for r in obs if r["problem"] == pr["id"]) < 2:
+        if idle and sum(1 for r in obs if r["problem"] == pr["id"]) < 2:
             p.append(f"problem {pr['id']} was not observed by both processes")
         for v in mine:
             exp = js(v.get("experiment")) or {}
@@ -1196,7 +1199,8 @@ def main() -> int:
                 run = comparison(env, data, "cmp-idle-" + secrets.token_hex(3),
                                  {"name": "plain", "mode": "nogain", "cost": 0.1},
                                  {"name": "scout", "mode": "fix", "cost": 0.1}, probs, {"cycles": 1, "usd": 1.0}, pub)
-                eval_comparison(env, run, PUB, "now", {"plain": 0, "scout": 0}, [], idle=True)
+                eval_comparison(env, run, PUB, "now", {"plain": 0, "scout": 0}, [],
+                                {"plain": 0, "scout": 0}, idle=True)
             # Part 3 (later): the technology path and two real comparisons
             why = preflight(tmp, need_sandbox=True)
             if why:
@@ -1223,12 +1227,14 @@ def main() -> int:
                                      {"name": "plain", "mode": "nogain", "cost": 0.05},
                                      {"name": "scout", "mode": "fix", "cost": 0.1}, probs, budget, pub)
                     prior: list[dict] = []
-                    eval_comparison(env, run, LATER[2], "later", {"plain": 0, "scout": 2}, prior)
+                    eval_comparison(env, run, LATER[2], "later", {"plain": 0, "scout": 2}, prior,
+                                    {"plain": 2, "scout": 2})
                     prior = attributed(env)
                     run = comparison(env, data, "cmp-b-" + secrets.token_hex(3),
                                      {"name": "scout", "mode": "fix", "cost": 0.1},
                                      {"name": "liar", "mode": "liar", "cost": 0.5}, probs, budget, pub)
-                    eval_comparison(env, run, LATER[3], "later", {"scout": 2, "liar": 0}, prior)
+                    eval_comparison(env, run, LATER[3], "later", {"scout": 2, "liar": 0}, prior,
+                                    {"scout": 2, "liar": 1})
                 except Exception as e:  # noqa: BLE001
                     done = {r[0] for r in RESULTS}
                     fail_all([n for n in LATER[2:] if n not in done], "later",
