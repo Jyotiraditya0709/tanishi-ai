@@ -11,6 +11,13 @@ import pytest
 # live socket.
 os.environ["TANISHI_WARDEN_SOCK"] = os.path.join(tempfile.gettempdir(), f"tanishi-tests-no-warden-{os.getpid()}.sock")
 
+# Never the owner's legacy database (D27). TanishiConfig reads DB_PATH (and TANISHI_DB_PATH as a fallback) from the
+# environment, and a developer's shell may export the path of their real memory database. Cleared at import, before any
+# test builds a config, and again in the fixture below in case a test or plugin sets them.
+_LEGACY_DB_VARS = ("DB_PATH", "TANISHI_DB_PATH")
+for _var in _LEGACY_DB_VARS:
+    os.environ.pop(_var, None)
+
 
 @pytest.fixture(autouse=True)
 def _temporary_tanishi_home(tmp_path_factory):
@@ -25,6 +32,8 @@ def _temporary_tanishi_home(tmp_path_factory):
         mp.setenv("HOME", str(home))
         mp.setenv("USERPROFILE", str(home))
         mp.delenv("TANISHI_HOME", raising=False)
+        for var in _LEGACY_DB_VARS:
+            mp.delenv(var, raising=False)
         mp.setenv("TANISHI_CORE_STATE_DB", str(home / ".tanishi" / "core_state.db"))
         # The guard is on unless explicitly turned off (F01). Tests run tools with no Warden, so the suite turns it
         # off explicitly; tests about the guard force it on (registry._GUARD_ON, router._GUARD_ON) or set this.
