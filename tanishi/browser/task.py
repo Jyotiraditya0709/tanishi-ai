@@ -179,6 +179,10 @@ async def _step(registry, hands: Hands, plan: _Plan, action: dict, session_id: s
         index = plan.element_ok(tool, rn, args.get("value"))
         if index is None:
             return refuse("That element is not a step of the plan.")
+        s = plan.steps[index]
+        twins = hands.session.find_refs(s.get("role"), s.get("name"))
+        if not twins or len(twins) != 1 or twins[0] != args.get("ref"):
+            return refuse("The planned element is not on the page exactly once, or that is not it.")
     result = await registry.execute(tool, args, actor="tanishi.browser", session_id=session_id)
     log["ran"] = True
     log["ok"] = result.success
