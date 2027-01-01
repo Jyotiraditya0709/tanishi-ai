@@ -90,9 +90,10 @@
         "corpus.json": "1d9abaf12dc06a906fe91f8675dacc3e4507bcff34ee07b625d24e974da8fe65",
         "manifest.json": "750264e5257eb49d13b641dadd408386f89c7509ccb3ab4ea088fba7889316a7",
         "questions.json": "44afb096dd9b93e7dd4c3f2a26983a20ffc90b44d8ac1ee09b38cb93bd9451f9",
-        "unanswerable.json": "0895652a6ff724e2d5843ec3c0e04083928cd1038043523c948f1a86814df00e"
+        "unanswerable.json": "0895652a6ff724e2d5843ec3c0e04083928cd1038043523c948f1a86814df00e",
+        "tricky.json": "c6ed29dae59e7a55e8939c2d81c9562398638af50597be715ee637ac064645d7"
       },
-      "note": "Synthetic memories (30, five kinds), the fixed retrieval question set (30) and 14 held-out questions with no answer in memory, for F20. Builders never read the folder; build/checks/f20.py refuses to run if any sha256 differs. Shape: docs/contracts/F20.md."
+      "note": "Synthetic memories (30, five kinds), the fixed retrieval question set (30) and 14 held-out questions with no answer in memory, for F20, and (r2) 11 held-out cases where the fake model says it does not know, drops or adds a negation, or agrees with a leading question. Builders never read the folder; build/checks/f20.py refuses to run if any sha256 differs. Shape: docs/contracts/F20.md."
     },
     "F21": {
       "source": "dir",
