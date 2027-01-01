@@ -193,8 +193,17 @@ Rewritten, not appended. Last update: 2027-01-01, Level 3 setup (no agents ran; 
   act does not verify it. URL matches are exact or an explicit declared pattern.
 - D45 (F15): the dedicated Chromium keeps its sandbox.
 - D46 (F26): publish refuses a day-N checkpoint unless the log's own timestamps and ticks show N days since proof_started.
+- D47 (2027-01-02): tests/bridges/test_telegram_bot_guard_f01.py's stand-ins take D26's AutoMemory(local_chat=...) and
+  Brain.local_model_reply; setup only (diagnosis: agent/fix/telegram-learn).
+- D48 (F22): the learner runs in a separate process that gets only its slot's practice material, never the tree,
+  baseline or other slots' output. Reading hidden files must be impossible, not just detected.
+- D49 (F25): no fetch around the Warden. The F25 exam r2 gives the scouts a private stand-in Warden on a temp socket and
+  checks every fetch was a Warden request first.
 
 ## Incidents
+- 2027-01-02: the F25 builder grepped lines from other entries' checks in build/checks/ (their TANISHI_GUARD=0 settings)
+  and tried `ls ~/.tanishi` (refused by the permission rules). Nothing from either went into code; F25's own check was not
+  read, and its exam is being replaced by r2 (D49). It also tried a fetch around the Warden, which auto mode blocked.
 - 2026-12-24: PR #38 was merged while its CI check was still pending (`gh pr checks --watch` returned early). The run then
   failed on one timing test, tests/substrate/test_state_redteam2.py::test_r2_redaction_does_not_hang_on_adversarial_text
   (1.46 s against a 1.0 s bound on the CI runner); the PR changed no product code. Fix: merges now wait on
