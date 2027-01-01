@@ -37,7 +37,7 @@ from tanishi.missions.store import connect, dumps, event, tx
 logger = logging.getLogger(__name__)
 
 EXIT_OK, EXIT_UNSAFE_SQLITE, EXIT_LOCKED, EXIT_FENCED = 0, 3, 4, 75
-DEFAULT_LEASE_MS = 120_000
+DEFAULT_LEASE_MS = 60_000
 DEFAULT_MAX_ACTS = 3  # acts (claims, in practice) of one step before it is dead-lettered
 # Failure kinds a tool reports when it proves it did nothing, so the step may go back to ready with the same key.
 CLEAN_FAILURES = ("invalid_args", "not_found", "denied")
@@ -158,10 +158,8 @@ class Runner:
                                        else os.environ.get("TANISHI_RUNNER_PAUSE_AT"))
         self.max_wall_s, self.max_acts, self.until_idle, self.db_path = max_wall_s, max_acts, until_idle, db_path
         self.owner = uuid.uuid4().hex
-        self.prev_owner: str | None = None
         self.conn: sqlite3.Connection | None = None
         self._lock: Any = None
-        self._lock2: Any = None
         self._stop = False
         self._was_durable = db._durable
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -204,22 +202,24 @@ class Runner:
             except sqlite3.Error:
                 pass
             self.conn = None
-        for name in ("_lock", "_lock2"):
-            if getattr(self, name) is not None:
-                try:
-                    getattr(self, name).close()
-                except OSError:
-                    pass
-                setattr(self, name, None)
+        if self._lock is not None:
+            try:
+                self._lock.close()
+            except OSError:
+                pass
+            self._lock = None
         if self._loop is not None:
             self._loop.close()
             self._loop = None
         db.set_durable(self._was_durable)
 
     def lock_path(self) -> Path:
-        """$TANISHI_HOME/runner.lock (F12.md section 3.2). It is not what protects a step: a runner with another home
-        or a lost lock file meets the lease and the fence, and recovery leaves any live lease of someone else alone."""
-        return db.tanishi_home() / "runner.lock"
+        """`<core_state file>.runner.lock`, in the database's own directory: one runner per database, whatever
+        TANISHI_HOME says. It proves nothing about leases (it can be lost): recovery leaves live leases alone."""
+        target = db.resolve_path(self.db_path)
+        if target == ":memory:":
+            return db.tanishi_home() / "runner.lock"
+        return Path(target).with_name(Path(target).name + ".runner.lock")
 
     def _take_lock(self) -> None:
         path = self.lock_path()
@@ -230,13 +230,6 @@ class Runner:
         except BlockingIOError:
             f.close()
             raise RunnerLocked("another runner holds the lock") from None
-        f.seek(0)
-        self.prev_owner = f.read().strip() or None  # the runner that held this very file last: now provably gone
-        f.seek(0)
-        f.truncate()
-        f.write(self.owner)
-        f.flush()
-        os.fsync(f.fileno())
         self._lock = f
 
     def run(self) -> int:
@@ -262,6 +255,8 @@ class Runner:
                     if self.until_idle:
                         break
                     time.sleep(1.0)
+                    self._recover()  # leases of a dead runner run out while we wait
+                    self._settle_all()
                     continue
                 try:
                     self._execute(step)
@@ -378,11 +373,8 @@ class Runner:
     def _recover(self) -> None:
         """Start-up recovery: the lock proves the old runner is gone, so its leases are void."""
         now = l3.wall_ms()
-        # The lock proves only that the runner that held THIS lock file is gone. A live lease of anyone else (a lost
-        # lock file, another machine's copy) is left alone until it expires: the fence protects it until then.
-        with tx(self.conn):
-            self.conn.execute("UPDATE mission_steps SET lease_until_ms=0 WHERE state IN ('claimed','intent','unknown') "
-                              "AND (lease_until_ms <= ? OR lease_owner = ?)", (now, self.prev_owner or ""))
+        # Holding the lock proves nothing (it can be lost): only an expired lease is recovered. A live lease is left
+        # alone, and the fence protects its step until it runs out.
         while True:
             with tx(self.conn):
                 rows = self.conn.execute(
@@ -461,6 +453,8 @@ class Runner:
                 return "denied", f"{step.capability} has no capability contract, so it cannot run inside a mission"
             result = self._loop.run_until_complete(
                 self.registry.execute(step.capability, step.input, actor=l3_actor(), session_id=step.mission_id))
+        except Fenced:
+            raise
         except Exception as exc:  # noqa: BLE001 - the registry itself failed mid-call: nothing is known
             logger.warning("registry failed during a step: %s", type(exc).__name__)
             return "unknown", str(exc)[:200]
@@ -485,7 +479,7 @@ class Runner:
     def _act_contract(self, step: Step) -> tuple[str, Any]:
         """A contracted capability runs through capabilities.call() inside mission_scope (F14): observe, act through
         ToolRegistry.execute() and the Warden, verify, record. call() never retries an unknown outcome: we look it up."""
-        from tanishi.capabilities import call, mission_scope
+        from tanishi.capabilities import before_verify, call, mission_scope
 
         call_ctx = _CURRENT.get()
         entry = self._entry_of(step.capability)
@@ -513,7 +507,7 @@ class Runner:
                         raise
             entry.adapter = watched
         try:
-            with mission_scope(step.mission_id):
+            with mission_scope(step.mission_id), before_verify(lambda: self._recheck(step, ("intent",))):
                 res = self._loop.run_until_complete(call(
                     self.registry, step.capability, step.input, mission_id=step.mission_id, step_id=step.id,
                     idem_key=step.idem_key, brain=step.brain, model=step.model, personal=step.personal))
