@@ -82,6 +82,17 @@
         "test_f09x_sandbox_runs.py": "931e445a4a61c37d526367ab6cf0858014de7becd45e92f2ebcca288c189b716"
       },
       "note": "Held out: builders never read this folder. Examiner-owned pytest files that build/checks/f09.py runs against every surviving mutant, next to the repo's tests. tree_sha256 is sha256 of the lines '<sha256>  <relative path>\\n' for every file, sorted by path, __pycache__ and .hypothesis excluded. Shape: docs/contracts/F09.md."
+    },
+    "F20": {
+      "source": "heldout",
+      "folder": "/Users/jmishra/Personal/tanishi-heldout/F20",
+      "files": {
+        "corpus.json": "1d9abaf12dc06a906fe91f8675dacc3e4507bcff34ee07b625d24e974da8fe65",
+        "manifest.json": "750264e5257eb49d13b641dadd408386f89c7509ccb3ab4ea088fba7889316a7",
+        "questions.json": "44afb096dd9b93e7dd4c3f2a26983a20ffc90b44d8ac1ee09b38cb93bd9451f9",
+        "unanswerable.json": "0895652a6ff724e2d5843ec3c0e04083928cd1038043523c948f1a86814df00e"
+      },
+      "note": "Synthetic memories (30, five kinds), the fixed retrieval question set (30) and 14 held-out questions with no answer in memory, for F20. Builders never read the folder; build/checks/f20.py refuses to run if any sha256 differs. Shape: docs/contracts/F20.md."
     }
   }
 }
