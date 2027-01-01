@@ -80,6 +80,9 @@ def build_report(conn: sqlite3.Connection, mission_id: str) -> l3.MissionReport:
             else:
                 item = f"{n}: failed: {err.get('message', 'no reason recorded')}"
             roots.append(item)
+        elif st == "dropped" and err.get("kind") == "budget":
+            item = f"{n}: {err.get('message', 'not run: a cap stopped it')}"
+            roots.append(item)
         elif st == "paused" and err.get("kind") == "needs_approval":
             item = f"{n}: waiting for the owner's approval; it has not been called"
             roots.append(item)

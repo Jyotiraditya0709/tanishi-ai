@@ -115,8 +115,11 @@ def _reopen(conn: sqlite3.Connection, mission_id: str, only: int | None = None) 
         conn.execute("UPDATE mission_steps SET state='ready', error=NULL, finished_at=NULL, lease_owner=NULL, "
                      "lease_until_ms=0, updated_at=? WHERE id=? AND state='failed'", (ts, s["id"]))
     # steps dropped only because a step they needed had failed get their turn again
+    conn.execute("UPDATE plan_nodes SET state='planned', drop_reason=NULL, updated_at=? WHERE mission_id=? "
+                 "AND state='dropped'", (ts, mission_id))
     conn.execute("UPDATE mission_steps SET state='ready', error=NULL, finished_at=NULL, updated_at=? "
-                 "WHERE mission_id=? AND state='dropped' AND error LIKE '%\"blocked\"%'", (ts, mission_id))
+                 "WHERE mission_id=? AND state='dropped' AND (error LIKE '%\"blocked\"%' OR error LIKE '%\"budget\"%')",
+                 (ts, mission_id))
 
 
 def fix(conn: sqlite3.Connection, mission_id: str, step_name: str, new_input: Any, *, channel: str = "cli") -> None:

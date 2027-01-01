@@ -115,6 +115,25 @@ def adapter_tool(name: str, adapter: Any, description: str = ""):
                           input_schema={"type": "object"}, handler=handler, timeout_override=0)
 
 
+def _noting_raises(handler: Any, call: Call) -> Any:
+    """The handler, but an exception it raises is noted on `call` before the registry turns it into a failure."""
+    if inspect.iscoroutinefunction(handler):
+        async def noted(**kw: Any) -> Any:
+            try:
+                return await handler(**kw)
+            except Exception as exc:
+                call.raised = exc
+                raise
+    else:
+        def noted(**kw: Any) -> Any:
+            try:
+                return handler(**kw)
+            except Exception as exc:
+                call.raised = exc
+                raise
+    return noted
+
+
 def lookup_dict(adapter: Any, idem_key: str) -> dict[str, Any]:
     """The adapter's lookup as a dict with a status, or cannot_tell when there is none or it fails."""
     fn = getattr(adapter, "lookup", None)
@@ -475,9 +494,22 @@ class Runner:
                                   attempts=1, step_id=step.id, conn=self.conn)
         except budget.BudgetExceeded as exc:
             words = RESOURCE_WORDS.get(exc.resource, exc.resource)
-            self._fail(step, ("claimed",), "budget", f"not run: the {words} cap would be exceeded ({exc})"[:400],
-                       undo_attempt=True)
+            earlier = f"; it was called {step.attempt - 1} time(s) before" if step.attempt > 1 else ""
+            self._drop_for_budget(step, f"not run: the {words} cap would be exceeded ({exc}){earlier}"[:400])
             return None
+
+    def _drop_for_budget(self, step: Step, reason: str) -> None:
+        """A cap refused this attempt, so the tool is not called. The step is dropped (no dead letter: it did not
+        fail), the steps that need it follow, and the mission pauses with pause_code 'budget' when nothing else runs."""
+        ts = l3.now_iso()
+        with tx(self.conn):
+            self._guard(step, "state='dropped', attempt=attempt-1, error=:err, lease_owner=NULL, lease_until_ms=0, "
+                        "finished_at=:ts", ("claimed",), err=dumps({"kind": "budget", "message": reason}))
+            if step.node_id:
+                self.conn.execute("UPDATE plan_nodes SET state='dropped', drop_reason=?, updated_at=? WHERE goal_id=?",
+                                  (reason, ts, step.node_id))
+            event(self.conn, "step_dropped", {"step_id": step.id, "mission_id": step.mission_id, "seq": step.seq,
+                                              "capability": step.capability, "reason": reason}, step.mission_id)
 
     def _close_hold(self, step: Step, hold: dict[str, int], kind: str, data: Any) -> None:
         """After the attempt: charge what it used. A call that never reached the tool is given back."""
@@ -517,10 +549,15 @@ class Runner:
             previous = getattr(self.registry, "_approval_callback", None)
             if step.policy.approved:  # the owner said yes to this step
                 self.registry._approval_callback = lambda _name, _input: True
+            tool = self.registry.tools[step.capability]
+            original = tool.handler
+            if step.capability not in self.adapters:
+                tool.handler = _noting_raises(original, call)  # told apart: a returned failure vs an exception
             try:
                 result = self._loop.run_until_complete(
                     self.registry.execute(step.capability, step.input, actor=l3_actor(), session_id=step.mission_id))
             finally:
+                tool.handler = original
                 if step.policy.approved:
                     self.registry._approval_callback = previous
         except Exception as exc:  # noqa: BLE001 - the registry itself failed mid-call: nothing is known
@@ -536,9 +573,9 @@ class Runner:
             return "denied", result.error[:300]
         if call.not_sent:
             return "not_sent", "connection refused: nothing was sent"
-        # A tool that returns ToolFailure says plainly it could not do the job (kind "" when it gave none): a clean
-        # failure, retried. An exception or a timeout inside the registry leaves the outcome unknown (F12).
-        if call.raised is None and result.failure_kind in (*CLEAN_FAILURES, ""):
+        # A tool that returns ToolFailure says plainly it could not do the job, whatever kind it names: a clean
+        # failure, retried. An exception or a timeout leaves the outcome unknown, and is looked up (F12).
+        if call.raised is None and result.failure_kind != "timeout":
             return "clean", result.error[:300]
         return "unknown", result.error[:300]
 
@@ -704,6 +741,10 @@ class Runner:
                                     reason="a step waits for the owner: see the report")
             elif "failed" in states:
                 self._mission_state(mission_id, m["state"], "failed", reason="a step failed and nothing else can run")
+            elif self.conn.execute("SELECT 1 FROM mission_steps WHERE mission_id=? AND state='dropped' "
+                                   "AND error LIKE '%\"kind\":\"budget\"%'", (mission_id,)).fetchone():
+                self._mission_state(mission_id, m["state"], "paused", pause_code="budget",
+                                    reason="a cap stopped a step: see the report")
             elif all(s in ("done", "dropped") for s in states):
                 self._mission_state(mission_id, m["state"], "succeeded")
 
