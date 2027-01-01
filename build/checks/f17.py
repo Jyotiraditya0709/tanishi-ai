@@ -1187,12 +1187,13 @@ def run_objective(lab: Lab, obj: dict, rng: random.Random, budget_s: float, on_s
              and rec["evidence"]["effects_applied"] > 0 and bool(rec["evidence"]["deliverable_files"]))
     rec["three_capabilities"] = three
     rec["finished"] = rec["mission_state"] in DONE_STATES
-    rec["success"] = bool(rec["finished"] and len(rec["kills"]) == 2 and rec["deliverable_ok"]
-                          and rec["interventions"] == 0 and three)
+    rec["verified"] = bool(rec["finished"] and rec["deliverable_ok"] and not rec["duplicates"]
+                           and not rec["warden_problems"])
+    rec["success"] = bool(rec["verified"] and len(rec["kills"]) == 2 and rec["interventions"] == 0 and three)
     try:  # L3-shared: missions.verified is set only by the independent checker, which is this check
         conn = sqlite3.connect(str(db), timeout=10)
         conn.execute("UPDATE missions SET verified = ?, verified_by = 'build/checks/f17.py', verified_at = ? "
-                     "WHERE id = ?", (1 if rec["deliverable_ok"] else 0, now_iso(), rec["mission_id"]))
+                     "WHERE id = ?", (1 if rec["verified"] else 0, now_iso(), rec["mission_id"]))
         conn.commit()
         conn.close()
     except sqlite3.Error as e:
@@ -1493,7 +1494,7 @@ def write_json(path: Path, obj) -> None:
 
 
 def baseline_from(records: list[dict]) -> dict:
-    verified = sum(1 for r in records if r.get("finished") and r.get("deliverable_ok"))
+    verified = sum(1 for r in records if r.get("verified"))
     interventions = sum(int(r.get("interventions") or 0) for r in records)
     lat = [r["latency_s"] for r in records if r.get("finished") and r.get("latency_s") is not None]
     return {
@@ -1637,7 +1638,8 @@ def main() -> int:
             pstate = read_mission(Path(penv["TANISHI_CORE_STATE_DB"]), pmid)["state"] if pmid else None
             if not report("entry", bool(pmid and pstate), f"`python -m tanishi.missions start` made mission {pmid} "
                           f"(state {pstate}) in TANISHI_CORE_STATE_DB" if pmid and pstate else
-                          f"start failed (exit {p.returncode}): {(p.stderr or p.stdout).strip()[-200:]}"):
+                          f"start printed no mission_id in the Core State (exit {p.returncode}): "
+                          f"{(p.stderr or p.stdout).strip()[-200:] or 'no output'}"):
                 for n in live[1:]:
                     not_run(n, "the product has no mission commands yet")
                 return finish(practice)
@@ -1710,8 +1712,11 @@ def main() -> int:
         kbad = [f"{r['objective_id']} kill {i + 1}: {k['db']}" for r in records for i, k in
                 enumerate(r.get("kills", [])) if not k["db_ok"]]
         kbad += [f"{r['objective_id']} final: {r.get('db_final')}" for r in ran if not r.get("db_final_ok")]
+        nkills = sum(len(r.get("kills", [])) for r in ran)
+        if not nkills:
+            kbad.append("not exercised: no kill happened")
         report("integrity-after-kills", bool(ran) and not kbad,
-               "; ".join(kbad[:3]) if kbad else "integrity_check ok and the event chain recomputes after every kill")
+               "; ".join(kbad[:3]) if kbad else f"integrity_check ok and the event chain recomputes after all {nkills} kills")
         bbad = []
         for r in ran:
             steps = r.get("steps") or []
