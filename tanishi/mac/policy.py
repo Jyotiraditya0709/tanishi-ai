@@ -83,7 +83,7 @@ def _tool(name: str) -> str | None:
 
 def _run(argv: list[str]) -> str:
     try:
-        p = subprocess.run(argv, capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL,
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=5, check=False, stdin=subprocess.DEVNULL,
                            env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "C"})
     except (OSError, subprocess.SubprocessError):
         return ""

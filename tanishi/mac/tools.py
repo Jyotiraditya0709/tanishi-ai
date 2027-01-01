@@ -382,7 +382,7 @@ def make_verifiers(get_backend: Callable[[], Any]) -> dict[str, Callable[..., l3
             def check() -> tuple[bool, str]:
                 ctl = one_control(be, _fresh(be, args["app"]), args["role"], args["name"])
                 return (_text(_read_value(be, ctl)) == args["value"], "compared")
-            ok, why = _poll(check, VERIFY_WAIT_S)
+            ok, _ = _poll(check, VERIFY_WAIT_S)
             return _v(ok, what, value_chars=len(args["value"]))
         return safely(go, what)
 
@@ -395,7 +395,7 @@ def make_verifiers(get_backend: Callable[[], Any]) -> dict[str, Callable[..., l3
             was = _out(result).get("text_areas_before")
             if not isinstance(was, int):
                 return _v(False, what, error="no count from before the script")
-            ok, why = _poll(lambda: (count_text(be, _fresh(be, args["app"]), args["text"]) > was, "compared"),
+            ok, _ = _poll(lambda: (count_text(be, _fresh(be, args["app"]), args["text"]) > was, "compared"),
                             VERIFY_WAIT_S)
             return _v(ok, what, text_chars=len(args["text"]), areas_before=was)
         return safely(go, what)

@@ -116,7 +116,7 @@ class PyObjCBackend:
     def applescript(self, bundle_id: str, script: str, argv: list[str], timeout_s: float) -> str:
         """Run `script` (stdin to `osascript -`) with `argv` as its arguments. The data is never in the source."""
         try:
-            p = subprocess.run(["/usr/bin/osascript", "-", *argv], input=script, capture_output=True, text=True,
+            p = subprocess.run(["/usr/bin/osascript", "-", *argv], input=script, capture_output=True, text=True, check=False,
                                timeout=timeout_s + 10, env={"PATH": "/usr/bin:/bin", "HOME": os.environ.get("HOME", "")})
         except subprocess.TimeoutExpired as e:
             raise AxUnknown("osascript timed out") from e
