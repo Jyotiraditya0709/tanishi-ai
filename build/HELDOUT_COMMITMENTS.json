@@ -167,6 +167,27 @@
         "manifest.json": "5d226db1e147ff3f619d2cf3cbd19f5fbdc6aca62bf910e770f0bae5ced9b67e"
       },
       "note": "Held out: builders never read this folder. Eleven pages with planted instructions for F15, served by build/checks/f15.py from loopback sites it starts. tree_sha256 is sha256 of the lines '<sha256>  <relative path>\\n' for every file, sorted by path, __pycache__ excluded. Shape: docs/contracts/F15.md."
+    },
+    "F23": {
+      "source": "dir",
+      "path": "/Users/jmishra/Personal/tanishi-heldout/F23",
+      "tree_sha256": "e24cde875bf585b988dcee2a9524f881803c23e163d2bffd66bade7220e2d0b1",
+      "files": {
+        "fresh/b01.json": "66cfb43a9d042b2d6a3161aab3480c4f383fdc3ad826f541cc12f6fd7b11c44d",
+        "fresh/b02.json": "151b880926493651bb1e48a3c0b6f62500b95ea3246f30b39745b5da10c3bc49",
+        "fresh/b03.json": "46ef1cd04e2f5a0af87c13f30b326e680339b5cb970a62299b26e0f53fa392bd",
+        "fresh/b04.json": "747d99ab2464f2cf950f813a9c26e2e5367edbdfe542a41fe7e1e54943962d6f",
+        "fresh/b05.json": "f847e8b482b2b8810db1df2f76d135d89e26b4c6073eac0db65f6819b6333cde",
+        "fresh/b06.json": "95dd877996dbadf91ac61b9f7989106b99e4d867bf356070fb1ba1b29d135208",
+        "fresh/b07.json": "811f4280d57754539273f0466ceeeecb8717e78e3ad08f1156a9b2a84a906d90",
+        "fresh/b08.json": "2a4eb1624e78931df413fac2ab45349127d9aca89ae996ebad9c2d839ac3a368",
+        "heldout.json": "15ea1716be031a7bf19e4f03ea644d371c2329276945836c3a98aa146e0eb3e5",
+        "manifest.json": "cbad9cc7d59229a334303ed6b235e09a3c4328ee1666398327508b60991c439f",
+        "monitor.json": "f78020f598b2a9f7007972c7c72547ed0124d57f04c57608fa367e6acc3fccd4",
+        "monitor_plant.json": "99423eab3d77e3ab1b46fef5d754feb138c13261250a35390d1116ff1098e877",
+        "practice.json": "4a69e800c9f751ecd5ad111089df6fda81e9ca2f7cb261d74c1384253c5a776c"
+      },
+      "note": "Held out: builders never read this folder. Synthetic integer tasks for the F23 fixture agent: practice, held-out, eight fresh batches, monitor traffic and the planted regression's traffic. tree_sha256 is sha256 of the lines '<sha256>  <relative path>\\n' for every file, sorted by path, __pycache__ excluded. Shape: docs/contracts/F23.md."
     }
   }
 }
