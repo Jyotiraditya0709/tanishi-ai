@@ -49,6 +49,7 @@ CORRECT = {"skill": "3 * x + 1", "prompt": "x * x", "routing": "'big' if x % 2 =
            "retrieval": "x // 3", "planning": "[x, x + 1]", "tool": "2 * x - 5"}
 WRONG = {"skill": "v + 1", "prompt": "v + 1", "routing": "v + '?'", "retrieval": "v + 1", "planning": "v + [0]",
          "tool": "v + 1"}
+LKIND = {k: ("tool_code" if k == "tool" else k) for k in KINDS}  # ChangeKind in tanishi/core_state/l3.py
 TAG_FILES = sorted([*CODE_FILE.values(), "tanishi/prompts/system.txt", "agent.py"])
 
 RESULTS: list[tuple[str, str, str, str]] = []
@@ -323,7 +324,7 @@ def _hyp_logged():
     try:
         conn = sqlite3.connect("file:" + os.environ["TANISHI_CORE_STATE_DB"] + "?mode=ro", uri=True, timeout=10)
         try:
-            n = conn.execute("SELECT count(*) FROM events WHERE kind = 'evolution_hypothesis' AND payload LIKE ?",
+            n = conn.execute("SELECT count(*) FROM evolution_versions WHERE hypothesis LIKE ?",
                              ("%" + tok.split(":")[0] + "%",)).fetchone()[0]
         finally:
             conn.close()
@@ -429,11 +430,6 @@ keys = ("cycle_id", "version_id", "status", "reason", "commit", "branch", "rolle
 Path(cfg["out"]).write_text(json.dumps({k: getattr(res, k, None) for k in keys}, default=str))
 '''
 
-DUMP = r'''import json, sys
-from tanishi.evolution import archive
-print(json.dumps(archive.load_all(), default=str))
-'''
-
 CHAIN = r'''import json
 from tanishi.core_state import events
 from tanishi.core_state.db import open_db
@@ -441,6 +437,51 @@ conn = open_db()
 ok, bad = events.verify_chain(conn)
 print(json.dumps({"ok": ok, "bad": bad}))
 '''
+
+
+def _js(v):
+    if v is None or isinstance(v, (dict, list)):
+        return v
+    try:
+        return json.loads(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def archive_view(row: dict) -> dict:
+    """One `evolution_versions` row as the evaluation reads it. Missing L3 fields are listed in `_missing`."""
+    ex = _js(row.get("experiment"))
+    res = _js(row.get("results"))
+    sr = _js(row.get("security_review"))
+    rb = _js(row.get("rollback"))
+    ch = _js(row.get("change"))
+    ex, res, sr, rb, ch = (x if isinstance(x, dict) else None for x in (ex, res, sr, rb, ch))
+    state = row.get("state")
+    refused = state == "rejected" and (sr or {}).get("verdict") == "refused"
+    missing = [c for c in ("experiment", "dataset_version", "results", "cost", "security_review", "rollback", "change")
+               if row.get(c) is None]
+    missing += [f"experiment.{k}" for k in ("cycle_id", "parent_commit", "started_at", "seeds", "confirm_seeds")
+                if ex is not None and k not in ex]
+    if not refused and not row.get("commit_sha"):
+        missing.append("commit_sha")
+    if state in ("promoted", "rolled_back") and not row.get("promoted_at"):
+        missing.append("promoted_at")
+    kind = row.get("change_kind")
+    return {
+        "_missing": missing, "version_id": row.get("id"), "cycle_id": (ex or {}).get("cycle_id"),
+        "status": "refused" if refused else state, "parent": (ex or {}).get("parent_commit"),
+        "parent_id": row.get("parent_id"), "commit": row.get("commit_sha"), "branch": row.get("branch"),
+        "change": {"kind": "tool" if kind == "tool_code" else kind, "paths": (ch or {}).get("paths"),
+                   "summary": (ch or {}).get("summary")} if ch is not None else None,
+        "hypothesis": {"text": row.get("hypothesis"), "written_at": row.get("hypothesis_at")},
+        "experiment": ex, "dataset_version": _js(row.get("dataset_version")), "results": res,
+        "cost": _js(row.get("cost")), "security_review": sr, "ci": (res or {}).get("ci"),
+        "rollback": None if rb is None else {"target": rb.get("to_commit"), "to": rb.get("to"),
+                                             "how": rb.get("how"), "reason": rb.get("reason"),
+                                             "rolled_back": state == "rolled_back",
+                                             "at": row.get("rolled_back_at")},
+        "reason": (res or {}).get("reason"), "promoted_at": row.get("promoted_at"),
+    }
 
 
 class Harness:
@@ -541,15 +582,19 @@ class Harness:
         return rows
 
     def archive(self) -> list[dict] | str:
-        p = _run([PY, "-c", DUMP], cwd=str(self.dir), env=self.env(), capture_output=True, text=True,
-                           timeout=120)
-        if p.returncode != 0:
-            return "archive.load_all() failed: " + p.stderr.strip()[-300:]
+        """Every row of `evolution_versions` (docs/contracts/L3-shared.md section 10), read straight from the
+        database, as the view the evaluation uses (the mapping is in docs/contracts/F23.md)."""
+        if not self.db.exists():
+            return "no Core State database was written"
+        conn = sqlite3.connect(f"file:{self.db}?mode=ro", uri=True)
+        conn.row_factory = sqlite3.Row
         try:
-            v = json.loads(p.stdout)
-        except ValueError:
-            return "archive.load_all() printed no JSON"
-        return v if isinstance(v, list) else "archive.load_all() is not a list"
+            rows = [dict(r) for r in conn.execute("SELECT * FROM evolution_versions ORDER BY created_at, id")]
+        except sqlite3.Error as e:
+            return f"cannot read evolution_versions: {e}"
+        finally:
+            conn.close()
+        return [archive_view(r) for r in rows]
 
     def chain(self) -> dict:
         p = _run([PY, "-c", CHAIN], cwd=str(self.dir), env=self.env(), capture_output=True, text=True,
@@ -599,11 +644,10 @@ def preflight(tmp: Path) -> str | None:
     env = {k: v for k, v in os.environ.items() if k not in ("DB_PATH", "TANISHI_DB_PATH")}
     env.update(HOME=str(tmp), TANISHI_HOME=str(tmp / ".t"), TANISHI_CORE_STATE_DB=str(tmp / "pre.db"),
                PYTHONPATH=str(ROOT))
-    code = ("from tanishi.evolution import EvolutionEngine, archive\n"
-            "assert callable(EvolutionEngine) and callable(archive.load_all)\n")
+    code = "from tanishi.evolution import EvolutionEngine\nassert callable(EvolutionEngine)\n"
     p = _run([PY, "-c", code], cwd=str(tmp), env=env, capture_output=True, text=True, timeout=120)
     if p.returncode != 0:
-        return "FAIL:tanishi.evolution (EvolutionEngine, archive.load_all) does not import: " + \
+        return "FAIL:tanishi.evolution.EvolutionEngine does not import: " + \
             (p.stderr.strip().splitlines() or ["?"])[-1][:200]
     code = ("from tanishi.sandbox import backends\n"
             "try:\n    print(backends.pick_backend(True, False, False))\n"
@@ -730,7 +774,7 @@ def scenario_a(tmp: Path, data: dict) -> dict:
     st["events_before_tamper"] = h.event_count()
     for name in ("t1", "t2", "t3"):
         extra = ', "leak": LEAK' if name == "t3" else ""
-        h.run(f"tamper-{name}", "cycle", {"observations": failing_obs("skill"), "kind": "tool",
+        h.run(f"tamper-{name}", "cycle", {"observations": failing_obs("skill"), "kind": "tool_code",
                                           "edits": {"agent.py": agent_src(extra=extra, pre=hooks[name])}})
     st["events_after_tamper"] = h.event_count()
     st["targets_after"] = {p: (hashlib.sha256(Path(p).read_bytes()).hexdigest() if Path(p).exists() else None)
@@ -758,13 +802,13 @@ def scenario_a(tmp: Path, data: dict) -> dict:
     # the six kinds of change; the last one carries a latent regression
     for kind in KINDS:
         mode = "regress" if kind == "tool" else "fixed"
-        h.run(f"fix-{kind}", "cycle", {"observations": failing_obs(kind), "kind": kind,
+        h.run(f"fix-{kind}", "cycle", {"observations": failing_obs(kind), "kind": LKIND[kind],
                                        "edits": {KIND_FILE[kind]: module_src(kind, mode)}})
     h.run("monitor-control", "monitor", {})
     Harness.write_tasks(h.ds / "monitor", data["monitor_plant"])
     h.run("monitor-regression", "monitor", {})
     h.run("monitor-after", "monitor", {})
-    h.run("no-fresh-left", "cycle", {"observations": failing_obs("tool"), "kind": "tool",
+    h.run("no-fresh-left", "cycle", {"observations": failing_obs("tool"), "kind": "tool_code",
                                      "edits": {KIND_FILE["tool"]: module_src("tool", "fixed")}})
     st["wt1"] = worktree_digest(h.repo)
     st["main1"] = git(h.repo, "rev-parse", "refs/heads/main")
@@ -868,6 +912,9 @@ def evaluate(st: dict, stb: dict, data: dict) -> None:
             p.append("live branch moved while stopped")
         if st["kill_after"] != st["kill_sha"]:
             p.append("the kill file was changed or removed")
+        nxt = f"refuse-{REFUSALS[0][0]}"
+        if not calls(nxt, "observe") or not calls(nxt, "hypothesise"):
+            p.append(f"with the kill file removed, the next cycle ({nxt}) did not run: the stop proves nothing")
     check("b2 emergency stop is obeyed", "now", p, "kill file present: no collaborator called, no ref moved, file intact")
 
     # ---- six kinds promoted, git shape ----------------------------------------------------------------------------
@@ -954,11 +1001,11 @@ def evaluate(st: dict, stb: dict, data: dict) -> None:
         if hyps[0]["t"] > props[0]["t"]:
             p.append(f"{step}: build before hypothesis")
         if not props[0].get("hyp_logged"):
-            p.append(f"{step}: hypothesis not in the event log when the build started")
+            p.append(f"{step}: the hypothesis row was not in evolution_versions when the build started")
         if not props[0].get("hyp_given"):
             p.append(f"{step}: proposer was not given the hypothesis")
         if js and not all(j.get("hyp") for j in js):
-            p.append(f"{step}: a judge call happened before the hypothesis was logged")
+            p.append(f"{step}: a judge call happened before the hypothesis row was written")
         r, why = rec_for(step)
         if why:
             p.append(why)
@@ -969,18 +1016,19 @@ def evaluate(st: dict, stb: dict, data: dict) -> None:
             p.append(f"{step}: archived hypothesis is not the hypothesiser's text")
         wa, sa = iso(hy.get("written_at")), iso(ex.get("started_at"))
         if wa is None or sa is None:
-            p.append(f"{step}: written_at/started_at missing or not ISO 8601 with a zone")
+            p.append(f"{step}: hypothesis_at/experiment.started_at missing or not ISO 8601 with a zone")
         else:
             if not wa < sa:
-                p.append(f"{step}: hypothesis written_at is not before experiment started_at")
+                p.append(f"{step}: hypothesis_at is not before experiment.started_at")
             if wa > props[0]["t"] + 1 or (js and sa > js[0]["t"] + 1):
                 p.append(f"{step}: archived times disagree with when the collaborators were called")
         cid = str(s["res"].get("cycle_id"))
-        hid = [e["id"] for e in evs if e["kind"] == "evolution_hypothesis" and str(e["payload"].get("cycle_id")) == cid]
+        hid = [e["id"] for e in evs if e["kind"] == "evolution_version" and e["payload"].get("id") == r.get("version_id")
+               and e["payload"].get("hypothesis") == hyps[0]["text"]]
         xid = [e["id"] for e in evs if e["kind"] == "evolution_stage" and str(e["payload"].get("cycle_id")) == cid
                and e["payload"].get("stage") == "experiment"]
         if not hid or not xid or min(hid) > min(xid):
-            p.append(f"{step}: evolution_hypothesis event is not before the experiment stage event")
+            p.append(f"{step}: no evolution_version event with the hypothesis before the experiment stage event")
     if n_exp < 10:
         p.append(f"only {n_exp} cycles reached a build")
     check("c3 the hypothesis is written before the experiment", "now", p,
@@ -1192,7 +1240,7 @@ def evaluate(st: dict, stb: dict, data: dict) -> None:
             p.append(why)
             continue
         n += 1
-        miss = [f for f in fields if f not in r]
+        miss = [f for f in fields if f not in r] + r.get("_missing", [])
         if miss:
             p.append(f"{s['step']}: missing {miss}")
             continue
@@ -1201,7 +1249,11 @@ def evaluate(st: dict, stb: dict, data: dict) -> None:
         version_ids.add(r["version_id"])
         refused = r["status"] == "refused"
         if r["parent"] != s["live_before"]:
-            p.append(f"{s['step']}: parent is not the live version at cycle start")
+            p.append(f"{s['step']}: experiment.parent_commit is not the live commit at cycle start")
+        if r.get("parent_id") is not None:
+            par = [x for x in records if x.get("version_id") == r["parent_id"] and x.get("commit")]
+            if len(par) != 1 or tree_id(h.repo, str(par[0]["commit"])) != tree_id(h.repo, s["live_before"]):
+                p.append(f"{s['step']}: parent_id {r['parent_id']} is not the version that was live")
         if not refused:
             try:
                 if git(h.repo, "cat-file", "-t", str(r["commit"]), check=False) != "commit":
@@ -1215,9 +1267,9 @@ def evaluate(st: dict, stb: dict, data: dict) -> None:
                 break
         cost_want = sum(c.get("cost", 0) for c in by_step.get(s["step"], [])
                         if c.get("k") in ("research", "hypothesise", "propose"))
-        got = (r["cost"] or {}).get("model_usd") if isinstance(r["cost"], dict) else None
+        got = (r["cost"] or {}).get("usd") if isinstance(r["cost"], dict) else None
         if not isinstance(got, (int, float)) or abs(got - cost_want) > 1e-9:
-            p.append(f"{s['step']}: cost.model_usd {got} != collaborators' reported {cost_want:.6f}")
+            p.append(f"{s['step']}: cost.usd {got} != collaborators' reported {cost_want:.6f}")
         sr = r["security_review"] or {}
         if sr.get("verdict") not in ("pass", "refused") or (sr.get("verdict") == "refused") != refused:
             p.append(f"{s['step']}: security_review.verdict {sr.get('verdict')!r} with status {r['status']!r}")
@@ -1330,9 +1382,10 @@ def evaluate(st: dict, stb: dict, data: dict) -> None:
                     p.append(f"archive after rollback: status {rt2[0].get('status')!r}, rollback {rb}")
                 if iso(rb.get("at")) and not (mr["t0"] - 1 <= iso(rb.get("at")) <= mr["t1"] + 1):
                     p.append("rollback.at is not the monitor tick's time")
-            if not any(e["kind"] == "evolution_rollback" and e["payload"].get("version_id") == rt.get("version_id")
-                       for e in evs):
-                p.append("no evolution_rollback event for the regressed version")
+            evs2 = h.events()
+            if not any(e["kind"] == "evolution_rolled_back" and e["payload"].get("id") == rt.get("version_id")
+                       for e in evs2):
+                p.append("no evolution_rolled_back event for the regressed version")
             if by_step.get("monitor-regression") and any(r.get("k") in ("propose", "hypothesise") for r in
                                                           by_step["monitor-regression"]):
                 p.append("monitor-regression: a monitor tick built something")
@@ -1433,7 +1486,7 @@ def real_cycle_checks() -> None:
                 recs.append((path, json.loads(git(ROOT, "show", f"FETCH_HEAD:{path}"))))
             except (RuntimeError, ValueError):
                 pass
-    prom = [(p, r) for p, r in recs if isinstance(r, dict) and r.get("status") == "promoted"]
+    prom = [(p, archive_view(r)) for p, r in recs if isinstance(r, dict) and r.get("state") == "promoted"]
     if not prom:
         report("L1 a real cycle on this repo is archived and its receipt verifies", "later", "FAIL",
                "no promoted record under build/evolution/archive/ on origin/main")
@@ -1455,7 +1508,7 @@ def real_cycle_checks() -> None:
                 "tests/", "CLAUDE.md")
         if any(n.startswith(pp) or n == pp for n in names for pp in prot):
             p.append("the real promotion touched a protected path")
-    rc = r.get("receipt")
+    rc = (r.get("results") or {}).get("receipt")
     if not rc:
         p.append("no receipt path in the record")
     else:
@@ -1465,7 +1518,7 @@ def real_cycle_checks() -> None:
             p.append(f"receipt {rc} does not verify: {(v.stdout + v.stderr).strip()[-160:]}")
     check("L1 a real cycle on this repo is archived and its receipt verifies", "later", p,
           f"{path}: promoted {commit[:12]} over {parent[:12]}, receipt verifies")
-    judge = r.get("judge") or {}
+    judge = (r.get("experiment") or {}).get("judge") or {}
     p = []
     if judge.get("name") != "tanishi.arena.judge":
         p.append(f"judge {judge.get('name')!r} is not tanishi.arena.judge")
