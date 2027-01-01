@@ -2,15 +2,17 @@
 
 Rewritten, not appended. Last update: 2027-01-01, Level 3 setup (no agents ran; prepared for the owner in a Claude chat session).
 
-## Now: the 48-hour sprint (2027-01-01)
-- Order and scope: build/l3/SPRINT.md. F12 to F26 are added to FEATURES.json. Nothing in them is built.
-- This branch (agent/land/sprint) contains 20 of the 22 open PRs, merged from their GitHub heads: #78 #68 #58 #65 #69 #71 #72
-  #70 #74 #76 #73 #82, then #79 #53 #59 #66 #62 #77 #75 #67. agent/land/batch-a holds the first 12 alone.
-- Checked on this branch: every PR head is an ancestor, no protected path changed, lint clean with ruff 0.17.8, build graph
-  valid, F11's check exits 0 (run on Python 3.10). **The test suite has not been run on it. CI is the first full run.**
-- Left for the lead: #80, then #81; the unpushed test commits on local branches agent/judge/f04, agent/loop/f05-fix and
-  agent/strengthen/f01.
-- The section below is the state the swarm recorded on 27 December. Rewrite it after the landing.
+## Now: the 48-hour sprint (started 2027-01-01 17:55 UTC, deadline 1798998907 = 2027-01-03 17:55 UTC)
+- Landing 1 is PR #83 (agent/land/sprint: 20 PRs + Level 3 setup). First CI run: 3982 passed, 3 errors, all
+  tests/rehearsal/test_rehearsal_turn.py's seed commit with no git identity on the runner. Fixed by D34 (18a69e7); CI re-running.
+- Landing 2 is agent/land/sprint-2 (PR opens after #83 merges): the unpushed test commits from agent/judge/f04,
+  agent/loop/f05-fix, agent/strengthen/f01; F09's agent/mutation/f09-gate, f09-policy, f09-sandbox (ledger.json unioned
+  by entry id; one docker_available conflict, same intent, kept both); F10 break tests plus their fix
+  (agent/break/f10 + agent/rehearsal/f10-fix, 9411685); #80 then #81; the shared Level 3 contract (agent/spine/l3-shared).
+- Shared contract landed on agent/spine/l3-shared at 85cfb7d: docs/contracts/L3-shared.md, tanishi/core_state/l3.py,
+  migration 0004_level3.sql (18 tables), tests/core_state/test_l3_migration.py.
+- Exams running (examiners, from the specs): F12 F13 F14 F15 F16 F17 F19 F20 F21 F22 F23 F24. Still to start: F18 F25 F26.
+- Builders start per entry as soon as its exam is pushed, from agent/land/sprint-2 (or main once it has it).
 
 ## Where things stand (2026-12-27, 02:00 IST)
 - Merging needs the owner: one required approval on main (D20). Approve-ready PRs are listed under "Needs the owner".
@@ -154,6 +156,14 @@ Rewritten, not appended. Last update: 2027-01-01, Level 3 setup (no agents ran; 
   personal data, and Ollama for the rest (D24 and D26 stand). Rules: "Her brain" in build/l3/SPRINT.md.
 - D31 (2027-01-01): one agent writes the single Level 3 migration before any builder starts. Only the lead hands out a later
   migration number.
+- D33 (F10, 2027-01-01): after an accepted rehearsal candidate, a later commit may not change that turn's config.json, except a
+  commit that a receipt in the same turn names as its own candidate commit. A no-reply (timeout included) or a verifier crash
+  gives no verdict, never a "rejected". Accepted cost: a candidate slow on its own merits now fails the turn.
+- D34 (2027-01-01): tests/rehearsal/test_rehearsal_turn.py set its git identity after the seed commit, so it failed on CI's
+  runner. The lead moved the setup lines first; no assertion changed (as D14).
+- D35 (2027-01-01): anthropic pinned to 1.12.1, the version in the Mac's .venv that agents may not change. CI had 2.25.0.
+- D36 (2027-01-01): events.append(conn, ...) inside the caller's transaction is F12's first change (L3-shared.md section 0).
+  Until it lands, entries emit right after their own commit.
 
 ## Incidents
 - 2026-12-24: PR #38 was merged while its CI check was still pending (`gh pr checks --watch` returned early). The run then
