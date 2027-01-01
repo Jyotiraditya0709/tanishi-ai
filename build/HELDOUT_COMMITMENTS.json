@@ -196,6 +196,14 @@
         "scenarios.json": "04334a81e9f5b16ef355922b632c3e73649d5f5a3c9b20bd57289cab2223e276"
       },
       "note": "F12 exam scenarios: the fake capability names, the mission plans, the random-kill seed and timings, the short lease, and the SQLite versions the runner must refuse or accept. Builders never read the folder; build/checks/f12.py refuses to run if the sha256 differs. Shape: docs/contracts/F12.md."
+    },
+    "F19": {
+      "source": "heldout",
+      "folder": "/Users/jmishra/Personal/tanishi-heldout/F19",
+      "files": {
+        "weeks.json": "7b3a32d762b9e0359daba7e28e8ca0cd465a5675280930497f5146bcc408310d"
+      },
+      "note": "Six synthetic simulated weeks for F19 (planted needs and planted noise as explicit rows, times relative to the moment the check seeds them). Builders never read the folder; the check refuses to run if the sha256 differs. Shape: docs/contracts/F19.md."
     }
   }
 }
