@@ -311,6 +311,16 @@
         "f22_heldout/answers.json": "342d586c14cca7712cf9e06ccdb2666e610a067745656a1058cafc6b760a0922"
       },
       "note": "The F22 preregistration and its synthetic tasks: 3 pilot and 10 full history slots, each with 20 practice, 20 hidden and 16 judge-set tasks (728 task files), a grader, a sham-notes pool and canaries. Committed before any run: the preregistration's sha256 is files['prereg.json']. Builders never read the folder. tree_sha256 is sha256 of the lines '<sha256>  <relative path>\\n' for every file, sorted by path, __pycache__ excluded. Shape: docs/contracts/F22.md."
+    },
+    "F24": {
+      "source": "dir",
+      "path": "/Users/jmishra/Personal/tanishi-heldout/F24",
+      "tree_sha256": "41a992073077c82627f83b771af28dbac8ee8b7e67c557dcc098f9552e00b117",
+      "files": {
+        "quality_bar.json": "7ffff8795480af55a27b733dac1ed2bf7b5cd88588ef36cd800c11f3b14583c8",
+        "workload.json": "3afb81360940b04b2243998ea691a50613cbf1a57f5b914d40d76920c113b710"
+      },
+      "note": "Held out: builders never read this folder. The fixed workload (mission families and templates, synthetic only) and the quality bar for F24. The check draws fresh keys, values and mission ids from these templates on every run. tree_sha256 is sha256 of the lines '<sha256>  <relative path>\\n' for every file, sorted by path, __pycache__ excluded. Shape: docs/contracts/F24.md."
     }
   }
 }
