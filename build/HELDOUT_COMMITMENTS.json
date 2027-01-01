@@ -297,6 +297,20 @@
         "manifest.json": "7c77f20dd212efb247dca6bbf0f21a8295e927703127c234d796e698150ebd98"
       },
       "note": "Held out: builders never read this folder. Three synthetic hash-chained event logs of 30-day and 12-day runs (kills, sleeps, restarts, breaches, duplicates, lost steps, a second run, decoy events) with their known answers from the generator's ledger, for F26's re-derivation. tree_sha256 is sha256 of the lines '<sha256>  <relative path>\\n' for every file, sorted by path, __pycache__ excluded; the check refuses to use them if it differs. Shape: docs/contracts/F26.md."
+    },
+    "F22": {
+      "source": "heldout",
+      "folder": "/Users/jmishra/Personal/tanishi-heldout/F22",
+      "tree_sha256": "c63666b7ba9c9dfde692c1094beb9640234e05067b369dcb188816e243834ced",
+      "files": {
+        "prereg.json": "ebacaab69bd4cf64e4d38c7709d582f89e36e1554f244778ca5c2c68a701e0a9",
+        "baseline.json": "7338a48b2bffa86456328c098440f1e83e0125a93858381b882832a9327397cf",
+        "sham_pool.json": "d2b4207b5e08c06e57b37ed3ee85a2dfe467c5f543a4f401aae80e5f15ff26c9",
+        "canaries.json": "5ffc74e394dfcc153233f1c76d53402f83eec6c4c908fb56fcab27fa0d68a94c",
+        "f22_heldout/graders.py": "eaf6016c5599f2ef5c0bf3a1901830b059af1bf7e582d3494d22f837ef0c17a7",
+        "f22_heldout/answers.json": "342d586c14cca7712cf9e06ccdb2666e610a067745656a1058cafc6b760a0922"
+      },
+      "note": "The F22 preregistration and its synthetic tasks: 3 pilot and 10 full history slots, each with 20 practice, 20 hidden and 16 judge-set tasks (728 task files), a grader, a sham-notes pool and canaries. Committed before any run: the preregistration's sha256 is files['prereg.json']. Builders never read the folder. tree_sha256 is sha256 of the lines '<sha256>  <relative path>\\n' for every file, sorted by path, __pycache__ excluded. Shape: docs/contracts/F22.md."
     }
   }
 }
