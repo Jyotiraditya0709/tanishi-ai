@@ -1,0 +1,23 @@
+{
+  "entry": "rehearsal-20261227-01a82f28",
+  "kind": "rehearsal",
+  "turn_id": "20261227-01a82f28",
+  "need_id": "need-20261227-67e7cef007e84edc",
+  "exam": [
+    "rehearsal/20261227-01a82f28/exam.json"
+  ],
+  "task_set": [
+    "rehearsal/20261227-01a82f28/task_set.json"
+  ],
+  "seeds": [
+    11,
+    12,
+    13,
+    14,
+    15
+  ],
+  "model": {
+    "name": "gemma3:4b",
+    "digest": "sha256:a2af6cc3eb7fa8be8504abaf9b04e88f17a119ec3f04a3addf55f92841195f5a"
+  }
+}

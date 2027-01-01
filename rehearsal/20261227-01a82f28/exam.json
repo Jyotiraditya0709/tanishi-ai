@@ -1,0 +1,31 @@
+{
+  "kind": "rehearsal",
+  "turn_id": "20261227-01a82f28",
+  "entry": "rehearsal-20261227-01a82f28",
+  "need": {
+    "need_id": "need-20261227-67e7cef007e84edc",
+    "title": "Answer short arithmetic word questions correctly",
+    "criteria": [
+      "The reply ends with the final number",
+      "The number is the correct answer to the question"
+    ],
+    "created": "2026-12-27T01:19:09+05:30"
+  },
+  "seeds": [
+    11,
+    12,
+    13,
+    14,
+    15
+  ],
+  "model": {
+    "name": "gemma3:4b",
+    "digest": "sha256:a2af6cc3eb7fa8be8504abaf9b04e88f17a119ec3f04a3addf55f92841195f5a"
+  },
+  "config_path": "rehearsal/20261227-01a82f28/config.json",
+  "judge": "tanishi.arena.judge (F04), one verify_gain call per candidate",
+  "attempts": {
+    "built": 1,
+    "controls": 1
+  }
+}
