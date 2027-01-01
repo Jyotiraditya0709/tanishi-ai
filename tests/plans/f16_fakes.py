@@ -5,6 +5,7 @@ import stat
 import sys
 import threading
 import time
+from pathlib import Path
 
 from tanishi import capabilities
 from tanishi.core_state import l3
@@ -35,17 +36,19 @@ class Probe:
             return ToolFailure("probe refused the task", kind="bad_status")
         time.sleep(ms / 1000)
         with self.lock:
+            if self.path and Path(self.path + ".state").exists():
+                self.state = json.loads(Path(self.path + ".state").read_text())
             for k, v in (put or {}).items():
                 self.state[k] = v
             if self.path:
-                json.dump(self.state, open(self.path + ".state", "w"))
+                Path(self.path + ".state").write_text(json.dumps(self.state))
             self.acts.append((task, start, time.monotonic()))
         return json.dumps({"task": task, "token": "t-" + task})
 
     def check(self, keys):
         with self.lock:
             if self.path and os.path.exists(self.path + ".state"):
-                self.state = json.load(open(self.path + ".state"))
+                self.state = json.loads(Path(self.path + ".state").read_text())
             missing = [k for k, v in keys.items() if self.state.get(k) != v]
             self.checks.append((dict(keys), time.monotonic()))
         return json.dumps({"done": not missing, "missing": missing})

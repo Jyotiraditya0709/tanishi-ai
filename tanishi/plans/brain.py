@@ -114,7 +114,7 @@ class OllamaPlanner(Planner):
                                         {"role": "user", "content": json.dumps(request, sort_keys=True)}]})
         req = urllib.request.Request(f"{host}/api/chat", data=body.encode(), headers={"Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=900) as resp:  # noqa: S310 - a local host the owner configured
+            with urllib.request.urlopen(req, timeout=900) as resp:
                 data = json.load(resp)
         except (OSError, ValueError) as exc:
             raise BrainError(f"ollama failed: {type(exc).__name__}") from None

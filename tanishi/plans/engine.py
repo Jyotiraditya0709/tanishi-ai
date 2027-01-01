@@ -24,7 +24,15 @@ from dataclasses import dataclass
 from typing import Any
 
 from tanishi.core_state import l3
-from tanishi.missions.runner import EXIT_FENCED, EXIT_LOCKED, Fenced, Runner, RunnerLocked, Step, _as_dict
+from tanishi.missions.runner import (
+    EXIT_FENCED,
+    EXIT_LOCKED,
+    Fenced,
+    Runner,
+    RunnerLocked,
+    Step,
+    _as_dict,
+)
 from tanishi.missions.store import tx
 from tanishi.plans import brain as brains
 from tanishi.plans import store, validate
@@ -315,20 +323,21 @@ class PlanRunner(Runner):
         return [r[0] for r in self.conn.execute(self._READY, (mid,)).fetchall()]
 
     def _start_ready(self, mid: str) -> None:
-        for sid in self._ready(mid):
-            if len(self.inflight) >= self.max_parallel:
-                return
-            step = self._claim_step(sid)
-            if step is None:
-                continue
-            if step.attempt > MAX_CLAIMS:
-                self._fail(step, ("claimed",), "retries_exhausted", "the outcome stayed unknown after several acts")
-                continue
-            with tx(self.conn):
-                self._guard(step, "state='intent', heartbeat_ms=:now", ("claimed",))
+        """Claim every ready task the limit allows in one transaction and write their intents in another."""
+        room = self.max_parallel - len(self.inflight)
+        if room <= 0:
+            return
+        claimed = self._claim_steps(self._ready(mid)[:room])
+        if not claimed:
+            return
+        for step in [s for s in claimed if s.attempt > MAX_CLAIMS]:
+            self._fail(step, ("claimed",), "retries_exhausted", "the outcome stayed unknown after several acts")
+        go = [s for s in claimed if s.attempt <= MAX_CLAIMS]
+        with tx(self.conn):
+            for step in go:
+                self._guard(step, "state='intent', heartbeat_ms=:now, lease_until_ms=:now + :ttl", ("claimed",))
                 self._f12_event("step_intent", self._payload(step), step.mission_id)
-            with tx(self.conn):
-                self._guard(step, "lease_until_ms=:now + :ttl, heartbeat_ms=:now", ("intent",))
+        for step in go:
             spec = self._node_check(step.node_id)
             self.inflight[step.node_id] = Flight(step.node_id, step, self._run(self._act_and_check(step, spec)))
 
@@ -336,22 +345,25 @@ class PlanRunner(Runner):
         from tanishi.missions.store import event
         event(self.conn, kind, payload, mid)
 
-    def _claim_step(self, sid: int) -> Step | None:
-        now = l3.wall_ms()
+    def _claim_steps(self, sids: list[int]) -> list[Step]:
+        now, out = l3.wall_ms(), []
         with tx(self.conn):
-            rows = self.conn.execute(
-                "UPDATE mission_steps SET state='claimed', lease_owner=:owner, lease_until_ms=:now + :ttl, "
-                "fence=fence+1, attempt=attempt+1, heartbeat_ms=:now, updated_at=:ts WHERE id=:id AND "
-                f"(state='ready' OR state='claimed') RETURNING {self._COLS}",
-                {"owner": self.owner, "now": now, "ttl": self.lease_ms, "ts": l3.now_iso(), "id": sid}).fetchall()
-            if not rows:
-                return None
-            step = self._step(rows[0])
-            self.conn.execute("UPDATE plan_nodes SET state='running', updated_at=? WHERE goal_id=?", (l3.now_iso(), step.node_id))
-            m = self.conn.execute("SELECT state FROM missions WHERE id=?", (step.mission_id,)).fetchone()
-            if m["state"] == "pending":
-                self._mission_state(step.mission_id, "pending", "running", started=True)
-        return step
+            for sid in sids:
+                rows = self.conn.execute(
+                    "UPDATE mission_steps SET state='claimed', lease_owner=:owner, lease_until_ms=:now + :ttl, "
+                    "fence=fence+1, attempt=attempt+1, heartbeat_ms=:now, updated_at=:ts WHERE id=:id AND "
+                    f"(state='ready' OR state='claimed') RETURNING {self._COLS}",
+                    {"owner": self.owner, "now": now, "ttl": self.lease_ms, "ts": l3.now_iso(), "id": sid}).fetchall()
+                if not rows:
+                    continue
+                step = self._step(rows[0])
+                self.conn.execute("UPDATE plan_nodes SET state='running', updated_at=? WHERE goal_id=?",
+                                  (l3.now_iso(), step.node_id))
+                m = self.conn.execute("SELECT state FROM missions WHERE id=?", (step.mission_id,)).fetchone()
+                if m["state"] == "pending":
+                    self._mission_state(step.mission_id, "pending", "running", started=True)
+                out.append(step)
+        return out
 
     def _node_check(self, node: str) -> dict[str, Any]:
         r = self.conn.execute("SELECT done_check FROM plan_nodes WHERE goal_id=?", (node,)).fetchone()

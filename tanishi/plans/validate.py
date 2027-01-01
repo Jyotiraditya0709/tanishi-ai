@@ -13,7 +13,7 @@ def parse_ts(value: Any) -> datetime | None:
     if not isinstance(value, str) or not value.strip():
         return None
     try:
-        t = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        t = datetime.fromisoformat(value.strip())
     except ValueError:
         return None
     return t if t.tzinfo else t.replace(tzinfo=UTC)

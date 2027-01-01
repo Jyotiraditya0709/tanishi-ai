@@ -4,13 +4,12 @@ import sqlite3
 import threading
 import time
 
+import f16_fakes as fk
 import pytest
 
 from tanishi.core_state import db, events
 from tanishi.missions.safety import sqlite_is_fixed
 from tanishi.plans.cli import main
-
-import f16_fakes as fk
 
 pytestmark = pytest.mark.skipif(not sqlite_is_fixed(tuple(sqlite3.sqlite_version_info[:3])),
                                 reason="SQLite can corrupt WAL: the runner refuses to start")
@@ -113,7 +112,7 @@ def test_done_check_honest(tmp_path, monkeypatch):
     lying = {**fk.task("a"), "args": {"task": "a", "ms": 0, "put": {"a": "wrong"}}}
     first = plan([lying], check=fk.chk(a="ok"))
     replan = {"tasks": [fk.task("a")]}
-    code, probe, reqs = run(tmp_path, monkeypatch, [first, replan])
+    code, _probe, reqs = run(tmp_path, monkeypatch, [first, replan])
     assert code == 0 and reqs[1]["trigger"]["type"] == "task_failed"
     assert {r["state"] for r in rows("SELECT state FROM plan_nodes")} == {"failed", "done"}
 
@@ -153,7 +152,7 @@ def test_information_replans_and_drop_is_recorded(tmp_path, monkeypatch):
 
 def test_objective_unmet_fails(tmp_path, monkeypatch):
     first = plan([fk.task("a")], check=fk.chk(z="never"))
-    code, probe, reqs = run(tmp_path, monkeypatch, [first, {}])
+    code, _probe, reqs = run(tmp_path, monkeypatch, [first, {}])
     assert code == 1 and reqs[1]["trigger"]["type"] == "objective_unmet"
     assert rows("SELECT state FROM missions")[0][0] == "failed"
 
@@ -167,5 +166,31 @@ def test_objective_check_stored_before_first_act(tmp_path, monkeypatch):
         seen.append(rows("SELECT done_check, plan_version FROM missions")[0][:])
         return orig(task, ms, put)
     probe.act = act
-    code, probe, _ = run(tmp_path, monkeypatch, [plan([fk.task("a")])], probe)
+    code, _probe, _ = run(tmp_path, monkeypatch, [plan([fk.task("a")])], probe)
     assert code == 0 and seen[0][1] == 1 and json.loads(seen[0][0])["spec"]["capability"] == "probe.check"
+
+
+def test_resume_after_kill_9(tmp_path, monkeypatch):
+    import os
+    import signal
+    import subprocess
+    import sys
+    a, b = fk.task("a", 0), fk.task("b", 4000, deps=["a"])
+    fk.install_brain(tmp_path, monkeypatch, [plan([a, b])])
+    base = [sys.executable, os.path.join(os.path.dirname(__file__), "f16_driver.py"), str(tmp_path / "probe")]
+    env = {**os.environ, "PYTHONPATH": os.path.dirname(__file__) + os.pathsep + os.environ.get("PYTHONPATH", "")}
+    p = subprocess.Popen([*base, "pursue", "--objective", objective(tmp_path)], env=env, start_new_session=True,
+                         stdout=subprocess.PIPE, text=True)
+    for _ in range(300):  # wait until b is in flight
+        if os.path.exists(str(tmp_path / "probe.acts")) and (tmp_path / "probe.acts").read_text().split() == ["a", "b"]:
+            break
+        time.sleep(0.1)
+    os.killpg(p.pid, signal.SIGKILL)
+    p.wait()
+    oid = rows("SELECT id FROM missions")[0][0]
+    r = subprocess.run([*base, "resume", oid], env=env, capture_output=True, text=True, timeout=120, check=False)
+    assert r.returncode == 0, r.stderr
+    acts = (tmp_path / "probe.acts").read_text().split()
+    assert acts.count("a") == 1 and acts.count("b") == 2
+    assert len(fk.requests(tmp_path / "requests.jsonl")) == 1
+    assert rows("SELECT state FROM missions")[0][0] == "succeeded"

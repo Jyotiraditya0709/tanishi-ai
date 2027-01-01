@@ -31,7 +31,7 @@ def _parser() -> argparse.ArgumentParser:
 def _load_spec(path: str) -> dict[str, Any]:
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     if not isinstance(data, dict):
-        raise ValueError("the objective file must hold a JSON object")
+        raise ValueError("the objective file must hold a JSON object")  # noqa: TRY004
     if not isinstance(data.get("title"), str) or not data["title"].strip():
         raise ValueError("the objective needs a title")
     if data.get("deadline") is not None and validate.parse_ts(data["deadline"]) is None:
