@@ -132,7 +132,7 @@ def test_load_jsonl_skips_blank_lines_and_marks_unreadable_lines_in_place(tmp_pa
 def test_load_jsonl_unreadable_file_is_refused_with_the_reason(tmp_path):
     with pytest.raises(dv.Refused) as e:
         dv.load_jsonl(str(tmp_path / "missing.jsonl"))
-    assert "cannot read" in str(e.value) and "No such file or directory" in str(e.value)
+    assert str(e.value) == f"cannot read {tmp_path / 'missing.jsonl'}: No such file or directory"
     with pytest.raises(dv.Refused):
         dv.load_jsonl(str(tmp_path))  # a directory
 

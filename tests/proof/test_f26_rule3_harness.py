@@ -154,7 +154,7 @@ def test_proof_rows_survives_a_payload_that_is_not_json_at_all(monkeypatch):
 def test_open_run_is_the_newest_started_and_not_ended_run_with_defaults():
     log = Log()
     log.add("proof_started", {"run_id": 5}, actor="l3.f26")  # not text: skipped, and the scan goes on
-    log.add("proof_started", raw="{oops")
+    log.add("proof_started", {"no": "run id"})
     log.add("proof_started", {"run_id": "old"}, actor="l3.f26")
     log.add("proof_started", {"run_id": "new", "tick_s": 60, "days": [7]}, actor="l3.f26")
     log.add("proof_ended", {"run_id": 7})
@@ -643,6 +643,13 @@ def test_publish_takes_the_last_run_unless_told_another(tmp_path):
     assert h.publish(7, out_dir(tmp_path, "a"))["run_id"] == "second"
     assert h.publish(7, out_dir(tmp_path, "b"), run="first")["run_id"] == "first"
     assert h.publish(7, out_dir(tmp_path, "c"), run="second")["run_id"] == "second"
+
+
+def test_publish_default_run_is_the_last_started_not_the_last_run_id_mentioned(tmp_path):
+    log = two_runs(7, 7)
+    log.add("note", {"run_id": "first"}, at=(log.t - T0).total_seconds() + 10)  # a later event that names run one
+    log.seed()
+    assert h.publish(7, out_dir(tmp_path))["run_id"] == "second"
 
 
 def test_publish_wants_a_checkpoint_of_this_run_and_this_day(tmp_path):
