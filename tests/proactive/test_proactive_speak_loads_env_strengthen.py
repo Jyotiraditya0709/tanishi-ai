@@ -34,3 +34,20 @@ def test_tanishi_proactive_proactive_speak_loads_dotenv_then_warns(tmp_path, mon
     finally:
         os.environ.pop(PROBE, None)
         os.environ.pop(safety_switch.ENV_VAR, None)
+
+
+def test_tanishi_proactive_proactive_speak_loop_effect_fast(tmp_path, monkeypatch):
+    safety_switch = importlib.import_module("tanishi.safety_switch")
+    target = importlib.import_module(TARGET)
+    monkeypatch.setattr(safety_switch, "_REPO_ROOT", tmp_path / "none")
+    monkeypatch.setattr(safety_switch, "_forced_off", None)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv(PROBE + "2", "x")
+    monkeypatch.delenv(PROBE + "2")
+    (tmp_path / ".env").write_text(f"{PROBE}2=yes\n", encoding="utf-8")
+    try:
+        spec = importlib.util.spec_from_file_location("f01_strengthen_probe2", target.__file__)
+        spec.loader.exec_module(importlib.util.module_from_spec(spec))
+        assert os.environ.get(PROBE + "2") == "yes"
+    finally:
+        os.environ.pop(PROBE + "2", None)
