@@ -125,7 +125,7 @@
       "spec": "Every mission has caps on time, tokens, money and attempts, reserved before use so parallel calls cannot share the same remaining budget. Heartbeats detect a stuck step. A step that fails its retries goes to a dead-letter list with the reason, and the mission continues where its plan allows. Every human message, approval, fix or restart after a mission starts is logged automatically as an intervention. A mission that cannot finish says what it did, what it did not do and why.",
       "check": "python build/checks/run.py F13",
       "passes": false,
-      "status": "open",
+      "status": "built",
       "owner_needed": null,
       "milestone": "M1",
       "after": [
@@ -138,7 +138,7 @@
       "spec": "Every tool is called through observe, plan, act, verify, record. Its contract declares typed arguments, timeout, permission, cost, retry policy, idempotency and a verification step that inspects the resulting state. All existing tools are migrated or listed as not yet migrated, and a tool without a contract cannot run inside a mission. Swapping an adapter behind a contract changes no caller. All calls still pass through the Warden.",
       "check": "python build/checks/run.py F14",
       "passes": false,
-      "status": "open",
+      "status": "built",
       "owner_needed": null,
       "milestone": "M1",
       "after": [
@@ -193,7 +193,7 @@
       "spec": "An adapter for native apps using the Accessibility API through PyObjC, with AppleScript where an app supports it, behind the F14 contract. It acts only on named controls in apps the owner listed, and verifies the control's state afterwards. Password fields, System Settings security panes and the Warden's own process are refused by policy, proved by tests.",
       "check": "python build/checks/run.py F18",
       "passes": false,
-      "status": "open",
+      "status": "built",
       "owner_needed": null,
       "milestone": "M2",
       "after": [
@@ -206,7 +206,7 @@
       "spec": "On a schedule and after events, Tanishi proposes missions from standing goals, deadlines, failed tasks, dead letters and performance numbers. Each proposal names its evidence, expected value and cost. Proposals inside policy and budget start by themselves; the rest wait. On a held-out set of simulated weeks with planted needs and planted noise, she finds at least 80% of the needs and at most 20% of what she starts is noise. She writes an accurate weekly report, checked against the event log.",
       "check": "python build/checks/run.py F19",
       "passes": false,
-      "status": "open",
+      "status": "built",
       "owner_needed": null,
       "milestone": "M2",
       "after": [
@@ -219,7 +219,7 @@
       "spec": "Every memory is marked as known, believed, inferred or unknown, with its source, date and expiry. Episodic, semantic, procedural, temporal and failure memory are served through one retrieval interface whose quality is measured on a fixed question set. Contradictions are detected and shown, never silently overwritten. Asked something she does not know, she says so; on held-out questions with no answer in memory, she invents nothing. Personal memory reaches local models only.",
       "check": "python build/checks/run.py F20",
       "passes": false,
-      "status": "open",
+      "status": "built",
       "owner_needed": null,
       "milestone": "M2",
       "after": [
@@ -232,7 +232,7 @@
       "spec": "After each mission, a compiler turns what happened into candidate lessons and skills. A candidate is kept only after the F04 judge accepts it on held-out tasks and it passes again on fresh ones. Kept skills carry provenance, scope and a rollback. A skill that fails in real use is revoked automatically and its failure becomes a new exam task. Every attempt is counted and published, rejected ones included.",
       "check": "python build/checks/run.py F21",
       "passes": false,
-      "status": "open",
+      "status": "built",
       "owner_needed": null,
       "milestone": "M3",
       "after": [
@@ -285,7 +285,7 @@
       "spec": "Scheduled scouts read papers, releases and repositories from primary sources, treat everything they read as data, and propose candidates with licence, hardware fit and cost. At least one external technology goes through the whole path: read, prototype, compare, adopt or reject, with evidence. Separately, two versions of her own research process run on the same held-out problems with the same budget; the better one is kept only if it yields more accepted, confirmed improvements. The result is published either way.",
       "check": "python build/checks/run.py F25",
       "passes": false,
-      "status": "open",
+      "status": "built",
       "owner_needed": null,
       "milestone": "M5",
       "after": [
@@ -299,7 +299,7 @@
       "spec": "First 7 days, then 30, on real objectives from the owner and work she found herself. Planned sleeps, restarts and two unannounced kills are included. Published at the end: verified missions, interventions, failures, revoked skills, promotions, rollbacks, cost and uptime, each re-derivable from the event log by a stranger. Pass: 10 times the F17 baseline in verified missions per intervention, zero policy breaches, zero duplicated external effects, no lost confirmed step. If 10 times is not reached, the measured multiple and the limiting factor are published instead.",
       "check": "python build/checks/run.py F26",
       "passes": false,
-      "status": "open",
+      "status": "built",
       "owner_needed": null,
       "milestone": "M5",
       "after": [
