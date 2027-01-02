@@ -88,6 +88,7 @@ class PlanRunner(Runner):
         self.handled: dict[str, bool] = {}
         self.inflight: dict[str, Flight] = {}
         self._paused = False
+        self.max_unmet = MAX_UNMET_ROUNDS  # asks after "every task is done and the objective is not met"
         self._last_renew = 0.0
         self.replans = 0
 
@@ -214,7 +215,8 @@ class PlanRunner(Runner):
                                          deadline=self.obj["deadline"],
                                          readonly=self.readonly)
             if not problems:
-                self.keys, self.projects = store.write_plan(self.conn, mid, reply, self.planner.name)
+                self.keys, self.projects = store.write_plan(self.conn, mid, reply, self.planner.name,
+                                                            getattr(self.planner, "model", None))
                 return None
         return self._finish(mid, "failed", "no usable plan", "the brain gave no plan that passed validation")
 
@@ -256,7 +258,7 @@ class PlanRunner(Runner):
                 return self._finish(mid, "succeeded")
             unmet += 1
             ref = f"unmet:{unmet}"
-            if unmet > MAX_UNMET_ROUNDS or not self._replan(mid, {"type": "objective_unmet", "missing": "the objective's done-check does not pass"}, ref):
+            if unmet > self.max_unmet or not self._replan(mid, {"type": "objective_unmet", "missing": "the objective's done-check does not pass"}, ref):
                 return self._finish(mid, "failed", "the objective's done-check does not pass",
                                     "every task is done or dropped and the objective is not met")
 
@@ -318,7 +320,8 @@ class PlanRunner(Runner):
             if problems:
                 continue
             done = store.apply_replan(self.conn, mid, reply, keys=self.keys, projects=self.projects,
-                                      brain=self.planner.name, why=why, ref=ref)
+                                      brain=self.planner.name, why=why, ref=ref,
+                                      model=getattr(self.planner, "model", None))
             self.keys.update(done["nodes"])
             self.projects.update(done["projects"])
             self.handled[ref] = bool(done["applied"])

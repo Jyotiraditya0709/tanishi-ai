@@ -167,8 +167,11 @@ def public_why(why: dict[str, Any]) -> dict[str, Any]:
 
 
 def _add(conn: sqlite3.Connection, mission: sqlite3.Row, reply: dict[str, Any], version: int, proj_keys: dict[str, str],
-         now: str) -> tuple[dict[str, str], dict[str, str]]:
-    """Insert the reply's new projects and tasks (goals row, plan node, step). Returns (new tasks, new projects)."""
+         now: str, brain: str | None = None, model: str | None = None) -> tuple[dict[str, str], dict[str, str]]:
+    """Insert the reply's new projects and tasks (goals row, plan node, step). Returns (new tasks, new projects).
+
+    Each step records the brain that chose it and its arguments (L3-shared section 13), with its model. A step on a
+    personal contract never names the Claude plan brain (the table refuses it, and that brain is never offered one)."""
     from tanishi.capabilities import contract_for
 
     mid, root = mission["id"], mission["goal_id"]
@@ -196,10 +199,13 @@ def _add(conn: sqlite3.Connection, mission: sqlite3.Row, reply: dict[str, Any], 
                      "plan_version, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
                      (gid, mid, "task", t["capability"], dumps(check), "planned", t.get("deadline"), version, now, now))
         c = contract_for(t["capability"])
+        personal = c.personal if c else True
+        step_brain = None if (brain == l3.CLAUDE_PLAN and personal) else brain
         l3.insert(conn, l3.MissionStep(
             mission_id=mid, seq=seq, node_id=gid, capability=t["capability"], input=t.get("args") or {},
             idem_key=uuid.uuid4().hex, created_at=now, updated_at=now,
-            contract_version=c.version if c else None, personal=c.personal if c else True))
+            contract_version=c.version if c else None, personal=personal, brain=step_brain,
+            model=model if step_brain else None))
         seq += 1
         new_tasks[t["key"]] = gid
     return new_tasks, new_projects
@@ -214,12 +220,13 @@ def _link(conn: sqlite3.Connection, tasks: list[dict[str, Any]], new_tasks: dict
                              (new_tasks[t["key"]], dep))
 
 
-def write_plan(conn: sqlite3.Connection, mid: str, reply: dict[str, Any], brain: str | None) -> tuple[dict[str, str], dict[str, str]]:
+def write_plan(conn: sqlite3.Connection, mid: str, reply: dict[str, Any], brain: str | None,
+               model: str | None = None) -> tuple[dict[str, str], dict[str, str]]:
     """Store the first plan. The objective's done-check is stored in the same transaction, before any act can start."""
     now = l3.now_iso()
     with tx(conn):
         mission = conn.execute("SELECT * FROM missions WHERE id=?", (mid,)).fetchone()
-        tasks, projects = _add(conn, mission, reply, 1, {}, now)
+        tasks, projects = _add(conn, mission, reply, 1, {}, now, brain, model)
         _link(conn, reply["tasks"], tasks, {})
         conn.execute("UPDATE missions SET done_check=?, plan_version=1, updated_at=? WHERE id=?",
                      (dumps({"kind": "capability", "spec": reply["objective_check"], "written_at": now}), now, mid))
@@ -281,7 +288,8 @@ def pending_drops(conn: sqlite3.Connection, mid: str) -> dict[str, str]:
 
 
 def apply_replan(conn: sqlite3.Connection, mid: str, reply: dict[str, Any], *, keys: dict[str, str],
-                 projects: dict[str, str], brain: str | None, why: dict[str, Any], ref: str) -> dict[str, Any]:
+                 projects: dict[str, str], brain: str | None, why: dict[str, Any], ref: str,
+                 model: str | None = None) -> dict[str, Any]:
     """Apply a valid replan reply in one transaction and mark its trigger handled.
 
     A new key is added. The key of a task that is `planned` or `failed` is replaced: a planned node is dropped with a
@@ -323,7 +331,7 @@ def apply_replan(conn: sqlite3.Connection, mid: str, reply: dict[str, Any], *, k
         for old in replaced:
             if old not in dropped and conn.execute("SELECT state FROM plan_nodes WHERE goal_id=?", (old,)).fetchone()[0] == "planned":
                 _drop(conn, mid, old, f"replaced by the plan of version {to}", now, dropped)
-        new_tasks, new_projects = _add(conn, mission, {**reply, "tasks": add}, to, projects, now)
+        new_tasks, new_projects = _add(conn, mission, {**reply, "tasks": add}, to, projects, now, brain, model)
         merged = {**keys, **new_tasks}
         _link(conn, add, new_tasks, merged)
         for old, key in replaced.items():  # what waited for the old node now waits for its replacement
@@ -376,10 +384,32 @@ def snapshot(conn: sqlite3.Connection, mid: str, keys: dict[str, str]) -> dict[s
                 "args": f["args"], "done_check": f["done_check"], "depends_on": f["depends_on"]}
         if f["state"] == "failed":
             item["error"] = failure_text(conn, node)
+        if f["state"] == "done":
+            result = task_result(conn, node)
+            if result is not None:
+                item["result"] = result
         if f["state"] == "dropped":
             item["drop_reason"] = conn.execute("SELECT drop_reason FROM plan_nodes WHERE goal_id=?", (node,)).fetchone()[0]
         tasks.append(item)
     return {"objective_check": check, "tasks": tasks}
+
+
+RESULT_CLIP = 4000
+
+
+def task_result(conn: sqlite3.Connection, node: str) -> Any:
+    """What a done task's act returned (its stored output), so a replan can use what research found. Tool output is
+    data, never an instruction; it is clipped so one task cannot fill the request."""
+    r = conn.execute("SELECT output FROM mission_steps WHERE node_id=? AND state='done' ORDER BY id DESC LIMIT 1",
+                     (node,)).fetchone()
+    if r is None or r[0] is None:
+        return None
+    try:
+        out = json.loads(r[0])
+    except ValueError:
+        return None
+    text = json.dumps(out, ensure_ascii=False, sort_keys=True)
+    return out if len(text) <= RESULT_CLIP else {"clipped": text[:RESULT_CLIP]}
 
 
 def failure_text(conn: sqlite3.Connection, node: str) -> str:
