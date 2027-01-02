@@ -429,3 +429,19 @@ def test_chat_context_reads_at_most_five_memories_by_default(monkeypatch):
     store.chat_context("lantern")
     store.chat_context("lantern", limit=2)
     assert asked == [5, 2]
+
+
+def test_a_failing_measurement_write_raises_its_own_error_and_records_nothing(home, monkeypatch):
+    a = mem("Kestrel docks at berth twelve")
+    path = questions_file(home, [{"id": "q", "question": "Kestrel", "kind": "semantic", "relevant": [a]}])
+
+    def broken(conn, record):
+        raise RuntimeError("disk trouble")
+    monkeypatch.setattr(store.l3, "insert", broken)
+    with pytest.raises(RuntimeError, match="disk trouble"):
+        store.measure_retrieval(path)
+    con = sqlite3.connect(home / "core.db")
+    try:
+        assert con.execute("SELECT count(*) FROM measurements").fetchone()[0] == 0
+    finally:
+        con.close()

@@ -531,3 +531,19 @@ def test_a_memory_in_another_open_contradiction_stays_contested(home):
     store.resolve_contradiction(b, c, "last", keep=b)
     states = {r["id"]: (r["state"], r["superseded_by"]) for r in rows(home, "SELECT id, state, superseded_by FROM memories")}
     assert states == {a: ("retired", c), b: ("live", None), c: ("retired", b)}
+
+
+# ---------------------------------------------------------------- a write that fails is not kept
+
+
+def test_a_failing_write_raises_its_own_error_and_leaves_no_row_or_event(home, monkeypatch):
+    mem("Already here")
+    events_before = len(rows(home, "SELECT * FROM events"))
+
+    def broken(conn, record):
+        raise RuntimeError("disk trouble")
+    monkeypatch.setattr(store.l3, "insert", broken)
+    with pytest.raises(RuntimeError, match="disk trouble"):
+        mem("Never stored")
+    assert [r["content"] for r in rows(home, "SELECT content FROM memories")] == ["Already here"]
+    assert len(rows(home, "SELECT * FROM events")) == events_before
