@@ -159,3 +159,41 @@ def test_clearing_shrinks_the_prompt(world):
                    + c["usage"]["cache_creation_input_tokens"] for c in cs) / len(cs)
 
     assert tok(clr) <= tok(base) * 1.1  # the notes cost a little; the dropped results repay it on longer missions
+
+
+def _trace(t):
+    out = []
+    for f in (t / "out").glob("trace-*.jsonl"):
+        out += [json.loads(x) for x in f.read_text().splitlines() if x]
+    return out
+
+
+def test_the_strong_model_is_asked_from_notes_not_from_raw_results(world):
+    srv, tmp = world
+    t, _, _ = _run(srv, tmp, "caching,parallel,clearing,routing")
+    strong = [e for m in _trace(t) for e in m["trace"] if e.get("model") == "sonnet"]
+    cheap = [e for m in _trace(t) for e in m["trace"] if e.get("model") == "haiku"]
+    assert strong and cheap
+    assert all("[result " not in e["prompt"] and "Your notes from the previous step" in e["prompt"] for e in strong)
+    assert "notes" not in strong[0]["reply"]  # the strong model is not asked to write them again
+    assert any("[result " in e["prompt"] for e in cheap)
+
+
+def test_every_lookup_is_recorded_even_though_its_text_went_on_early(world):
+    srv, tmp = world
+    t, _, tools = _run(srv, tmp, "parallel")
+    conn = sqlite3.connect(t / "cs.db")
+    n = conn.execute("SELECT COUNT(*) FROM capability_calls WHERE capability = 'lookup_record' AND status = 'ok'"
+                     ).fetchone()[0]
+    assert n == len([x for x in tools if x["tool"] == "lookup_record"])
+    assert conn.execute("SELECT COUNT(*) FROM capability_calls WHERE brain = 'claude-plan' AND personal = 0"
+                        ).fetchone()[0] == len(tools)
+
+
+def test_a_second_submit_is_never_run(world):
+    """Whatever the brain asks for, the loop runs one effect per mission (here: the fake asks for one, so the
+    count is the contract's: exactly one submit per mission in every arm)."""
+    srv, tmp = world
+    _, _, tools = _run(srv, tmp, "none")
+    ids = [x["body"]["text"].split("KEYS=")[0] for x in tools if x["tool"] == "submit_deliverable"]
+    assert len(ids) == len(set(ids)) == 3
