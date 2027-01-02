@@ -432,6 +432,13 @@ def test_ws_write_text_is_atomic_and_reports_what_it_wrote(ws):
     assert out["bytes"] == 0 and (ws / "sub" / "a.txt").read_bytes() == b""
 
 
+def test_ws_write_makes_every_missing_folder_on_the_way(ws):
+    out = json.loads(hands.ws_write("a/b/c/d.txt", content="deep"))
+    assert (ws / "a" / "b" / "c" / "d.txt").read_text() == "deep" and out["path"] == str(ws / "a" / "b" / "c" / "d.txt")
+    hands.ws_write("a/b/c/e.txt", content="again")  # the folders exist already: no error
+    assert (ws / "a" / "b" / "c" / "e.txt").read_text() == "again"
+
+
 def test_ws_write_json_is_written_indented_with_a_newline(ws):
     out = json.loads(hands.ws_write(str(ws / "o.json"), json={"tea": "Sencha", "price": 6.5, "é": [1]}))
     want = (json.dumps({"tea": "Sencha", "price": 6.5, "é": [1]}, ensure_ascii=False, indent=2) + "\n").encode()

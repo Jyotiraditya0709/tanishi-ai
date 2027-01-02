@@ -532,3 +532,85 @@ def test_the_reaper_reads_the_pid_even_with_spaces_around_it(profiles, monkeypat
     _ps(monkeypatch, "")
     hands._reap_browsers_of_dead_runners()
     assert not dead.exists()
+
+
+def test_the_browser_keep_in_group_script_is_the_one_shipped_with_the_browser_package():
+    import os
+    from pathlib import Path
+
+    assert hands._KEEP_IN_GROUP == str(Path(hands.__file__).resolve().parents[1] / "browser" / "keep_in_group.js")
+    assert os.path.isfile(hands._KEEP_IN_GROUP) and hands._KEEP_IN_GROUP.endswith(os.path.join("tanishi", "browser", "keep_in_group.js"))
+
+
+def test_the_reaper_reaps_nothing_when_the_browser_folder_cannot_be_listed(monkeypatch):
+    import tanishi.browser.session as session_mod
+
+    class Broken:
+        def glob(self, pattern):
+            raise OSError("no access")
+
+    monkeypatch.setattr(session_mod, "browser_home", lambda: Broken())
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("ps must not run"))
+    assert hands._reap_browsers_of_dead_runners() == 0
+
+
+def test_the_reaper_removes_a_profile_even_when_a_file_in_it_cannot_be_removed(profiles, monkeypatch):
+    import shutil
+
+    dead = _profile(profiles, "profile-dead", 4001)
+    monkeypatch.setattr(hands, "_pid_alive", lambda pid: False)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: types.SimpleNamespace(stdout=""))
+    seen = []
+    monkeypatch.setattr(shutil, "rmtree", lambda path, **kw: seen.append((path, kw)))
+    hands._reap_browsers_of_dead_runners()
+    assert seen == [(dead, {"ignore_errors": True})]
+
+
+def test_the_proxy_thread_does_not_keep_the_runner_alive(upstream):
+    import threading
+
+    p = proxy_for(upstream.origin)
+    try:
+        [t] = [t for t in threading.enumerate() if t.name == "tanishi-guard-proxy" and t.is_alive()][-1:]
+        assert t.daemon is True
+    finally:
+        p.stop()
+
+
+def test_a_proxy_that_cannot_even_send_its_504_stays_quiet(upstream, monkeypatch, capsys):
+    port = _free_port()
+    p = proxy_for(f"http://127.0.0.1:{port}")
+    try:
+        def fail(self):
+            raise RuntimeError("the client is gone")
+
+        monkeypatch.setattr(p._srv.RequestHandlerClass, "_upstream_failed", fail)
+        c = RealConn("127.0.0.1", p.port, timeout=10)
+        try:
+            c.request("GET", f"http://127.0.0.1:{port}/x")
+            with pytest.raises(OSError):
+                c.getresponse().read()
+        finally:
+            c.close()
+    finally:
+        p.stop()
+    assert capsys.readouterr().err == ""
+
+
+def test_stopping_a_proxy_that_is_already_broken_does_not_raise(upstream):
+    p = proxy_for(upstream.origin)
+    real = p._srv
+
+    class Broken:
+        def shutdown(self):
+            raise RuntimeError("already down")
+
+        def server_close(self):
+            raise RuntimeError("already closed")
+
+    p._srv = Broken()
+    try:
+        p.stop()
+    finally:
+        p._srv = real
+        p.stop()

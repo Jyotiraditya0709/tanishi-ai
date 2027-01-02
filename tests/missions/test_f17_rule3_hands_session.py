@@ -472,6 +472,12 @@ def test_settled_text_treats_a_failing_read_as_not_settled(clock):
     assert _settle(ScriptPage(texts=[RuntimeError("x")])) == ""
 
 
+def test_settled_text_is_not_settled_while_the_counter_cannot_be_read(clock):
+    page = ScriptPage(texts=["stable"], pendings=[RuntimeError("navigating")])
+    assert _settle(page) == "stable"
+    assert len(clock.sleeps) == 24  # an unreadable counter counts as work in flight: only the deadline ends it
+
+
 def test_settled_text_resets_the_count_when_the_text_changes(clock):
     page = ScriptPage(texts=["A", "A", "B", "B", "B", "B"])
     assert _settle(page) == "B" and len(page.timeouts) == 6
@@ -836,10 +842,12 @@ def test_op_submit_reports_a_navigation(submitting):
 def test_op_submit_refuses_a_bad_page_or_field(submitting):
     s, box = submitting
     s.attach(FormPage(elements={"a": {"tag": "input", "type": "text"}}))
-    box["status"] = 404
-    with pytest.raises(Failed) as e:
-        go(s.op_submit(URL, {"a": "1"}, None))
-    assert str(e.value) == "The site answered HTTP 404." and e.value.kind == "bad_status" and e.value.evidence == {"status": 404}
+    for status in (400, 404, 500):
+        box["status"] = status
+        with pytest.raises(Failed) as e:
+            go(s.op_submit(URL, {"a": "1"}, None))
+        assert str(e.value) == f"The site answered HTTP {status}." and e.value.kind == "bad_status"
+        assert e.value.evidence == {"status": status}
     assert box.get("settled", 0) == 0
     box["status"] = 399
     page = FormPage(elements={"a": {"tag": "input", "type": "text"}})
