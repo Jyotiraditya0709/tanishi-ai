@@ -666,6 +666,285 @@
       "after": "return status if -1 < status < 256 else 1",
       "verdict": "equivalent",
       "reason": "`if status != 0` returns before this line for status 0, and for every other integer `-1 < status` and `0 < status` agree, so the status returned by _query is the same as with `0 < status < 256`"
+    },
+    {
+      "id": "5f5cb640dc55",
+      "module": "tanishi/browser/__init__.py",
+      "function": "<module>",
+      "before": "_CURRENT: tuple[ToolRegistry | None, Hands | None] = (None, None)",
+      "after": "_CURRENT: tuple[ToolRegistry & None, Hands | None] = (None, None)",
+      "verdict": "equivalent",
+      "reason": "the module variable `_CURRENT` (its ToolRegistry part): with `from __future__ import annotations` this annotation is kept as a string and never evaluated, so `&` in place of `|` is never run"
+    },
+    {
+      "id": "81fdb545170c",
+      "module": "tanishi/browser/__init__.py",
+      "function": "<module>",
+      "before": "_CURRENT: tuple[ToolRegistry | None, Hands | None] = (None, None)",
+      "after": "_CURRENT: tuple[ToolRegistry | None, Hands & None] = (None, None)",
+      "verdict": "equivalent",
+      "reason": "The annotation on the module variable `_CURRENT` (its Hands part) is not executed at import or call time because evaluation is postponed, and nothing calls get_type_hints on it, so the operator inside it cannot change any result"
+    },
+    {
+      "id": "9974b2c8d209",
+      "module": "tanishi/browser/__init__.py",
+      "function": "<module>",
+      "before": "def current() -> tuple[ToolRegistry | None, Hands | None]:",
+      "after": "def current() -> tuple[ToolRegistry & None, Hands | None]:",
+      "verdict": "equivalent",
+      "reason": "`current` (its ToolRegistry part) only declares a type here; under postponed annotations Python stores the text unevaluated, so swapping the `|` union for `&` leaves every call of `current` (its ToolRegistry part) as it was"
+    },
+    {
+      "id": "563d590ccd38",
+      "module": "tanishi/browser/__init__.py",
+      "function": "<module>",
+      "before": "def current() -> tuple[ToolRegistry | None, Hands | None]:",
+      "after": "def current() -> tuple[ToolRegistry | None, Hands & None]:",
+      "verdict": "equivalent",
+      "reason": "Nothing reads `__annotations__` of `current` (its Hands part): the module uses `from __future__ import annotations`, so the mutated union operator stays inside an unevaluated string"
+    },
+    {
+      "id": "44580d4553ed",
+      "module": "tanishi/browser/brain.py",
+      "function": "<module>",
+      "before": "def parse_reply(text: str) -> dict[str, Any] | None:",
+      "after": "def parse_reply(text: str) -> dict[str, Any] & None:",
+      "verdict": "equivalent",
+      "reason": "The changed text is a type hint for `parse_reply`; postponed evaluation means no code path ever evaluates `|` or `&` there, so what `parse_reply` returns and raises is identical"
+    },
+    {
+      "id": "22c3682110a9",
+      "module": "tanishi/browser/contracts.py",
+      "function": "<module>",
+      "before": "def browser_contracts(now: str | None = None) -> list[l3.CapabilityContract]:",
+      "after": "def browser_contracts(now: str & None = None) -> list[l3.CapabilityContract]:",
+      "verdict": "equivalent",
+      "reason": "Type hints of `browser_contracts` parameter `now` are plain strings at runtime (annotations import from __future__), so the `&` the mutant writes is not evaluated and `browser_contracts` parameter `now` acts exactly as before"
+    },
+    {
+      "id": "40439847926f",
+      "module": "tanishi/browser/contracts.py",
+      "function": "<module>",
+      "before": "output: Any = None, verification: dict | None = None, failure_kind: str | None = None,",
+      "after": "output: Any = None, verification: dict & None = None, failure_kind: str | None = None,",
+      "verdict": "equivalent",
+      "reason": "A mutant in the hint of `record_call` parameter `verification` is never evaluated: `from __future__ import annotations` is in force in this module and no tool inspects the hints of `record_call` parameter `verification`"
+    },
+    {
+      "id": "f0b60286375c",
+      "module": "tanishi/browser/contracts.py",
+      "function": "<module>",
+      "before": "output: Any = None, verification: dict | None = None, failure_kind: str | None = None,",
+      "after": "output: Any = None, verification: dict | None = None, failure_kind: str & None = None,",
+      "verdict": "equivalent",
+      "reason": "The `| None` hint of `record_call` parameter `failure_kind` is documentation only at runtime because annotations are postponed, so turning it into `& None` cannot be seen by any caller of `record_call` parameter `failure_kind`"
+    },
+    {
+      "id": "e505aeb6bcd6",
+      "module": "tanishi/browser/contracts.py",
+      "function": "<module>",
+      "before": "brain: str | None = None, model: str | None = None) -> None:",
+      "after": "brain: str & None = None, model: str | None = None) -> None:",
+      "verdict": "equivalent",
+      "reason": "`record_call` parameter `brain`: with `from __future__ import annotations` this annotation is kept as a string and never evaluated, so `&` in place of `|` is never run"
+    },
+    {
+      "id": "8b8d5a6175ab",
+      "module": "tanishi/browser/contracts.py",
+      "function": "<module>",
+      "before": "brain: str | None = None, model: str | None = None) -> None:",
+      "after": "brain: str | None = None, model: str & None = None) -> None:",
+      "verdict": "equivalent",
+      "reason": "The annotation on `record_call` parameter `model` is not executed at import or call time because evaluation is postponed, and nothing calls get_type_hints on it, so the operator inside it cannot change any result"
+    },
+    {
+      "id": "2e0265b45d61",
+      "module": "tanishi/browser/origins.py",
+      "function": "<module>",
+      "before": "def origin_of(url: str) -> tuple[str, str, int] | None:",
+      "after": "def origin_of(url: str) -> tuple[str, str, int] & None:",
+      "verdict": "equivalent",
+      "reason": "`origin_of` only declares a type here; under postponed annotations Python stores the text unevaluated, so swapping the `|` union for `&` leaves every call of `origin_of` as it was"
+    },
+    {
+      "id": "55deda7e94b7",
+      "module": "tanishi/browser/snapshot.py",
+      "function": "<module>",
+      "before": "def split_ref(shown: str) -> tuple[str, int] | None:",
+      "after": "def split_ref(shown: str) -> tuple[str, int] & None:",
+      "verdict": "equivalent",
+      "reason": "Nothing reads `__annotations__` of `split_ref`: the module uses `from __future__ import annotations`, so the mutated union operator stays inside an unevaluated string"
+    },
+    {
+      "id": "3005aafbfedd",
+      "module": "tanishi/browser/task.py",
+      "function": "<module>",
+      "before": "def open_ok(self, url: Any) -> int | None:",
+      "after": "def open_ok(self, url: Any) -> int & None:",
+      "verdict": "equivalent",
+      "reason": "The changed text is a type hint for `open_ok`; postponed evaluation means no code path ever evaluates `|` or `&` there, so what `open_ok` returns and raises is identical"
+    },
+    {
+      "id": "d4002037e1ad",
+      "module": "tanishi/browser/task.py",
+      "function": "<module>",
+      "before": "def element_ok(self, tool: str, role_name: tuple[str, str] | None, value: Any = None) -> int | None:",
+      "after": "def element_ok(self, tool: str, role_name: tuple[str, str] & None, value: Any = None) -> int | None:",
+      "verdict": "equivalent",
+      "reason": "Type hints of `element_ok` parameter `role_name` are plain strings at runtime (annotations import from __future__), so the `&` the mutant writes is not evaluated and `element_ok` parameter `role_name` acts exactly as before"
+    },
+    {
+      "id": "2aa129d51e98",
+      "module": "tanishi/browser/task.py",
+      "function": "<module>",
+      "before": "def element_ok(self, tool: str, role_name: tuple[str, str] | None, value: Any = None) -> int | None:",
+      "after": "def element_ok(self, tool: str, role_name: tuple[str, str] | None, value: Any = None) -> int & None:",
+      "verdict": "equivalent",
+      "reason": "A mutant in the hint of `element_ok` return type is never evaluated: `from __future__ import annotations` is in force in this module and no tool inspects the hints of `element_ok` return type"
+    },
+    {
+      "id": "7c2a31e27353",
+      "module": "tanishi/browser/task.py",
+      "function": "<module>",
+      "before": "def next_index(self) -> int | None:",
+      "after": "def next_index(self) -> int & None:",
+      "verdict": "equivalent",
+      "reason": "The `| None` hint of `next_index` is documentation only at runtime because annotations are postponed, so turning it into `& None` cannot be seen by any caller of `next_index`"
+    },
+    {
+      "id": "e507dfb47b8f",
+      "module": "tanishi/browser/task.py",
+      "function": "<module>",
+      "before": "def next_hint(self, hands: Hands) -> dict | None:",
+      "after": "def next_hint(self, hands: Hands) -> dict & None:",
+      "verdict": "equivalent",
+      "reason": "`next_hint`: with `from __future__ import annotations` this annotation is kept as a string and never evaluated, so `&` in place of `|` is never run"
+    },
+    {
+      "id": "d8df9655f59f",
+      "module": "tanishi/browser/task.py",
+      "function": "<module>",
+      "before": "async def _advance(registry, hands: Hands, plan: _Plan, session_id: str, out: dict) -> dict | None:",
+      "after": "async def _advance(registry, hands: Hands, plan: _Plan, session_id: str, out: dict) -> dict & None:",
+      "verdict": "equivalent",
+      "reason": "The annotation on `_advance` is not executed at import or call time because evaluation is postponed, and nothing calls get_type_hints on it, so the operator inside it cannot change any result"
+    },
+    {
+      "id": "9bb0e9099ba7",
+      "module": "tanishi/browser/tools.py",
+      "function": "<module>",
+      "before": "current_brain: contextvars.ContextVar[tuple[str, str] | None] = contextvars.ContextVar(\"browser_brain\", default=None)",
+      "after": "current_brain: contextvars.ContextVar[tuple[str, str] & None] = contextvars.ContextVar(\"browser_brain\", default=None)",
+      "verdict": "equivalent",
+      "reason": "`current_brain` only declares a type here; under postponed annotations Python stores the text unevaluated, so swapping the `|` union for `&` leaves every call of `current_brain` as it was"
+    },
+    {
+      "id": "e721d7cbb5e7",
+      "module": "tanishi/browser/session.py",
+      "function": "<module>",
+      "before": "def __init__(self, message: str, kind: str = \"other\", evidence: dict | None = None):",
+      "after": "def __init__(self, message: str, kind: str = \"other\", evidence: dict & None = None):",
+      "verdict": "equivalent",
+      "reason": "Nothing reads `__annotations__` of `Failed.__init__` parameter `evidence`: the module uses `from __future__ import annotations`, so the mutated union operator stays inside an unevaluated string"
+    },
+    {
+      "id": "19981f131820",
+      "module": "tanishi/browser/session.py",
+      "function": "<module>",
+      "before": "def describe(self, shown_ref: str) -> tuple[str, str] | None:",
+      "after": "def describe(self, shown_ref: str) -> tuple[str, str] & None:",
+      "verdict": "equivalent",
+      "reason": "The changed text is a type hint for `describe`; postponed evaluation means no code path ever evaluates `|` or `&` there, so what `describe` returns and raises is identical"
+    },
+    {
+      "id": "b30f57c88c22",
+      "module": "tanishi/browser/session.py",
+      "function": "<module>",
+      "before": "def find_refs(self, role: str, name: str) -> list[str] | None:",
+      "after": "def find_refs(self, role: str, name: str) -> list[str] & None:",
+      "verdict": "equivalent",
+      "reason": "Type hints of `find_refs` are plain strings at runtime (annotations import from __future__), so the `&` the mutant writes is not evaluated and `find_refs` acts exactly as before"
+    },
+    {
+      "id": "ad5bca2c7091",
+      "module": "tanishi/browser/session.py",
+      "function": "<module>",
+      "before": "async def op_click(self, ref: str, expect: dict | None) -> tuple[dict, dict]:",
+      "after": "async def op_click(self, ref: str, expect: dict & None) -> tuple[dict, dict]:",
+      "verdict": "equivalent",
+      "reason": "A mutant in the hint of `op_click` parameter `expect` is never evaluated: `from __future__ import annotations` is in force in this module and no tool inspects the hints of `op_click` parameter `expect`"
+    },
+    {
+      "id": "946a8f5f6612",
+      "module": "tanishi/browser/session.py",
+      "function": "<module>",
+      "before": "async def op_fill(self, ref: str, value: str, expect: dict | None) -> tuple[dict, dict]:",
+      "after": "async def op_fill(self, ref: str, value: str, expect: dict & None) -> tuple[dict, dict]:",
+      "verdict": "equivalent",
+      "reason": "The `| None` hint of `op_fill` parameter `expect` is documentation only at runtime because annotations are postponed, so turning it into `& None` cannot be seen by any caller of `op_fill` parameter `expect`"
+    },
+    {
+      "id": "7d78ab8c8ee8",
+      "module": "tanishi/browser/session.py",
+      "function": "<module>",
+      "before": "async def _after(self, expect: dict | None, before: tuple[str, str], note: dict) -> tuple[dict, dict]:",
+      "after": "async def _after(self, expect: dict & None, before: tuple[str, str], note: dict) -> tuple[dict, dict]:",
+      "verdict": "equivalent",
+      "reason": "`_after` parameter `expect`: with `from __future__ import annotations` this annotation is kept as a string and never evaluated, so `&` in place of `|` is never run"
+    },
+    {
+      "id": "62f2fc2930cd",
+      "module": "tanishi/browser/origins.py",
+      "function": "<module>",
+      "before": "_DEFAULT_PORTS = {\"http\": 80, \"https\": 443, \"ws\": 80, \"wss\": 443}",
+      "after": "_DEFAULT_PORTS = {\"http\": 80, \"https\": 443, \"ws\": 81, \"wss\": 443}",
+      "verdict": "equivalent",
+      "reason": "origin_of rewrites the scheme ws to http and wss to https through _WEB_SCHEME before it reads _DEFAULT_PORTS, and any scheme other than http or https returns None first, so the ws and wss entries (80, 443) of _DEFAULT_PORTS are never looked up"
+    },
+    {
+      "id": "e4af2cbd1fba",
+      "module": "tanishi/browser/origins.py",
+      "function": "<module>",
+      "before": "_DEFAULT_PORTS = {\"http\": 80, \"https\": 443, \"ws\": 80, \"wss\": 443}",
+      "after": "_DEFAULT_PORTS = {\"http\": 80, \"https\": 443, \"ws\": 79, \"wss\": 443}",
+      "verdict": "equivalent",
+      "reason": "origin_of rewrites the scheme ws to http and wss to https through _WEB_SCHEME before it reads _DEFAULT_PORTS, and any scheme other than http or https returns None first, so the ws and wss entries (80, 443) of _DEFAULT_PORTS are never looked up"
+    },
+    {
+      "id": "310c00a89fee",
+      "module": "tanishi/browser/origins.py",
+      "function": "<module>",
+      "before": "_DEFAULT_PORTS = {\"http\": 80, \"https\": 443, \"ws\": 80, \"wss\": 443}",
+      "after": "_DEFAULT_PORTS = {\"http\": 80, \"https\": 443, \"ws\": 80, \"wss\": 444}",
+      "verdict": "equivalent",
+      "reason": "origin_of rewrites the scheme ws to http and wss to https through _WEB_SCHEME before it reads _DEFAULT_PORTS, and any scheme other than http or https returns None first, so the ws and wss entries (80, 443) of _DEFAULT_PORTS are never looked up"
+    },
+    {
+      "id": "39c01edcb16b",
+      "module": "tanishi/browser/origins.py",
+      "function": "<module>",
+      "before": "_DEFAULT_PORTS = {\"http\": 80, \"https\": 443, \"ws\": 80, \"wss\": 443}",
+      "after": "_DEFAULT_PORTS = {\"http\": 80, \"https\": 443, \"ws\": 80, \"wss\": 442}",
+      "verdict": "equivalent",
+      "reason": "origin_of rewrites the scheme ws to http and wss to https through _WEB_SCHEME before it reads _DEFAULT_PORTS, and any scheme other than http or https returns None first, so the ws and wss entries (80, 443) of _DEFAULT_PORTS are never looked up"
+    },
+    {
+      "id": "2a193c159b5f",
+      "module": "tanishi/browser/task.py",
+      "function": "_step",
+      "before": "if not twins or len(twins) != 1 or twins[0] != args.get(\"ref\"):",
+      "after": "if not twins or len(twins) != 1 or twins[ -1] != args.get(\"ref\"):",
+      "verdict": "equivalent",
+      "reason": "_step reaches twins[0] only after `not twins or len(twins) != 1` in the same condition is false, so twins holds exactly one ref there and twins[0] and twins[-1] are the same element"
+    },
+    {
+      "id": "c49287393172",
+      "module": "tanishi/browser/task.py",
+      "function": "_advance",
+      "before": "args = {\"ref\": refs[0]}",
+      "after": "args = {\"ref\": refs[ -1]}",
+      "verdict": "equivalent",
+      "reason": "_advance returns early when `not refs or len(refs) != 1`, so refs holds exactly one ref at the line building args and refs[0] and refs[-1] are the same element"
     }
   ]
 }
