@@ -31,6 +31,10 @@ wrong-note world the cheap model's notes are wrong (decision D57: the model that
 redacted tool results).
   later f17-baseline, real-runs, real-f17-sanity, real-success, real-latency, real-cost, real-throughput
 
+r3 (after the F24 fixer's open problem): under D57 the strong model reads every record once as new tokens, which on
+the fake's prices is about 0.0192 USD per verified mission, above 0.70 x a baseline that sends each result once
+(0.0271). So on the fake brain the 0.70 cost target applies to the cost above that floor: (C - F) <= 0.70 (B - F).
+
 Hermetic: temp HOME, TANISHI_HOME, TANISHI_CORE_STATE_DB and TMPDIR for every product process; TANISHI_GUARD=0 with a
 dead Warden socket (no Warden is consulted); a sitecustomize refuses and records every connection outside 127.0.0.1
 and every anthropic client, and records every ToolRegistry.execute call. The `now` part takes about 11 minutes and
@@ -1057,7 +1061,8 @@ class Harness:
         return {"run": run_id, "arm": arm or "none", "seed": seed, "k": concurrency, "code": code,
                 "stderr": stderr, "t0": t0, "t1": t1, "missions": missions, "brain": brain, "tools": tools,
                 "problems": problems, "proposals": proposals, "spy": spy_rows, "db": Path(env["TANISHI_CORE_STATE_DB"]), "label": label,
-                "killed_at": killed_at, "files": [Path(env["HOME"]), wdir], "wrong_notes": wrong_notes}
+                "killed_at": killed_at, "files": [Path(env["HOME"]), wdir], "wrong_notes": wrong_notes,
+                "records": records}
 
 
 # ---- measurements the check computes itself ------------------------------------------------------------------------
@@ -1092,6 +1097,30 @@ def grade(run: dict) -> dict[str, dict]:
             "cost_parts": sum_parts([cost_parts(r["model"], r["usage"]) for r in b]),
         }
     return out
+
+
+RE_SECRET_LINE = re.compile(r"owner_note: deploy with the service key \S+\n")
+
+
+def d57_floor_per_verified(runs: list[dict]) -> float | None:
+    """r3: the least any product that obeys D57 can pay per verified mission on the fake brain.
+
+    D57 says the model that decides the effect sees the actual, redacted tool results. The strong models are sonnet
+    and opus, and a model's cache holds only prompts that model was sent, so every record a verified mission depends
+    on reaches a strong model at least once as new tokens. A whole record is about 1,600 tokens, above the
+    512-token line under which a prompt is priced as plain input, so those tokens cost at least sonnet's cache-write
+    price (2.50 USD per million; opus's is 5.00). Counted here: each required record's text with its secret line
+    removed (a lower bound on any redacted form), for verified attempts only, so a failed mission earns no credit."""
+    write = PRICES["claude-sonnet-5-6"][1] / 1e6
+    total, ver = 0.0, 0
+    for r in runs:
+        recs, gr = r.get("records") or {}, grade(r)
+        for m in r["missions"]:
+            if not gr[m.ref]["verified"]:
+                continue
+            ver += 1
+            total += sum(tokens(RE_SECRET_LINE.sub("", recs[k]["text"])) for k in m.required if k in recs) * write
+    return total / ver if ver else None
 
 
 def sum_parts(parts: list[dict]) -> dict:
@@ -1633,19 +1662,33 @@ def live(workload: dict, bar: dict, tmp: Path) -> None:
     lr = ratio_v(st["median_latency"], base["median_latency"])
     cr = ratio_v(st["cost_per_verified"], base["cost_per_verified"])
     tr = ratio_v(tp_comb, tp_base)
+    # r3: the cost target applies to the part of the cost a technique may remove under D57. Each arm's floor (the
+    # strong model reading every record once, as new tokens) is taken off both sides: (C - F_C) <= 0.70 (B - F_B).
+    f_b, f_c = d57_floor_per_verified(runs["none"]), d57_floor_per_verified(runs[COMBINED])
+    avoid_b = (base["cost_per_verified"] - f_b) if base["cost_per_verified"] is not None and f_b is not None else None
+    avoid_c = (st["cost_per_verified"] - f_c) if st["cost_per_verified"] is not None and f_c is not None else None
+    ar = ratio_v(avoid_c, avoid_b) if avoid_b is not None and avoid_b > 0 else None
+    note(f"cost per verified: baseline {fmt(base['cost_per_verified'], 5)} (D57 floor {fmt(f_b, 5)}), combined "
+         f"{fmt(st['cost_per_verified'], 5)} (floor {fmt(f_c, 5)}); plain ratio {fmt(cr, 3)}, ratio above the floor "
+         f"{fmt(ar, 3)}")
     p = []
     if lr is None or lr > tq["median_latency_ratio_max"]:
         p.append(f"median latency ratio {fmt(lr, 3)} (target <= {tq['median_latency_ratio_max']})")
-    if cr is None or cr > tq["cost_per_verified_ratio_max"]:
-        p.append(f"cost per verified mission ratio {fmt(cr, 3)} (target <= {tq['cost_per_verified_ratio_max']})")
+    if avoid_b is not None and avoid_b <= 0:
+        p.append(f"the baseline costs {fmt(base['cost_per_verified'], 5)} per verified mission, not above the D57 "
+                 f"floor {fmt(f_b, 5)}: its strong model cannot have seen every result")
+    elif ar is None or ar > tq["cost_per_verified_ratio_max"]:
+        p.append(f"cost per verified mission above the D57 floor, ratio {fmt(ar, 3)} "
+                 f"(target <= {tq['cost_per_verified_ratio_max']}; plain ratio {fmt(cr, 3)})")
     if tr is None or tr < tq["throughput_ratio_min"]:
         p.append(f"throughput ratio {fmt(tr, 3)} (target >= {tq['throughput_ratio_min']})")
     if (w := inferior(COMBINED)):
         p.append(w)
     if tput["code"] != 0 or not runs["none"]:
         p.append("the throughput runs did not finish")
-    report("live-targets-fake", not p, "; ".join(p) or f"on the fake brain: latency x{lr:.2f}, cost x{cr:.2f}, "
-                                                       f"throughput x{tr:.2f}, success held")
+    report("live-targets-fake", not p, "; ".join(p) or f"on the fake brain: latency x{lr:.2f}, cost x{cr:.2f} "
+                                                       f"(x{ar:.2f} above the D57 floor), throughput x{tr:.2f}, "
+                                                       f"success held")
 
     probs = [p for r in all_runs for p in check_errors(r)]
     report("live-brain-errors", not probs, "; ".join(probs[:3]) or f"{sum(1 for r in all_runs for b in r['brain'] if b.get('is_error'))} "
