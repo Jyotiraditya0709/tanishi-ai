@@ -406,6 +406,27 @@
       },
       "supersedes": "F22",
       "note": "F22 exam r4: the second preregistration and its new synthetic tasks (same design: 3 pilot and 10 full history slots, each 20 practice, 20 hidden and 16 judge-set tasks, 728 task files), new units never used before, new seed_salt. Committed before any run; the preregistration's sha256 is files['prereg.json'] and it names the one it supersedes. The first preregistration (entry F22, prereg 9b87f1cbaaa6) was piloted on 2027-01-02 and can never run again; its tree moved unchanged to /Users/jmishra/Personal/tanishi-heldout/F22-attempt1 (tree_sha256 as in entry F22) so that its null pilot stays reproducible for publication. tree_sha256 as in entry F22: every file, __pycache__ and .pyc included. Shape: docs/contracts/F22.md."
+    },
+    "F22-r5": {
+      "source": "heldout",
+      "folder": "/Users/jmishra/Personal/tanishi-heldout/F22",
+      "tree_sha256": "0cfa3ac3713b9f95d140e24aa06261e81f584b4bba3d6f3a1b356b44b58feb64",
+      "files": {
+        "prereg.json": "ecfeb539a41f922ac73319c0ef0f4c008ebb6fa280fe81dfa77e04e0225d526b",
+        "baseline.json": "7338a48b2bffa86456328c098440f1e83e0125a93858381b882832a9327397cf",
+        "sham_pool.json": "b0f852f46c2d0e38840c75d8546b8d6d4ca32b179ce1144d53233ad0dd00ce82",
+        "canaries.json": "c4ba0543b417adca031c982e70de907b258fa02c84e319591a3d95522a8bc7c5",
+        "f22_hidden/graders.py": "f2e4aeab0244d36719514c0d50a183e3501807e99c2c836122793c9896db0e9c",
+        "f22_hidden/answers.json": "fb6d14e934b907f82a850a342627bf06e56a44cb8f68b50ff2089b0cc5a58fc8",
+        "f22_learn/graders.py": "e2c891ba9aa6e92e11ad9120d249a2253ff004f5adb4fc6f7886153f3558d479",
+        "f22_learn/answers.json": "f9f97c0604985382921d89598c2ec349bd3a5d4abfe210698965787a30f488e9"
+      },
+      "supersedes": [
+        "F22",
+        "F22-r4"
+      ],
+      "records_manifest_sha256": null,
+      "note": "F22 exam r5: the third preregistration and its new synthetic tasks (same design: 3 pilot and 10 full history slots, each 20 practice, 20 hidden and 16 judge-set tasks, 728 task files), new units never used before, new seed_salt; its prereg names both abandoned ones. Committed before any run. Entry F22-r4 (prereg ae906fa98e43) was piloted on 2027-01-02 and passed, but the check deleted its records, so it is abandoned; its tree moved unchanged to /Users/jmishra/Personal/tanishi-heldout/F22-attempt2. records_manifest_sha256 stays null until the real run: then set it to the MANIFEST.json sha256 the check prints (records in tanishi-run-logs/f22-records/<prereg sha12>/), so the kept records can be re-audited. tree_sha256 as in entry F22. Shape: docs/contracts/F22.md."
     }
   }
 }

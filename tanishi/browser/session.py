@@ -141,6 +141,10 @@ class BrowserSession:
         async with self._lock:
             return await coro_fn(*args)
 
+    def _profile_ready(self) -> None:
+        """Called once the fresh profile folder exists and before the browser starts (a subclass may mark it)."""
+
+    BROWSER_SENDS = False  # True: the request guard allows or refuses, and Chromium itself sends what is allowed
     EXTRA_LAUNCH_ARGS: tuple[str, ...] = ()  # a subclass may add launch flags (F17's reading session does)
 
     # ------------------------------------------------------------ launch and close
@@ -167,6 +171,7 @@ class BrowserSession:
         self._prune(base)
         self.profile = base / f"profile-{uuid.uuid4().hex}"
         self.profile.mkdir(mode=0o700)
+        self._profile_ready()
         env = {k: os.environ[k] for k in ENV_KEEP if k in os.environ}
         rules = "MAP * ~NOTFOUND" + "".join(f" , EXCLUDE {h}" for h in sorted({h for _, h, _ in self.allowed}))
         self._pw = await async_playwright().start()
@@ -269,6 +274,9 @@ class BrowserSession:
         try:
             if self._blocked() or not origins.is_allowed(req.url, self.allowed) or not self._is_main_page(req):
                 await route.abort("blockedbyclient")
+                return
+            if self.BROWSER_SENDS:
+                await route.continue_()  # the browser sends its own request (its Sec-Fetch-* headers intact)
                 return
             url = req.url
             resp = await route.fetch(max_redirects=0, timeout=NAV_TIMEOUT_MS)

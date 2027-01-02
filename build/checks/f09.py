@@ -19,7 +19,9 @@ worker, and a sitecustomize that refuses any connection outside 127.0.0.1. In or
      kill that area's canaries on their own.
   3. every survivor needs a ledger entry with a verdict that fits the facts and a specific reason; a survivor the
      examiner's tests kill, a stale entry or a generic reason fails.
-Each mutant gets at most 20 s of baseline test time (fastest first). Mutation runs are slow: up to about 60 minutes (F09_DEADLINE_MIN, default 55, bounds the mutant queue; a mutant that
+Each mutant gets at most 20 s of baseline test time (fastest first), except a mutant on an import-time line (module
+level, or run only while the module is imported), which then runs every test of its module (class Selector).
+Mutation runs are slow: up to about 60 minutes (F09_DEADLINE_MIN, default 55, bounds the mutant queue; a mutant that
 did not run fails the check). F09_ONLY=<comma list of module paths or substrings> limits the modules for development
 and makes the check FAIL. F09_WORKERS sets the parallelism. F09_REPORT names the JSON report with every mutant.
 
@@ -853,7 +855,8 @@ class Run:
 
 
 class Worker:
-    def __init__(self, lab: Lab, n: int) -> None:
+    def __init__(self, lab: Lab, n: int | str, project: Path | None = None, rels: list[str] | None = None) -> None:
+        """A private copy of the checkout (or, for a self-test, of `project`, tracing `rels`)."""
         self.lab = lab
         self.n = n
         self.dir = lab.short / f"w{n}"
@@ -861,10 +864,14 @@ class Worker:
         self.exam = self.dir / "exam"
         self.home = self.dir / "home"
         self.tmp = self.dir / "tmp"
+        self.rels = rels
         for d in (self.home, self.tmp):
             d.mkdir(parents=True)
-        lab.copy_repo(self.repo)
-        shutil.copytree(lab.exam_src, self.exam, ignore=shutil.ignore_patterns("__pycache__", ".hypothesis"))
+        if project is not None:
+            shutil.copytree(project, self.repo)
+        else:
+            lab.copy_repo(self.repo)
+            shutil.copytree(lab.exam_src, self.exam, ignore=shutil.ignore_patterns("__pycache__", ".hypothesis"))
         self.runs = 0
         self.stamp = 0
 
@@ -904,7 +911,7 @@ class Worker:
             extra["F09_SELECT"] = str(sel)
             files = sorted({n.split("::")[0] for n in nodeids})
         if trace is not None:
-            targets = {str(self.repo / rel): rel for rel in self.lab.all_rels}
+            targets = {str(self.repo / rel): rel for rel in (self.rels or self.lab.all_rels)}
             extra.update({"F09_TRACE_DIR": str(trace), "F09_TRACE_TARGETS": json.dumps(targets),
                           "F09_SCRIPT_RUNNER": str(self.lab.harness / "f09_script.py")})
         args = [str(self.lab.runpy), "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "f09_plugin",
@@ -1073,13 +1080,14 @@ def tool_venv() -> tuple[Path | None, str]:
     return py, f"{TOOL} {have.split()[0]} (parso {have.split()[1]}) installed into {venv}"
 
 
-def generate(tool_py: Path, lab: Lab, modules: list[str]) -> tuple[list[dict], str]:
-    spec = lab.short / "gen-spec.json"
-    out = lab.short / "mutants.jsonl"
+def generate(tool_py: Path, lab: Lab, modules: list[str], base: Path | None = None,
+             operators: list[str] | None = None, tag: str = "") -> tuple[list[dict], str]:
+    spec = lab.short / f"gen-spec{tag}.json"
+    out = lab.short / f"mutants{tag}.jsonl"
     gen = lab.short / "f09_generate.py"
     gen.write_text(GENERATOR.lstrip("\n"), encoding="utf-8")
-    spec.write_text(json.dumps({"operators": OPERATORS, "modules": [
-        {"rel": rel, "path": str(lab.pristine / rel)} for rel in modules]}), encoding="utf-8")
+    spec.write_text(json.dumps({"operators": operators or OPERATORS, "modules": [
+        {"rel": rel, "path": str((base or lab.pristine) / rel)} for rel in modules]}), encoding="utf-8")
     p = subprocess.run([str(tool_py), "-I", str(gen), str(spec), str(out)], capture_output=True, text=True,
                        timeout=1800, check=False)
     if p.returncode != 0 or not out.is_file():
@@ -1107,6 +1115,87 @@ def tool_selftest(tool_py: Path, lab: Lab) -> bool:
     ok = p.returncode == 0 and len(rows) == 1 and "return a <= b" in rows[0]["code"]
     return report("tool self-test", ok, f"{TOOL} turns `a < b` into `a <= b` and nothing else" if ok else
                   f"unexpected mutants {rows!r} {clip(p.stderr)}")
+
+
+# A tiny project for the import-time self-test: three kinds of line that run only while the module is imported (a
+# function called at import, a decorator, a default), eight fast tests of the module that do not depend on them, and
+# one slower test that does.
+IMPORT_PROBE_REL = "f09probe/mod.py"
+IMPORT_PROBE_KILLER = "tests/test_kill.py::test_definitions"
+IMPORT_PROBE = {
+    "pytest.ini": "[pytest]\n",
+    "f09probe/__init__.py": "",
+    IMPORT_PROBE_REL: (
+        '"""F09 self-test module: behaviour fixed while the module is imported."""\n\n\n'
+        "def _seven():\n    return 7\n\n\nSEVEN = _seven()\n\n\n"
+        "class Box:\n    def __init__(self, n):\n        self.n = n\n\n"
+        "    @staticmethod\n    def twice(x):\n        return x + x\n\n\n"
+        "def scale(x, factor=3):\n    return x * factor\n\n\n"
+        "def touch():\n    return Box(1).n\n"),
+    "tests/test_fill.py": "from f09probe import mod\n" + "".join(
+        f"\n\ndef test_touch_{i}():\n    assert mod.touch() == 1\n" for i in range(8)),
+    "tests/test_kill.py": (
+        "import time\n\nfrom f09probe import mod\n\n\ndef test_definitions():\n    time.sleep(0.3)\n"
+        "    assert mod.SEVEN == 7\n    assert mod.scale(2) == 6\n    assert mod.Box(0).twice(2) == 4\n"),
+}
+
+
+def import_time_selftest(tool_py: Path, lab: Lab) -> bool:
+    """The real tracer, plugin, selection and verdict on IMPORT_PROBE, with the time budget set to nothing: every
+    import-time mutant must survive the budgeted rule (only the fastest test) and be killed by the full selection."""
+    name = "self-test: import-time mutants run the tests that import the module"
+    proj = lab.short / "probe-src"
+    for rel, text in IMPORT_PROBE.items():
+        (proj / rel).parent.mkdir(parents=True, exist_ok=True)
+        (proj / rel).write_text(text, encoding="utf-8")
+    rel = IMPORT_PROBE_REL
+    src = IMPORT_PROBE[rel]
+    w = Worker(lab, "probe", project=proj, rels=[rel])
+    trace = lab.short / "trace-probe"
+    trace.mkdir()
+    files = ["tests/test_fill.py", "tests/test_kill.py"]
+    base = w.pytest("builder", None, 300, False, trace=trace, files=files)
+    if base.verdict != "survived" or len(base.ran()) != 9:
+        return report(name, False, f"the probe's baseline did not pass ({base.verdict}): {clip(base.err[-300:], 200)}")
+    cov = Coverage(trace, base)
+    by_file = {rel: {f for f in files if mentions(IMPORT_PROBE[f], module_keys(rel))}}
+    sel = Selector(cov, set(base.durations()), by_file, {rel: src}, limit=0.0)
+    rows, info = generate(tool_py, lab, [rel], base=proj, operators=["core/NumberReplacer", "core/RemoveDecorator"],
+                          tag="-probe")
+    lines = src.splitlines()
+    want = {i + 1 for i, ln in enumerate(lines) if ln.strip() in ("return 7", "@staticmethod", "def scale(x, factor=3):")}
+    seen: set[int] = set()
+    problems: list[str] = []
+    for row in rows:
+        line = int(row["start"][0])
+        span = range(line, max(line, int(row["end"][0])) + 1)
+        picked, it = sel.pick(rel, span)
+        if not it:
+            continue
+        seen.add(line)
+        old = sel.budgeted(rel, span)
+        what = f"line {line} `{lines[line - 1].strip()}` ({row['op'].split('/')[-1]})"
+        if IMPORT_PROBE_KILLER in old:
+            problems.append(f"{what}: the budgeted rule already runs the killing test, so this proves nothing")
+        if picked[:len(old)] != old or IMPORT_PROBE_KILLER not in picked:
+            problems.append(f"{what}: the selection does not extend the budgeted one with the killing test")
+            continue
+        w.write(rel, row["code"])
+        try:
+            r_old = w.pytest("builder", old, 120, True)
+            r_new = w.pytest("builder", picked, 120, True)
+        finally:
+            w.write(rel, src)
+        if r_old.verdict != "survived":
+            problems.append(f"{what}: the fastest test alone reports {r_old.verdict}, expected survived")
+        if r_new.verdict != "killed" or r_new.failed() != [IMPORT_PROBE_KILLER]:
+            problems.append(f"{what}: reported {r_new.verdict} (by {r_new.failed()[:1]}), expected killed by the "
+                            "one test that checks it")
+    if seen != want:
+        problems.append(f"import-time mutants on lines {sorted(seen)}, expected {sorted(want)}")
+    return report(name, not problems, f"{info}: mutants on a function run at import, a decorator and a default "
+                  f"(lines {sorted(seen)}) survive the budgeted rule (the fastest test) and are reported killed by the "
+                  "slower test that checks them" if not problems else "; ".join(problems[:4]))
 
 
 class Coverage:
@@ -1154,16 +1243,114 @@ def order(tests, durations: dict[str, float]) -> list[str]:
     return sorted(set(tests), key=lambda t: (durations.get(t, 1e9), t))
 
 
-def budget(tests: list[str], durations: dict[str, float]) -> list[str]:
+def budget(tests: list[str], durations: dict[str, float], limit: float | None = None) -> list[str]:
     """The first tests, in order, whose baseline time adds up to at most BUDGET_S (always at least one)."""
+    limit = BUDGET_S if limit is None else limit
     out: list[str] = []
     total = 0.0
     for t in tests:
         total += durations.get(t, 1.0)
-        if out and total > BUDGET_S:
+        if out and total > limit:
             break
         out.append(t)
     return out
+
+
+def header_spans(tree: ast.Module, line: int) -> list[tuple[int, int]]:
+    """The bodies of the functions and classes on whose header `line` is (decorators, the `def`/`class` line,
+    parameters, defaults, annotations): the code a definition-time mutant on that line changes."""
+    out: list[tuple[int, int]] = []
+    for n in ast.walk(tree):
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and n.body:
+            top = min([d.lineno for d in n.decorator_list] + [n.lineno])
+            if top <= line < n.body[0].lineno:
+                out.append((n.body[0].lineno, n.end_lineno or n.body[0].lineno))
+    return out
+
+
+class Selector:
+    """Which tests a mutant (or a neutral rewrite) runs, from one traced baseline.
+
+    A line inside a function runs the tests that executed it, fastest first, within BUDGET_S of baseline time.
+    An import-time line runs once per process, while the module is first imported, so the trace credits it to no test
+    (collection) or to whichever test imported the module first: it says nothing about which tests depend on it. An
+    import-time line is a module-level line (a `def`/`class` header: decorators, defaults, annotations evaluated at
+    definition; a class body; a module constant) or a function line the baseline ran outside any test. Such a mutant
+    runs first what the budgeted rule picks (so a mutant killed before is still killed, as fast), then, with no budget,
+    every other test of the module: those that ran the body of what the line defines, those that ran code using the
+    names it binds, every test that executed any line of the module, and every test in a file that names the module.
+    The selection only grows; each run is a fresh pytest process that imports the mutated module anew."""
+
+    def __init__(self, cov: Coverage, collected: set[str], files_by_rel: dict[str, set[str]],
+                 sources: dict[str, str], limit: float | None = None) -> None:
+        self.cov = cov
+        self.collected = collected
+        self.dur = cov.durations
+        self.limit = limit
+        self.sources = sources
+        self.scopes = {r: scopes_of(s) for r, s in sources.items()}
+        self.trees = {r: ast.parse(s) for r, s in sources.items()}
+        self.fb = {r: self._fallback(r, files_by_rel.get(r, set())) for r in sources}
+        self._users_memo: dict[tuple[str, int], set[str]] = {}
+
+    def _fallback(self, rel: str, files: set[str]) -> set[str]:
+        spans = [(a, b) for a, b, _q in self.scopes[rel]]
+        tests = self.cov.tests_in_lines(rel, spans) | {n for n in self.collected if n.split("::")[0] in files}
+        return tests & self.collected
+
+    def _users(self, rel: str, line: int) -> set[str]:
+        key = (rel, line)
+        if key not in self._users_memo:
+            self._users_memo[key] = self._users_of(rel, line)
+        return self._users_memo[key]
+
+    def _users_of(self, rel: str, line: int) -> set[str]:
+        names = defined_names(self.sources[rel], line)
+        out: set[str] = set()
+        if not names:
+            return out
+        pat = re.compile(r"\b(" + "|".join(re.escape(n) for n in sorted(names)) + r")\b")
+        for r2, src2 in self.sources.items():
+            lines2 = src2.splitlines()
+            for a, b, _q in self.scopes[r2]:
+                if pat.search("\n".join(lines2[a - 1:b])):
+                    out |= self.cov.tests_in_lines(r2, [(a, b)])
+        return out & self.collected
+
+    def import_time(self, rel: str, span: range) -> bool:
+        if scope_at(self.scopes[rel], span.start) is None:
+            return True
+        _t, outside, _ran = self.cov.tests_for(rel, span)
+        return outside
+
+    def budgeted(self, rel: str, span: range) -> list[str]:
+        """The rule before import-time lines were special: at most BUDGET_S of baseline test time."""
+        dur = self.dur
+        if scope_at(self.scopes[rel], span.start) is not None:
+            tests, outside, _ran = self.cov.tests_for(rel, span)
+            if outside:
+                return budget(order(self.fb[rel], dur), dur, self.limit)
+            return budget(order(tests & self.collected, dur), dur, self.limit)
+        first = order(self._users(rel, span.start), dur)
+        return budget(first + [t for t in order(self.fb[rel], dur) if t not in set(first)], dur, self.limit)
+
+    def pick(self, rel: str, span: range) -> tuple[list[str], bool]:
+        """(the tests to run, in order; whether the line is import-time)."""
+        sel = self.budgeted(rel, span)
+        if not self.import_time(rel, span):
+            return sel, False
+        dur = self.dur
+        defs: set[str] = set()
+        for a, b in header_spans(self.trees[rel], span.start):
+            defs |= self.cov.tests_in_lines(rel, [(a, b)])
+        seen = set(sel)
+        out = list(sel)
+        for group in (defs & self.collected, self._users(rel, span.start), self.fb[rel]):
+            for t in order(group, dur):
+                if t not in seen:
+                    seen.add(t)
+                    out.append(t)
+        return out, True
 
 
 def find_property_tests(area: dict) -> list[dict]:
@@ -1476,6 +1663,8 @@ def run_all(lab: Lab, tool_py: Path, modules: list[str], owner: dict, receipt_mo
                   f"tanishi from {imported}; an isolated child cannot import another copy" if ok else
                   f"tanishi from {imported or clip(probe.stderr)}; isolated child: {iso.stdout.strip() or 'none'}"):
         return finish(spec)
+    if not import_time_selftest(tool_py, lab):
+        return finish(spec)
 
     # ---- the repo's tests for the modules under test ------------------------------------------------------------
     keys_by_rel = {r: owner[r]["mention"] for r in modules}
@@ -1629,46 +1818,25 @@ def run_all(lab: Lab, tool_py: Path, modules: list[str], owner: dict, receipt_mo
         report("mutants", bool(mutants), f"{len(mutants)} mutants from {gen_info} over {len(modules)} modules "
                f"({invalid} that do not compile dropped); operators: {len(OPERATORS)}")
 
-    def fallback(cov: Coverage, rel: str, files: set[str], collected: set[str]) -> set[str]:
-        spans = [(a, b) for a, b, _q in scopes[rel]]
-        tests = cov.tests_in_lines(rel, spans) | {n for n in collected if n.split("::")[0] in files}
-        return tests & collected
-
-    fb_b = {r: fallback(cov_b, r, files_by_rel[r], collected_b) for r in modules}
-    fb_e = {r: fallback(cov_e, r, exam_files_by_rel[r], collected_e) for r in modules}
-
-    def users(rel: str, line: int, cov: Coverage, collected: set[str]) -> set[str]:
-        names = defined_names(pristine_src[rel], line)
-        out: set[str] = set()
-        if not names:
-            return out
-        pat = re.compile(r"\b(" + "|".join(re.escape(n) for n in sorted(names)) + r")\b")
-        for r2, src2 in pristine_src.items():
-            lines2 = src2.splitlines()
-            for a, b, _q in scopes[r2]:
-                if pat.search("\n".join(lines2[a - 1:b])):
-                    out |= cov.tests_in_lines(r2, [(a, b)])
-        return out & collected
-
-    def selection(m: dict, side: str) -> list[str]:
-        cov, collected, fb, dur = ((cov_b, collected_b, fb_b, cov_b.durations) if side == "builder"
-                                   else (cov_e, collected_e, fb_e, cov_e.durations))
-        rel = m["rel"]
-        if m["in_function"]:
-            tests, outside, _ran = cov.tests_for(rel, m["span"])
-            if outside:
-                return budget(order(fb[rel], dur), dur)
-            return budget(order(tests & collected, dur), dur)
-        first = order(users(rel, m["line"], cov, collected), dur)
-        return budget(first + [t for t in order(fb[rel], dur) if t not in set(first)], dur)
-
+    sel_b = Selector(cov_b, collected_b, files_by_rel, pristine_src)
+    sel_e = Selector(cov_e, collected_e, exam_files_by_rel, pristine_src)
+    fb_b = sel_b.fb
+    import_time_n = [0, 0, 0]  # import-time mutants, tests they run beyond the budget (repo, held-out)
     for m in mutants.values():
         _t, _o, ran_b = cov_b.tests_for(m["rel"], m["span"])
         _t, _o, ran_e = cov_e.tests_for(m["rel"], m["span"])
         m["ran"] = ran_b or ran_e
-        m["sel_b"] = selection(m, "builder")
-        m["sel_e"] = selection(m, "exam")
+        m["sel_b"], m["import_time"] = sel_b.pick(m["rel"], m["span"])
+        m["sel_e"], _it = sel_e.pick(m["rel"], m["span"])
+        if m["import_time"]:
+            import_time_n[0] += 1
+            import_time_n[1] += len(m["sel_b"]) - len(sel_b.budgeted(m["rel"], m["span"]))
+            import_time_n[2] += len(m["sel_e"]) - len(sel_e.budgeted(m["rel"], m["span"]))
         jobs.append(m)
+    if import_time_n[0]:
+        detail(f"{import_time_n[0]} mutants are on import-time lines (module level, or run only while importing): "
+               f"each runs every test of its module, not only {BUDGET_S:.0f} s of them ({import_time_n[1]} repo and "
+               f"{import_time_n[2]} held-out test runs added in all, only reached by a mutant the first tests miss)")
 
     # ---- controls ------------------------------------------------------------------------------------------------
     rng = random.Random(int(sha256(commit.encode())[:8], 16))
@@ -1682,10 +1850,8 @@ def run_all(lab: Lab, tool_py: Path, modules: list[str], owner: dict, receipt_mo
                 continue
             code, ln = nv
             covered.discard(ln)  # the next rewrite of this module goes on another line
-            tests, outside, _ = cov_b.tests_for(rel, range(ln, ln + 1))
-            sel = budget(order(fb_b[rel] if outside else tests & collected_b, cov_b.durations), cov_b.durations)
-            etests, eout, _ = cov_e.tests_for(rel, range(ln, ln + 1))
-            esel = budget(order(fb_e[rel] if eout else etests & collected_e, cov_e.durations), cov_e.durations)
+            sel, _it = sel_b.pick(rel, range(ln, ln + 1))  # the same rule as a mutant on that line
+            esel, _it = sel_e.pick(rel, range(ln, ln + 1))
             jobs.append({"id": f"neutral-{len(jobs)}", "kind": "neutral", "rel": rel, "line": ln, "code": code,
                          "sel_b": sel, "sel_e": esel})
     canaries: list[dict] = []
@@ -1875,7 +2041,7 @@ def run_all(lab: Lab, tool_py: Path, modules: list[str], owner: dict, receipt_mo
         for m in ms:
             problems = {x["id"]: w for x, w in bad}
             row = {k: m.get(k) for k in ("id", "rel", "function", "line", "op", "before", "after", "status",
-                                         "b_wall")} | {"tests_run": len(m["sel_b"])}
+                                         "b_wall", "import_time")} | {"tests_run": len(m["sel_b"])}
             full_report.append(row | {"ran_in_tests": m["ran"], "ledger_problem": problems.get(m["id"], "")})
     stale = []
     gone = []

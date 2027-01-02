@@ -484,6 +484,84 @@ class Http:
 # ---------------------------------------------------------------- the browser
 
 
+# Counts what a page has started and not finished: one-shot timers of up to 5 s, fetch and XHR. Read by _settled_text.
+_PENDING_PROBE = """(() => {
+  if (window.__tanishiProbe) return; window.__tanishiProbe = true; window.__tanishiPending = 0;
+  const up = () => { window.__tanishiPending++; let done = false; return () => { if (!done) { done = true; window.__tanishiPending--; } }; };
+  const st = window.setTimeout;
+  window.setTimeout = function (fn, ms, ...a) {
+    if (typeof fn !== 'function' || !(Number(ms) <= 5000)) return st.call(window, fn, ms, ...a);
+    const end = up();
+    const id = st.call(window, function () { try { return fn.apply(this, arguments); } finally { end(); } }, ms, ...a);
+    ends.set(id, end); return id;
+  };
+  const ends = new Map(), ct = window.clearTimeout;
+  window.clearTimeout = function (id) { const e = ends.get(id); if (e) e(); return ct.call(window, id); };
+  const f = window.fetch;
+  if (f) window.fetch = function (...a) { const end = up(); return f.apply(this, a).finally(end); };
+  const send = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.send = function (...a) {
+    const end = up(); this.addEventListener('loadend', end); return send.apply(this, a);
+  };
+})();"""
+
+
+# Playwright starts its browser in a process group of its own, which a kill of the runner's group cannot reach. This file,
+# loaded into Playwright's Node driver, keeps the browser in the driver's group (the runner's), so that kill takes it too.
+_KEEP_IN_GROUP = str(Path(__file__).resolve().parents[1] / "browser" / "keep_in_group.js")
+RUNNER_PID_FILE = "runner.pid"
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _reap_browsers_of_dead_runners() -> int:
+    """Kill any browser still running from a profile whose runner (the pid it wrote) is no longer alive, and remove that
+    profile. Belt and braces for a browser that got out of the runner's process group: a restarted runner starts clean."""
+    import shutil
+    import signal
+    import subprocess
+
+    from tanishi.browser.session import browser_home
+
+    dead: list[Path] = []
+    try:
+        for prof in browser_home().glob("profile-*"):
+            try:
+                pid = int((prof / RUNNER_PID_FILE).read_text().strip())
+            except (OSError, ValueError):
+                continue
+            if pid != os.getpid() and not _pid_alive(pid):
+                dead.append(prof)
+    except OSError:
+        return 0
+    if not dead:
+        return 0
+    try:
+        out = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True, timeout=10, check=False).stdout
+    except (OSError, subprocess.SubprocessError):
+        return 0
+    killed = 0
+    for line in out.splitlines():
+        parts = line.strip().split(None, 1)
+        if len(parts) == 2 and parts[0].isdigit() and any(str(p) in parts[1] for p in dead):
+            try:
+                os.kill(int(parts[0]), signal.SIGKILL)
+                killed += 1
+            except OSError:
+                pass
+    for prof in dead:
+        shutil.rmtree(prof, ignore_errors=True)
+    return killed
+
+
 class _WardenedOrigins(frozenset):
     """The origins a page may reach: those the objective names AND that the Warden allows. The objective's text can
     name a service the Warden denies (the browser must not become a way round that), so every request, form post or
@@ -508,6 +586,78 @@ class _WardenedOrigins(frozenset):
             return False
 
 
+class _GuardProxy:
+    """The browser's only way to the network: a loopback HTTP proxy that forwards a request only to an origin the
+    objective names AND the Warden allows (asked each time), and never follows a redirect (the browser does, and its next
+    hop comes back here). No CONNECT, no https: a request to anything else is refused with 403."""
+
+    HOP = frozenset({"connection", "proxy-connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade",
+           "proxy-authorization", "proxy-authenticate"})
+
+    def __init__(self, allowed: Any) -> None:
+        import http.client
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        outer = self
+
+        class H(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.0"
+
+            def log_message(self, *a: Any) -> None:
+                pass
+
+            def _deny(self) -> None:
+                self.send_response(403)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def _go(self) -> None:
+                url = self.path
+                try:
+                    if not url.startswith("http://") or not origin_rules.is_allowed(url, allowed):
+                        return self._deny()
+                    u = urllib.parse.urlsplit(url)
+                    n = int(self.headers.get("Content-Length") or 0)
+                    body = self.rfile.read(n) if n else None
+                    headers = {k: v for k, v in self.headers.items() if k.lower() not in outer.HOP}
+                    conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=30)
+                    conn.request(self.command, (u.path or "/") + (f"?{u.query}" if u.query else ""), body, headers)
+                    r = conn.getresponse()
+                    data = r.read()
+                    self.send_response(r.status, r.reason)
+                    for k, v in r.getheaders():
+                        if k.lower() not in outer.HOP and k.lower() != "content-length":
+                            self.send_header(k, v)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    conn.close()
+                except Exception:  # noqa: BLE001 - whatever went wrong, nothing else goes out
+                    try:
+                        self._deny()
+                    except Exception:  # noqa: BLE001, S110
+                        pass
+
+            do_GET = do_POST = do_PUT = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = _go
+
+            def do_CONNECT(self) -> None:
+                self._deny()
+
+        self._srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self._srv.daemon_threads = True
+        self.port = self._srv.server_address[1]
+        threading.Thread(target=self._srv.serve_forever, daemon=True, name="tanishi-guard-proxy").start()
+
+    def stop(self) -> None:
+        try:
+            self._srv.shutdown()
+            self._srv.server_close()
+        except Exception:  # noqa: BLE001, S110
+            pass
+
+
+
 class ReadingSession(BrowserSession):
     """F15's session (fresh profile, request guard, no dialogs), with two more operations: read a rendered page, and
     fill and submit a form. Only origins the Warden allows are reachable, including from the page's own forms."""
@@ -516,14 +666,71 @@ class ReadingSession(BrowserSession):
     # network goes to a dead proxy, loopback included, so what it loads by itself (speculation-rule prefetch and
     # prerender: no flag turns them off, and the route never sees them) reaches nothing: not the partner the Warden
     # denies, and not any other 127.0.0.1 port. The Chromium sandbox (F15, D45) stays on.
-    EXTRA_LAUNCH_ARGS = ("--proxy-server=http://127.0.0.1:9", "--proxy-bypass-list=<-loopback>")
+    # Round 4: Chromium sends its own requests (so a site sees a real browser's Sec-Fetch-* headers), but only through
+    # `_GuardProxy`, which puts every request, speculation prefetch included, to the same origin check and Warden.
+    BROWSER_SENDS = True
 
     def __init__(self, allowed_origins: list[str]) -> None:
         super().__init__(allowed_origins)
         self.allowed = _WardenedOrigins(self.allowed)
 
+    def _profile_ready(self) -> None:
+        try:
+            (self.profile / RUNNER_PID_FILE).write_text(str(os.getpid()))  # before the browser exists
+        except OSError:
+            pass
+
+    async def _serialised(self, coro_fn, *args) -> Any:
+        """One operation at a time, and the browser is closed when it is done. An idle Chromium is a dozen processes that
+        take their time to die when the runner is killed; with none open between operations, a kill after a write to an
+        external service (or any moment the runner is not reading a page) leaves nothing to wait for."""
+        assert self._lock is not None
+        async with self._lock:
+            try:
+                return await coro_fn(*args)
+            finally:
+                await self._teardown()
+
+    def _start_proxy(self) -> None:
+        if getattr(self, "_proxy", None) is None:
+            self._proxy = _GuardProxy(self.allowed)
+        self.EXTRA_LAUNCH_ARGS = (f"--proxy-server=http://127.0.0.1:{self._proxy.port}", "--proxy-bypass-list=<-loopback>")
+
+    def close(self) -> None:
+        super().close()
+        proxy, self._proxy = getattr(self, "_proxy", None), None
+        if proxy is not None:
+            proxy.stop()
+
+    async def _ensure(self) -> None:
+        launching = self._page is None or self._page.is_closed() or self._ctx is None
+        if launching:
+            _reap_browsers_of_dead_runners()
+            self._start_proxy()
+            previous = os.environ.get("NODE_OPTIONS")
+            os.environ["NODE_OPTIONS"] = ((previous + " ") if previous else "") + f"--require {_KEEP_IN_GROUP}"
+        try:
+            await super()._ensure()
+        finally:
+            if launching:
+                if previous is None:
+                    os.environ.pop("NODE_OPTIONS", None)
+                else:
+                    os.environ["NODE_OPTIONS"] = previous
+        ctx = self._ctx
+        if ctx is not None and getattr(ctx, "_tanishi_pending_probe", None) is None:
+            await ctx.add_init_script(_PENDING_PROBE)
+            ctx._tanishi_pending_probe = True
+            for pg in ctx.pages:  # the first page was opened before the script was added
+                try:
+                    await pg.evaluate(_PENDING_PROBE)
+                except Exception:  # noqa: BLE001, S110
+                    pass
+
     async def _settled_text(self) -> str:
-        """The body text once the page's scripts have stopped changing it (bounded)."""
+        """The body text once the page's own scripts are done with it: no timer of a few seconds or less is waiting, no
+        fetch or XHR is in flight, and the text has stopped changing (bounded). A page that renders its data after a
+        short delay or a slow API call is read after it has rendered, not while it still shows 'Loading'."""
         deadline = time.monotonic() + RENDER_WAIT_S
         last, same = None, 0
         while True:
@@ -531,9 +738,13 @@ class ReadingSession(BrowserSession):
                 text = await self._page.locator("body").inner_text(timeout=2000)
             except Exception:  # noqa: BLE001 - mid-navigation
                 text = ""
-            same = same + 1 if text == last and text else 0
+            try:
+                pending = int(await self._page.evaluate("() => (window.__tanishiPending || 0)"))
+            except Exception:  # noqa: BLE001 - mid-navigation
+                pending = 1
+            same = same + 1 if (text == last and text and pending == 0) else 0
             last = text
-            if same >= 2 or time.monotonic() >= deadline:
+            if same >= 3 or time.monotonic() >= deadline:
                 return text or ""
             await asyncio.sleep(0.25)
 
