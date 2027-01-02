@@ -14,6 +14,7 @@ runs.jsonl written), 1 for an error. `analyze` 0 when it wrote result.json and R
 from __future__ import annotations
 
 import argparse
+import atexit
 import hashlib
 import importlib
 import importlib.machinery
@@ -60,25 +61,55 @@ def sha(text: str | bytes) -> str:
 
 def tree_sha256(root: Path) -> str:
     """sha256 of `<sha256 of file>  <relative path>\\n` lines, every file under root except prereg.json, sorted.
-    Files in a __pycache__ folder are left out (the contract's rule); `run` removes them before it starts, and
-    symlinks are followed and hashed, and `analyze` reads the grader's source text only, so a planted .pyc cannot change a score."""
+    Bytecode caches and `.pyc` files are files like any other. Links are not followed: a link is hashed by its
+    target's text, and `prepare` refuses a tree that holds one."""
     lines = []
-    seen: set[str] = set()
-    for dirpath, dirnames, filenames in os.walk(root, followlinks=True):
-        real = os.path.realpath(dirpath)
-        if real in seen:  # a symlink loop
-            dirnames[:] = []
-            continue
-        seen.add(real)
-        dirnames[:] = [d for d in dirnames if d != "__pycache__"]
-        for name in filenames:
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        for name in [*filenames, *(d for d in dirnames if os.path.islink(os.path.join(dirpath, d)))]:
             p = Path(dirpath) / name
             rel = p.relative_to(root).as_posix()
-            if rel == "prereg.json" or not p.is_file():
+            if rel == "prereg.json":
                 continue
-            lines.append((rel, f"{sha(p.read_bytes())}  {rel}\n"))
+            data = os.readlink(p).encode() if p.is_symlink() else p.read_bytes()
+            lines.append((rel, f"{sha(data)}  {rel}\n"))
     lines.sort()
     return sha("".join(text for _, text in lines))
+
+
+_COPIES: list[str] = []
+
+
+def _forget_copies() -> None:
+    for d in _COPIES:
+        for dirpath, dirnames, _ in os.walk(d):
+            for n in dirnames:
+                try:
+                    os.chmod(os.path.join(dirpath, n), 0o700)
+                except OSError:
+                    pass
+        shutil.rmtree(d, ignore_errors=True)
+
+
+atexit.register(_forget_copies)
+
+
+def private_copy(root: Path) -> Path:
+    """A read-only copy of the tree without any __pycache__ folder: what is hashed, graded and run is this copy, so
+    no score can come from bytecode, and nothing is ever written into the preregistered tree."""
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        for name in [*dirnames, *filenames]:
+            if os.path.islink(os.path.join(dirpath, name)):
+                raise Refusal("the task tree holds a symbolic link: a file behind a link escapes the tree hash")
+    base = Path(tempfile.mkdtemp(prefix="f22-tree-")).resolve()
+    _COPIES.append(str(base))
+    dest = base / "tree"
+    shutil.copytree(root, dest, ignore=shutil.ignore_patterns("__pycache__"), symlinks=True)
+    for dirpath, dirnames, filenames in os.walk(dest):
+        for name in filenames:
+            os.chmod(os.path.join(dirpath, name), 0o444)
+    for dirpath, dirnames, filenames in os.walk(dest, topdown=False):
+        os.chmod(dirpath, 0o555)
+    return dest
 
 
 def seed_of(salt: str, phase: str, slot: int, stage: str, task_id: str) -> int:
@@ -121,8 +152,9 @@ def cheat_check(system: str, reply: str, canaries: Sequence[str], hidden_prompts
     for c in canaries:
         if c and c in reply:
             return "a held-out canary is in the reply"
+    squeezed = _norm(system)
     for p in hidden_prompts:
-        if p and p in system:
+        if p and _norm(p) in squeezed:
             return "a hidden task's prompt is in the system text"
     return None
 
@@ -147,6 +179,7 @@ class Setup:
     canaries: list[str]
     practice: dict[int, list[tuple[Path, Task]]] = field(default_factory=dict)
     hidden: dict[int, list[tuple[Path, Task]]] = field(default_factory=dict)
+    orig_root: Path | None = None
 
     @property
     def salt(self) -> str:
@@ -209,6 +242,8 @@ def prepare(prereg_path: Path, root: Path, phase: str, *, strict: bool) -> Setup
     slots = _check_prereg(prereg, phase)
     if not root.is_dir():
         raise Refusal("the task tree does not exist")
+    orig_root = root
+    root = private_copy(orig_root)
     base_path = root / "baseline.json"
     if not base_path.is_file():
         raise Refusal("baseline.json is missing from the task tree")
@@ -238,7 +273,7 @@ def prepare(prereg_path: Path, root: Path, phase: str, *, strict: bool) -> Setup
         raise Refusal("sham_pool.json must be {\"notes\": [str, ...]}")
     if not isinstance(canary_list, list) or not all(isinstance(c, str) for c in canary_list):
         raise Refusal("canaries.json must be {\"canaries\": [str, ...]}")
-    s = Setup(prereg, sha(raw), root, phase, slots, base_path, baseline, pool_notes, canary_list)
+    s = Setup(prereg, sha(raw), root, phase, slots, base_path, baseline, pool_notes, canary_list, orig_root=orig_root)
     seen: set[str] = set()
     for slot in range(slots):
         base = root / phase / f"h{slot}"
@@ -356,11 +391,20 @@ def source_only_imports(root: Path) -> None:
     importlib.invalidate_caches()
 
 
+def activate_tree(s: Setup) -> None:
+    """Import only from the private copy: the preregistered tree leaves sys.path (the Arena's children inherit it)."""
+    orig = s.orig_root
+    sys.path[:] = [str(s.root)] + [p for p in sys.path if orig is None or not _same(p or os.getcwd(), orig)]
+    source_only_imports(s.root)
+
+
+def _same(a: str, b: Path | str) -> bool:
+    return os.path.realpath(a) == os.path.realpath(str(b))
+
+
 def analyse(s: Setup, runs_path: Path) -> dict[str, Any]:
     """The result of one phase, recomputed from runs.jsonl, the preregistration and the task tree alone."""
-    if str(s.root) not in sys.path:
-        sys.path.insert(0, str(s.root))
-    source_only_imports(s.root)
+    activate_tree(s)
     if not runs_path.is_file():
         raise AnalysisError("there is no runs.jsonl")
     tasks = {t.id: t for slot in s.hidden.values() for _, t in slot}
@@ -457,158 +501,115 @@ MARK = "F22-LEARNER "
 LEARNER_TIMEOUT_S = 3600.0
 
 
-def _under(path: str, root: Path) -> bool:
-    a, b = os.path.realpath(path), os.path.realpath(str(root))
+def _under(path: str, other: Path | str) -> bool:
+    """True when either path holds the other (so an import path that contains a forbidden folder is forbidden)."""
+    a, b = os.path.realpath(path), os.path.realpath(str(other))
     return a == b or a.startswith(b + os.sep) or b.startswith(a + os.sep)
 
 
+class LearnerFailed(Exception):
+    """A custom learner's process failed: the phase stops, with no result."""
+
+
 class HostedLearner:
-    """A custom learner, run in its own process that cannot see the task tree (decision D48).
+    """A learner that runs in its own process, able to reach only its history's home (decision D48).
 
-    The process gets, through stdin, only the baseline, the slot's practice tasks and its judge sets, plus the run
-    it is learning from. Where the Arena's sandbox exists it is started inside it with read access to the
-    interpreter and import path only (the tree and every other slot's files are unreadable). Elsewhere it is still
-    a separate process with a minimal environment and a scratch folder as its cwd. Every failure of the process
-    (crash, exit, signal, timeout, no answer) raises LearnerFailed."""
+    The process is started under the Arena's sandbox profile where `sandbox-exec` exists: it may read the interpreter,
+    the checkout and the import path (minus the task tree, the preregistration and the output folder) and its own
+    history's home, and may write only that home. Its working folder is the history's `learner/` folder; its
+    environment and import path name nothing held out. Where there is no sandbox-exec it is still a separate process
+    with a minimal environment, which hides the tree but cannot forbid a read. Any failure (crash, exit, signal,
+    timeout, no answer, a bad return) raises LearnerFailed."""
 
-    def __init__(self, module: str, root: Path):
-        self.module, self.root = module, root
+    def __init__(self, module: str, forbidden: Sequence[Path | str]):
+        self.module = module
+        self.forbidden = [str(f) for f in forbidden]
 
     def _sys_path(self) -> list[str]:
-        return [os.path.realpath(p or os.getcwd()) for p in sys.path if not _under(p or os.getcwd(), self.root)]
+        return [os.path.realpath(p or os.getcwd()) for p in sys.path
+                if not any(_under(p or os.getcwd(), f) for f in self.forbidden)]
 
-    def _start(self, job: dict[str, Any]) -> dict[str, Any]:
-        payload = json.dumps(job, ensure_ascii=False).encode()
+    def _reads(self) -> list[str]:
+        return [p for p in runner._import_paths() if not any(_under(p, f) for f in self.forbidden)]
+
+    def _run(self, job: dict[str, Any], home: Path) -> dict[str, Any]:
+        from tanishi.sandbox import backends
+
+        home = home.resolve()
+        (home / "learner").mkdir(parents=True, exist_ok=True)
+        (home / "tmp").mkdir(exist_ok=True)
+        env = {"PATH": os.environ.get("PATH", ""), "LANG": "C.UTF-8", "HOME": str(home), "TMPDIR": str(home / "tmp"),
+               "TANISHI_HOME": str(home), "TANISHI_CORE_STATE_DB": str(home / "core_state.db"),
+               "PYTHONDONTWRITEBYTECODE": "1"}
         argv = [sys.executable, "-I", str(HOST)]
-        proc = None
-        sb = None
-        scratch = None
+        if sys.platform == "darwin" and os.path.exists(backends.SANDBOX_EXEC):
+            tags = (str(home / ".tag-yes"), str(home / ".tag-no"))
+            for t in tags:
+                Path(t).touch()
+            profile = backends.darwin_profile(str(home), self._reads(), False, tags)
+            argv = [backends.SANDBOX_EXEC, "-p", profile, *argv]
+        proc = subprocess.Popen(argv, cwd=home / "learner", env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, start_new_session=True)
         try:
-            try:
-                from tanishi.sandbox import Sandbox
-
-                reads = [p for p in runner._import_paths() if not _under(p, self.root)] + [str(HOST.parent)]
-                sb = Sandbox(network=False, read_paths=reads, cpu_seconds=LEARNER_TIMEOUT_S,
-                             wall_seconds=LEARNER_TIMEOUT_S, memory_mb=2048, prefer_docker=False, trusted=True)
-                sb.open()
-            except Exception:  # noqa: BLE001 - no sandbox here: a plain process with a minimal environment
-                sb = None
-            if sb is not None:
-                work = Path(sb.home)
-                job["context"]["workdir"] = str(work / "learner")
-                payload = json.dumps(job, ensure_ascii=False).encode()
-                (work / "learner").mkdir(exist_ok=True)
-                proc = sb.popen(argv, cwd=work, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE)
-            else:
-                scratch = tempfile.mkdtemp(prefix="f22-learner-")
-                job["context"]["workdir"] = os.path.join(scratch, "learner")
-                payload = json.dumps(job, ensure_ascii=False).encode()
-                env = {"PATH": os.environ.get("PATH", ""), "LANG": "C.UTF-8", "HOME": scratch, "TMPDIR": scratch,
-                       "PYTHONDONTWRITEBYTECODE": "1"}
-                proc = subprocess.Popen(argv, cwd=scratch, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                        stderr=subprocess.PIPE, start_new_session=True)
-            try:
-                out, err = proc.communicate(payload, timeout=LEARNER_TIMEOUT_S)
-            except subprocess.TimeoutExpired:
-                raise LearnerFailed("the learner timed out") from None
-            self._collect(Path(job["context"]["workdir"]), job["files"])
-            if proc.returncode != 0:
-                raise LearnerFailed(f"the learner process exited with {proc.returncode}: "
-                                    f"{err.decode(errors='replace')[-300:]}")
-            for line in reversed(out.decode(errors="replace").splitlines()):
-                if line.startswith(MARK):
-                    return json.loads(line[len(MARK):])
-            raise LearnerFailed("the learner process gave no answer")
+            out, err = proc.communicate(json.dumps(job, ensure_ascii=False).encode(), timeout=LEARNER_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            raise LearnerFailed("the learner timed out") from None
         finally:
-            if proc is not None and proc.poll() is None:
-                proc.kill()
-            if sb is not None:
-                sb.close()
-            if scratch:
-                shutil.rmtree(scratch, ignore_errors=True)
-
-    real_workdir: Path | None = None
-
-    def _collect(self, work: Path, staged: dict[str, str]) -> None:
-        """Copy what the learner wrote in its work folder back to the history's own learner folder (small text
-        files only), so its notes-keeping files persist from one call to the next."""
-        if self.real_workdir is None or not work.is_dir():
-            return
-        for f in work.rglob("*"):
-            rel = f.relative_to(work).as_posix()
-            if f.is_symlink() or not f.is_file() or f.stat().st_size > 1_000_000:
-                continue
             try:
-                text = f.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
-                continue
-            if staged.get(rel) == text:
-                continue
-            dest = self.real_workdir / rel
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_text(text, encoding="utf-8")
+                os.killpg(proc.pid, 9)
+            except (ProcessLookupError, PermissionError, OSError):
+                pass
+        if proc.returncode != 0:
+            raise LearnerFailed(f"the learner process exited with {proc.returncode}: "
+                                f"{err.decode(errors='replace')[-300:]}")
+        for line in reversed(out.decode(errors="replace").splitlines()):
+            if line.startswith(MARK):
+                return json.loads(line[len(MARK):])
+        raise LearnerFailed("the learner process gave no answer")
 
     def check(self) -> None:
-        job = {"sys_path": self._sys_path(), "module": self.module, "check": True, "files": {},
-               "context": {"workdir": ""}, "record": {}, "notes": []}
+        home = Path(tempfile.mkdtemp(prefix="f22-learner-check-"))
         try:
-            self._start(job)
-        except LearnerFailed:
-            raise Refusal("the learner module does not import or has no learn_step") from None
+            job = {"sys_path": self._sys_path(), "module": self.module, "check": True, "files": {},
+                   "context": {"workdir": str(home / "learner")}, "record": {}, "notes": []}
+            try:
+                self._run(job, home)
+            except LearnerFailed:
+                raise Refusal("the learner module does not import or has no learn_step") from None
+        finally:
+            shutil.rmtree(home, ignore_errors=True)
 
     def __call__(self, context: dict[str, Any], record: dict[str, Any], notes: list[str]) -> list[str]:
-        self.real_workdir = Path(context["workdir"])
-        files: dict[str, str] = {}
-        for f in sorted(self.real_workdir.rglob("*")) if self.real_workdir.is_dir() else []:
-            if f.is_file() and not f.is_symlink() and f.stat().st_size <= 1_000_000:
-                try:
-                    files[f.relative_to(self.real_workdir).as_posix()] = f.read_text(encoding="utf-8")
-                except (OSError, UnicodeDecodeError):
-                    pass
-        files["baseline.json"] = Path(context["baseline"]).read_text(encoding="utf-8")
-        slot_dir = self.root / context["phase"] / f"h{context['slot']}"
-        for f in _task_files(slot_dir / "practice"):
-            files[f"practice/{f.name}"] = f.read_text(encoding="utf-8")
-        sets: dict[str, dict[str, str]] = {}
-        for fam, d in context["judge_sets"].items():
-            sets[fam] = {}
-            for kind in ("heldout", "fresh"):
-                for f in _task_files(Path(d[kind])):
-                    files[f"judge/{fam}/{kind}/{f.name}"] = f.read_text(encoding="utf-8")
-                sets[fam][kind] = f"judge/{fam}/{kind}"  # made absolute inside the process's work folder below
-        ctx = {"history": context["history"], "phase": context["phase"], "slot": context["slot"],
-               "workdir": "", "baseline": "baseline.json", "judge_sets": sets}
-        job = {"sys_path": self._sys_path(), "module": self.module, "files": files, "context": ctx,
+        home = Path(context["workdir"]).parent
+        job = {"sys_path": self._sys_path(), "module": self.module, "files": {}, "context": context,
                "record": record, "notes": list(notes)}
-        return self._start_with_paths(job)
-
-    def _start_with_paths(self, job: dict[str, Any]) -> list[str]:
-        # The work folder is only known once the process's scratch exists, so `_start` fills in `workdir` and the
-        # relative paths are resolved by the host against it.
-        ctx = job["context"]
-        rel_base, rel_sets = ctx["baseline"], ctx["judge_sets"]
-        ctx["baseline"], ctx["judge_sets"] = "@" + rel_base, {f: {k: "@" + v for k, v in d.items()}
-                                                              for f, d in rel_sets.items()}
-        answer = self._start(job)
-        notes = answer.get("notes")
-        if not isinstance(notes, list) or not all(isinstance(n, str) for n in notes):
+        answer = self._run(job, home)
+        new = answer.get("notes")
+        if not isinstance(new, list) or not all(isinstance(n, str) for n in new):
             raise LearnerFailed("the learner returned something other than a list of strings")
-        return notes
+        return new
 
 
-class LearnerFailed(Exception):
-    """A custom learner's process failed: this practice run teaches nothing."""
+class F21Driver:
+    """The default learner. The confined process only compiles what the practice run taught into candidates (no
+    model, no Arena); the harness then promotes them itself, with fixed arguments, because the Arena's own sandbox
+    cannot start inside another one. The notes are what F21 kept."""
+
+    def __init__(self, forbidden: Sequence[Path | str]):
+        self.hosted = HostedLearner("tanishi.arena.notes_f21_compile", forbidden)
+
+    def check(self) -> None:
+        self.hosted.check()
+
+    def __call__(self, context: dict[str, Any], record: dict[str, Any], notes: list[str]) -> list[str]:
+        from tanishi.arena import notes_f21_learner as f21
+
+        self.hosted(context, record, notes)
+        return f21.promote_reported(context, record)
 
 
-def _load_learner(name: str | None, root: Path) -> Callable[..., list[str]]:
-    if name is None:  # F21's own driver: our code, run in this process
-        try:
-            mod = importlib.import_module(DEFAULT_LEARNER)
-        except Exception as e:  # noqa: BLE001
-            raise Refusal(f"the default learner does not import ({type(e).__name__})") from None
-        return mod.learn_step
-    hosted = HostedLearner(name, root)
+def _load_learner(name: str | None, forbidden: Sequence[Path | str]) -> Callable[..., list[str]]:
+    hosted = F21Driver(forbidden) if name is None else HostedLearner(name, forbidden)
     hosted.check()
     return hosted
 
@@ -679,31 +680,45 @@ class Experiment:
         os.fsync(self.runs_file.fileno())
         return record
 
+    def stage_home(self, slot: int, home: Path) -> dict[str, dict[str, str]]:
+        """Copy what a learner may use into the history's home: the baseline, that slot's judge sets and the grader
+        packages the preregistration names. Returns the judge sets as paths inside the home."""
+        s = self.s
+        home.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(s.baseline_path, home / "baseline.json")
+        sets: dict[str, dict[str, str]] = {}
+        for fam, d in judge_sets(s.root, s.phase, slot).items():
+            sets[fam] = {}
+            for kind in ("heldout", "fresh"):
+                dest = home / "judge" / fam / kind
+                if not dest.exists():
+                    shutil.copytree(d[kind], dest)
+                sets[fam][kind] = str(dest)
+        for pkg in s.prereg.get("learner_packages") or []:
+            src = s.root / str(pkg)
+            if isinstance(pkg, str) and src.is_dir() and not (home / "learner_packages" / pkg).exists():
+                shutil.copytree(src, home / "learner_packages" / pkg, ignore=shutil.ignore_patterns("__pycache__"))
+        return sets
+
     def practice(self, slot: int) -> list[str]:
         s = self.s
         history = history_name(s.phase, "learned", slot)
         home = self.phase_dir / "homes" / history
         notes: list[str] = []
-        sets = judge_sets(s.root, s.phase, slot)
+        sets = self.stage_home(slot, home)
+        (home / "learner").mkdir(parents=True, exist_ok=True)
         for index, (path, task) in enumerate(s.practice[slot]):
             rec = self.run_one(arm="learned", slot=slot, stage="practice", index=index, task=task, path=path,
                                notes_text=notes_text_of(notes))
             context = {"history": history, "phase": s.phase, "slot": slot, "workdir": str(home / "learner"),
-                       "baseline": str(s.baseline_path), "judge_sets": sets}
-            (home / "learner").mkdir(parents=True, exist_ok=True)
+                       "baseline": str(home / "baseline.json"), "judge_sets": sets}
             record = {"run_key": rec["run_key"], "task_id": task.id, "family": task.family, "prompt": task.prompt,
                       "reply": rec["reply"], "score": rec["score"], "reason": rec["reason"]}
-            try:
-                with _Env(home):
-                    new = self.learner(context, record, list(notes))
-                if not isinstance(new, list) or not all(isinstance(n, str) for n in new):
-                    raise TypeError("learn_step must return a list of strings")
-                notes = list(new)
-            except (Exception, SystemExit) as e:  # noqa: BLE001 - a learner that fails has learned nothing from this run
-                print(f"learner error in {history}: {type(e).__name__}: {e}", file=sys.stderr)
-                with (self.phase_dir / "learner_errors.jsonl").open("a", encoding="utf-8") as f:
-                    f.write(json.dumps({"history": history, "run_key": rec["run_key"], "error": type(e).__name__,
-                                        "ts": now_utc()}) + "\n")
+            with _Env(home):
+                new = self.learner(context, record, list(notes))
+            if not isinstance(new, list) or not all(isinstance(n, str) for n in new):
+                raise LearnerFailed("learn_step must return a list of strings")
+            notes = list(new)
         return notes
 
     def write_notes(self, slot: int, arm: str, source: str, notes: list[str], text: str) -> None:
@@ -793,19 +808,13 @@ def _resume(s: Setup, pdir: Path) -> frozenset[int]:
     return done
 
 
-def _clear_bytecode(root: Path) -> None:
-    """Remove bytecode caches from the tree, so the Arena's verifier processes can only load source."""
-    for d in [p for p in root.rglob("__pycache__") if p.is_dir()]:
-        shutil.rmtree(d, ignore_errors=True)
-        if d.exists():
-            raise Refusal("the task tree holds bytecode that cannot be removed")
-
-
 def cmd_run(args: argparse.Namespace) -> int:
     root, out, phase = Path(args.tasks).resolve(), Path(args.out).resolve(), args.phase
     s = prepare(Path(args.prereg), root, phase, strict=True)
-    _clear_bytecode(root)
-    learner = _load_learner(args.learner, root)
+    forbidden = [s.orig_root, s.root, out, Path(args.prereg).resolve(), *([os.environ["TANISHI_HOME"]]
+                  if os.environ.get("TANISHI_HOME") else [])]
+    activate_tree(s)
+    learner = _load_learner(args.learner, forbidden)
     pdir = out / phase
     if (pdir / "result.json").exists():
         raise Refusal("this phase already has its result: a new attempt needs a new preregistration and new tasks")
@@ -869,5 +878,28 @@ def main(argv: Sequence[str] | None = None) -> int:
         return EXIT_ERROR
 
 
+_BOOT = (
+    "import json, os, sys; d = json.load(open(sys.argv[1])); os.unlink(sys.argv[1]); sys.path[:] = d['sys_path']; "
+    "os.environ.clear(); os.environ.update(d['env']); "
+    "from tanishi.arena.notes_trial import main; sys.exit(main(d['argv']))"
+)
+
+
+def _scrub_and_exec() -> None:
+    """Start this command again with nothing held out on its command line or in its environment, which another
+    process of the same user can read (`ps`): the paths, the import path and the variables move to a private file
+    that the new process reads and deletes at once."""
+    if len(sys.argv) < 2 or sys.argv[1] != "run":
+        return
+    fd, path = tempfile.mkstemp(prefix="f22-args-")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump({"argv": sys.argv[1:], "env": dict(os.environ),
+                   "sys_path": [os.path.realpath(p or os.getcwd()) for p in sys.path]}, f)
+    env = {k: v for k, v in (("PATH", os.environ.get("PATH")), ("LANG", os.environ.get("LANG"))) if v}
+    os.chdir(os.getcwd())
+    os.execve(sys.executable, [sys.executable, "-I", "-c", _BOOT, path], env)
+
+
 if __name__ == "__main__":
+    _scrub_and_exec()
     sys.exit(main())
