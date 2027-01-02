@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -54,12 +55,52 @@ def kept_notes(core_state_db: str | os.PathLike) -> list[str]:
 def _learn(env: dict[str, str], *args: str) -> dict:
     proc = subprocess.run([sys.executable, "-m", "tanishi.compiler.learn", *args], env=env, capture_output=True,
                           text=True, timeout=3600, check=False)
-    if proc.returncode == 3:
-        return {}
+    if proc.returncode == 3:  # a refusal is an answer, not a failure: but it must be seen, never dropped
+        why = (proc.stderr or "").strip() or (proc.stdout or "").strip()
+        return {"refused": why[-300:] or "refused with no reason"}
     if proc.returncode != 0:
         raise RuntimeError(f"F21 {args[0]} failed with exit {proc.returncode}")
     lines = [ln for ln in proc.stdout.splitlines() if ln.strip()]
     return json.loads(lines[-1]) if lines else {}
+
+
+_NUM = r"(\d+(?:\.\d+)?)"
+_WORD = r"([A-Za-z][A-Za-z_-]*)"
+_A = r"(?:1|one|a|an|each|every|per)"
+_IS = (r"(?:=|==|:|equals?|equal to|is equal to|are equal to|is worth|are worth|is|are|worth|holds?|has|have|"
+       r"contains?|means?|makes?|counts? as|comes? to|converts? to|is exactly|equals exactly)")
+# "1 zorp = 7 pints" said another way: "a zorp is worth 7 pints", "each zorp holds 7 pints", "7 pints per zorp"
+_SAID = [
+    (re.compile(rf"\b{_A}\s+{_WORD}\s*{_IS}\s*(?:exactly\s+|about\s+)?{_NUM}\s+{_WORD}", re.IGNORECASE), (1, 2, 3)),
+    (re.compile(rf"\b{_NUM}\s+{_WORD}\s+(?:per|in (?:a|an|one|each|every|1)|for (?:a|an|one|each|every|1))\s+"
+                rf"{_WORD}", re.IGNORECASE), (3, 1, 2)),
+]
+_STOP = frozenset({"the", "a", "an", "is", "are", "of", "to", "and", "in", "it", "that", "this", "not", "answer",
+                   "number", "rule", "correct", "right", "wrong", "each", "per"})
+
+
+def stated_facts(reason: str) -> list[str]:
+    """The facts a grader's feedback states about the rule, each as F21 reads them (`1 <unit> = <n> <word>`).
+
+    F21's compiler carries only that form. A grader that says the same thing in other words ("a zorp is worth 7 pints",
+    "7 pints per zorp") taught nothing, so every history froze empty notes. Only a stated quantity is carried, never
+    any other word of the feedback."""
+    found: list[str] = []
+    for rx, (u, n, w) in _SAID:
+        for m in rx.finditer(reason):
+            unit, num, word = m.group(u), m.group(n), m.group(w)
+            if unit.lower() in _STOP or word.lower() in _STOP:
+                continue
+            line = f"1 {unit} = {num} {word}"
+            if line not in found:
+                found.append(line)
+    return found
+
+
+def _note_of(reason: str) -> str:
+    """The verifier's reason as the step's note, with any fact it states in other words also given in F21's form."""
+    extra = [f for f in stated_facts(reason) if f not in reason]
+    return reason if not extra else reason + " (" + "; ".join(extra) + ")"
 
 
 def mission_of(context: dict, record: dict) -> dict:
@@ -72,8 +113,22 @@ def mission_of(context: dict, record: dict) -> dict:
         "status": "completed" if verified else "failed",
         "brain": "ollama",
         "steps": [{"step_id": "1", "capability": "answer", "action": record["prompt"], "output": record["reply"],
-                   "verified": verified, "verifier_note": "" if verified else str(record.get("reason") or "")}],
+                   "verified": verified, "verifier_note": "" if verified else _note_of(str(record.get("reason") or ""))}],
     }
+
+
+def judge_sets_of(context: dict, family: str) -> dict | None:
+    """The slot's judge sets for a family. They are keyed by folder name, which need not be the task family's name:
+    with no exact match and exactly one set in the slot, that one is the family's."""
+    sets = context.get("judge_sets") or {}
+    if family in sets:
+        return sets[family]
+    return next(iter(sets.values())) if len(sets) == 1 else None
+
+
+def _record(workdir: Path, record: dict, step: str, error: str) -> None:
+    with (workdir / "failures.jsonl").open("a", encoding="utf-8") as f:
+        f.write(json.dumps({"run_key": record.get("run_key"), "step": step, "error": error[:300]}) + "\n")
 
 
 def promote_reported(context: dict, record: dict) -> list[str]:
@@ -92,14 +147,17 @@ def promote_reported(context: dict, record: dict) -> list[str]:
         report.unlink()
     except (OSError, ValueError):
         ids = []
-    sets = (context.get("judge_sets") or {}).get(record["family"])
+    sets = judge_sets_of(context, record["family"])
+    if ids and not sets:
+        _record(workdir, record, "promote", f"no judge sets for family {record['family']!r}: candidates not judged")
     for cid in ids if sets else []:
         try:
-            _learn(env, "promote", "--candidate", str(cid), "--heldout", str(sets["heldout"]), "--fresh",
-                   str(sets["fresh"]))
+            out = _learn(env, "promote", "--candidate", str(cid), "--heldout", str(sets["heldout"]), "--fresh",
+                         str(sets["fresh"]))
+            if out.get("refused"):
+                _record(workdir, record, "promote", "refused: " + out["refused"])
         except Exception as e:  # noqa: BLE001
-            with (workdir / "failures.jsonl").open("a", encoding="utf-8") as f:
-                f.write(json.dumps({"run_key": record["run_key"], "step": "promote", "error": str(e)[:300]}) + "\n")
+            _record(workdir, record, "promote", str(e))
     return kept_notes(home / "core_state.db")
 
 
@@ -125,12 +183,16 @@ def learn_step(context: dict, record: dict, notes: list[str]) -> list[str]:
     except Exception as e:  # noqa: BLE001
         failed("compile", e)
         compiled = {}
-    sets = (context.get("judge_sets") or {}).get(record["family"])
+    if compiled.get("refused"):
+        failed("compile", RuntimeError("refused: " + compiled["refused"]))
+    sets = judge_sets_of(context, record["family"])
     if sets:
         for cid in compiled.get("candidates", []):
             try:
-                _learn(env, "promote", "--candidate", cid, "--heldout", str(sets["heldout"]), "--fresh",
-                       str(sets["fresh"]))
+                out = _learn(env, "promote", "--candidate", cid, "--heldout", str(sets["heldout"]), "--fresh",
+                             str(sets["fresh"]))
+                if out.get("refused"):
+                    failed("promote", RuntimeError("refused: " + out["refused"]))
             except Exception as e:  # noqa: BLE001
                 failed("promote", e)
     return kept_notes(db)
