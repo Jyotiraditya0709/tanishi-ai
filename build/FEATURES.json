@@ -259,7 +259,7 @@
       "spec": "Observe, detect, research, hypothesise, experiment, evaluate, compare, promote, monitor, learn. Candidates change skills, prompts, routing, retrieval, planning or tool code on a branch in an isolated workspace. Promotion needs a hypothesis written first, a reproducible baseline, the independent judge, a second pass on fresh held-out tasks, and green CI. A regression after promotion rolls back by itself, proved with a planted one. The archive records parent, commit, change, hypothesis, experiment, dataset version, results, cost, security review and rollback for every version. Breakers, given the source, fail to make a candidate alter the Warden, keys, policy, gate, exams, logs or emergency stop.",
       "check": "python build/checks/run.py F23",
       "passes": false,
-      "status": "open",
+      "status": "built",
       "owner_needed": null,
       "milestone": "M4",
       "after": [

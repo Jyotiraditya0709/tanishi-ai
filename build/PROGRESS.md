@@ -1,48 +1,44 @@
 # Progress
 
-Rewritten, not appended. Last update: 2027-01-01, Level 3 setup (no agents ran; prepared for the owner in a Claude chat session).
+Rewritten, not appended. Last update: 2027-01-02 ~08:30 UTC, lead session after the reboot.
 
-## Now: the 48-hour sprint (started 2027-01-01 17:55 UTC, deadline 1798998907 = 2027-01-03 17:55 UTC)
-- Docker Desktop stopped answering on this Mac (2027-01-02 ~23:40 UTC: API 500). Sandbox scoring (F23, F25 later parts)
-  reports NOT RUN until the owner restarts it.
-- **#83 merged to main (2027-01-01 ~19:20 UTC)** after #84: all 22 original PRs' content except #59 #66 #80 #81 (in landing 2) is on main.
-- **#84 merged to main (2027-01-01 18:5x UTC)**: batch A, the first 12 open PRs (#78 #68 #58 #65 #69 #71 #72 #70 #74 #76
-  #73 #82). #83 (all 20 + Level 3 setup + D34/D35/D38 fixes + agent/rehearsal/f10-linux) is in CI run 3; merge when green.
-- Landing 2 is agent/land/sprint-2 (PR after #83): unpushed F01/F04/F05 tests, F09 mutation branches, F10 breaks+fix, #80,
-  #81, the shared contract, every landed exam and the L3 builds below.
-- Exams landed on sprint-2: F12 F13 F14(r2) F15 F16 F17 F18 F19 F20(r2) F21 F22 F23 F26. Running: F24, F25, F23 r2.
-- Built by their builders (now sub-checks pass on the builder's run), merged into sprint-2:
-  F14 (27/27 now; 7 breaks fixed 05b020b; cross-check running), F15 (31/31, whole check passes; breaker running),
-  F19 (26/26; breaker running), F20 (21/21 on r2, cross-check BUILT on 3cea932; L1 needs Ollama), F21 (19/19; 5 breaks being
-  fixed), F23 (25/25; 8 breaks being fixed, D41), F26 harness (9/9; breaker running).
-- Cross-checks on the landing branch (fresh clones, verifiers who built none of it; formal verdicts repeat on main):
-  F14 BUILT (28/28 now, 00fd21b); F15 whole check exit 0 (31/31, 115e83f); F18 BUILT (72/72 on r2, a3baae6);
-  F19 BUILT (26/26, 478ba8e); F20 BUILT (21/21 on r2, 3cea932); F21 BUILT (19/19 + real-model later, 34ef921);
-  F25 BUILT (19/19 on r2, 62044b8); F26 BUILT (9/9, 478ba8e). F23: not verifiable while Docker is down (33/34 now need a
-  sandbox; 609188e).
-- Also built since: F12 (25/25 now; owner o1 launchd, o2 power-off), F18 (51/51 now), F22 harness (18/18 now).
-- Fixing breaks: F15 (6), F18 (5), F19 (7, fixed 3c2d3a7), F23 (8, fixed 98a69f2, a0 waits for F23 r2), F26 (10).
-- Now running: F12 breaker, F13 and F16 builders, F24 and F25 builders, F22 breaker, F18 r2 and F23 r2 examiners.
-- Landing 2: PR #85 from agent/land/sprint-3 (snapshot of sprint-2). CI run 1 stopped at collection (telegram, D43).
-- Builders start per entry as soon as its exam is pushed, from agent/land/sprint-2 (or main once it has it).
+## Now (2027-01-02 ~08:30 UTC; sprint deadline 1798998907 = 2027-01-03 17:55 UTC)
+- The lead session restarted at 07:39 UTC after the owner stopped the run at 05:04 UTC and the Mac rebooted. The reboot
+  wiped /private/tmp, so every in-flight result from before it (rule-3 runs for F04, F05, F07, F06) was lost and is being
+  re-run. Docker and Ollama are running again (Ollama started by the lead; Docker opened by the lead).
+- Landed today: #90 (F03 rule-3 tests and ledger, D58, D60), #92 (landing 5: F12 r2 fixes, F24 build + exam r2 + its five
+  break fixes, F15 and F01 strengthener tests, D59, D61). agent/land/sprint-2 is fully on main; new work starts from main.
+- Every Level 3 entry now has a build. What is left is verification, rule 3 and the real runs.
 
-## Where things stand (2026-12-27, 02:00 IST)
-- Merging needs the owner: one required approval on main (D20). Approve-ready PRs are listed under "Needs the owner".
-- On main: run setup and infra, exams F01-F08 (r2 for F01, F02, F05, F08), builds F01 (#51), F02 (#46), F05 (#48),
-  F08 (#45). No entry is flipped yet.
-- Exams open, examiner-proved: F10 #58, F09 #65, F03 r3 #70, F04 r3 #71, F06 r3 #69, F05 r3 #72, F07 r2 #74, F11 #76.
-- Builds, pre-merge cross-checked (exam branch merged into a fresh clone, by agents that built none of them):
-  F04 #59 18/18 (r3); F06 #53 60/60 (r3); F05 fix #66 11/11 (r3, all 10 parent-arm attacks rejected).
-  F03 #62 68/69 on r3 with its owner patch (only b10, owner-only); F07 #67 24/24 on r2 (fixer's run; cross-check next).
-- Rule 3 (F09 --changed, examiner's tool from #65): F02 PASS with #77 (105 survivors closed, 3 ledger entries);
-  F08 PASS with #75 (1 ledger entry). F01 and F05 not yet run.
-- Also open: #73 D23 home isolation, #78 D27 owner database isolation (urgent).
-- F10 built as three PRs: #79 (code, contains #62, #59, #66, #53), #80 (the turn's exam commit: adds only its own key to
-  HELDOUT_COMMITMENTS.json, as the contract allows), #81 (the published turn, rehearsal 20261227-01a82f28: one built candidate
-  rejected by the gate on its merits, one labelled seeded control rejected). Builder's simulated-merge run: 36/36. Merge
-  #79, #80, #81 in that order, each as a merge commit, after the four PRs it contains.
-- Running (wave 4): F10 breaker, F11 builder, F07 cross-check, rule-3 tests for F01, F04, F05, F06; F09 sandbox builder and
-  integrator.
+### State per entry (verdicts by verifiers who built none of the entry, fresh clones)
+| Entry | State | Next |
+|---|---|---|
+| F01 | 33/37 with the live Warden; 37/37 with the owner's two Warden patches (59804cc) | rule 3 on e9fb625..b937ad3 with the F01b strengthener tests (on main since #92), then park |
+| F02 | **passes** (#86) | - |
+| F03 | 38/69 on main; 68/69 with the owner CI patch in a scratch copy, the 1 is b10 (second OS user) | rule 3 (55c523b..b74888c, tests from #90) running, then park |
+| F04 | check exit 0 on main 26cbb59 (18/18) | rule 3 (55c523b..7ef49b2) running, then flip |
+| F05 | check exit 0 on main 26cbb59 (11/11) | rule 3 (599e0a8..e9fb625 and 55c523b..ac041b7) running, then flip |
+| F06 | check exit 0 (60/60) | rule 3 (55c523b..7221090) after #89 running, then flip |
+| F07 | check exit 0 on main 59804cc (24/24) | rule 3 (55c523b..0258601) running, then flip |
+| F08 | **passes** (#86) | - |
+| F09 | last full run 37/57 (62a355d, December); the F09 gate/policy/sandbox branches landed since | full verifier run on main after the rule-3 runs |
+| F10 | **check exit 0 on main ff4af43: "F10: 36/36 sub-checks passed in 252s"** (2027-01-02); integrity clean | rule 3 (D56 synthetic base from d9dc635, 9411685, 0ff4f1a) running, then flip |
+| F11 | exit 0 on c8f6368; runs last (D10) | re-run at the end |
+| F12 | builder 31/31 now on r2; landed in #92 | verifier running on aa908e9 |
+| F13 | BUILT (39/39 now) | later: F12 proved |
+| F14 | BUILT (28/28 now) | later: F01 Warden patches, F12; owner: one real `claude` call |
+| F15 | check exit 0 on 59804cc (31/31) | rule 3 (D56) with the F15 strengthener tests (on main since #92), then flip |
+| F16 | BUILT (27/27 now) | later: one real planning run on the owner's plan |
+| F17 | builder: now 7/7 on practice (650ff14); breaker found 6 breaks (agent/break/f17, 1a8bf01), 3 of them around the Warden | fixer running; then land, then the one real run on the owner's plan (burns a sealed set) |
+| F18 | BUILT (72/72 now) | later: F14, F17; owner: Accessibility grant |
+| F19 | BUILT (26/26 now) | later: mission runs; owner: launch agent |
+| F20 | BUILT (21/21 now) | later L1 on gemma3:4b (Ollama is up now) |
+| F21 | BUILT (19/19 now) | later: after each mission (F12) |
+| F22 | BUILT (20/20 now) | later: pilot, full run, publication (hours of local-model time) |
+| F23 | **BUILT on main e2e475c (2027-01-02): "now: 34 sub-checks (PASS 34)"**, later L1/L2 (a real cycle on this repo, judged by F04 on a local model), owner O1 (that promotion's CI). Integrity clean (1f87df9, 4edd0cc, 98a69f2); a0 tree hash matches | status built (this PR); the real cycle later |
+| F24 | built by its builder on r2 with five break fixes; landed in #92 | verifier running on aa908e9 |
+| F25 | BUILT (19/19 now) | later L5: records on main; owner O1 launchd |
+| F26 | BUILT (9/9 now) | later: the 7/30-day run; owner: real objectives, unannounced kills |
 
 ## Level 3 verdicts on main (2027-01-02 ~01:00-01:20 UTC, origin/main 59804cc, fresh clones, verifiers who built none)
 - F15 PROVED on main: `run.py F15` exit 0, "F15: PASS (31/31 sub-checks passed)". Rule 3 (D56) running before the flip.
@@ -134,14 +130,6 @@ Rewritten, not appended. Last update: 2027-01-01, Level 3 setup (no agents ran; 
   so a test that builds a fresh config can write the real ~/.tanishi (D23).
 - F04 r3 exam against the pre-fix build: 12/18; F06 r3 exam against the pre-fix build: 52/60 (the 8 are the four holes);
   F03 r3 exam with the owner CI patch: 54/61. Cross-checks against the fixed builds are running.
-
-## Next (owner's order, D16)
-1. Owner approves #58, then #65 when its full run is recorded. Then F09 builder: ledger, property tests for privacy, guard
-   and path checks (receipt hashing waits for F06).
-2. F05: break #66, then fresh-clone verify and rule 3.
-3. F01, F02, F08: strengthen tests until rule 3 passes on each range, then flip (F01 parked for its Warden parts).
-4. F03, F04, F06: fixes and exam r3, then re-break and verify. F07: break #67, then verify.
-5. F10 build, then F11 exam and build.
 
 ## Decisions (lead, 2026-12-24)
 - D1 Claims: an entry is claimed by pushing the remote branch claim/fNN (git refuses a second push of an existing ref)
@@ -288,8 +276,17 @@ Rewritten, not appended. Last update: 2027-01-01, Level 3 setup (no agents ran; 
 - Check correction (F12, 2027-01-02): n22's capability declared no arguments, so F14's call() refused every call as
   invalid_args before the adapter ran; the examiner fixed the check and documented the contract row (bcdd5c8 on
   agent/exam/f12-r2). Held-out material unchanged.
+- D60 (2027-01-02): two strengthener tests' setup is Linux-safe (test_ollama_rules drains the request before closing;
+  test_f03_mutation_strength's fake fstat forwards every real field). Setup only; no assertion changed.
+- D61 (2027-01-02): two F01 strengthener tests get `# noqa: UP045` and sorted imports so CI's unpinned ruff passes; the
+  assertions compare against Optional[...] on purpose (the source is written that way). No assertion changed.
+- D62 (2027-01-02): F10's rule-3 range uses D56's synthetic base: main's head with tanishi/rehearsal/ removed and F10's own
+  hunks in tanishi/arena/{judge,runner}.py and tanishi/publisher/{receipt,verify}.py reverse-applied (d9dc635, 9411685).
 
 ## Incidents
+- 2027-01-02 ~07:00 UTC: the Mac rebooted while rule-3 runs were in flight; /private/tmp (every scratch folder) was wiped, so
+  those results were lost and are re-run. Lesson: verifiers copy their final report into git (a run note) or the lead
+  records it the moment it arrives.
 - 2027-01-02: the F25 builder grepped lines from other entries' checks in build/checks/ (their TANISHI_GUARD=0 settings)
   and tried `ls ~/.tanishi` (refused by the permission rules). Nothing from either went into code; F25's own check was not
   read, and its exam is being replaced by r2 (D49). It also tried a fetch around the Warden, which auto mode blocked.
@@ -319,13 +316,9 @@ Rewritten, not appended. Last update: 2027-01-01, Level 3 setup (no agents ran; 
   if it held a real value before 2026-12-27 01:05:34, and remove test rows from agents' runs (for example 'User has a bank
   password' memories from 2026-12-26). What the F07 fixer removed is listed in
   /private/tmp/claude-501/s/806252130016/scratchpad/fixer-f07b/removed_test_rows.json. Then approve #78 first.
-- **Approve PRs.** Main requires one approving review and you are the only one who can give it (D20). Each ready PR has
-  the evidence in its body or comments; approving lets build/merge_pr.sh merge it. Nothing reaches main otherwise, and
-  the run cannot finish. Ready now, in this order: #78 (owner database isolation, urgent), #68 (lead record), #58 (F10
-  exam), #65 (F09 exam), #69 (F06 r3), #71 (F04 r3), #72 (F05 r3), #70 (F03 r3), #74 (F07 r2), #76 (F11 exam), then
-  #73 (home isolation), #53 (F06), #59 (F04), #66 (F05 fix), #77 (F02 rule 3), #75 (F08 rule 3), #62 (F03), #67 (F07), then #79, #80, #81 (F10, in that order, merge commits). Each build PR has the
-  cross-check evidence in a lead comment. After each merge the lead merges main into the next PR, which re-runs CI.
-- Docker Desktop on this machine reports "Docker Desktop is unable to start". Tests that run model-written code in Docker fail
+
+- Docker Desktop was down on 2027-01-01/02 and is running again after the reboot (2027-01-02 07:40 UTC). If it stops again, please restart it:
+  earlier it reported "Docker Desktop is unable to start". Tests that run model-written code in Docker fail
   locally (tests/arena/practice/test_code_verifiers.py, test_redteam_ar2.py, tests/sandbox/test_redteam_sb1.py rt8).
 - Please check ~/.tanishi/screenshots for a stray 15-byte file screen_20261226_21*.jpg (content "fake-jpeg"): a breaker's test
   may have written it through the isolation hole fixed by D23. Agents are not allowed to look there.
