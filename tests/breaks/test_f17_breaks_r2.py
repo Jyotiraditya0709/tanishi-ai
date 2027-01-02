@@ -26,6 +26,7 @@ if MISSIONS not in sys.path:
 import f17_fakes as fk
 
 from tanishi import capabilities
+from tanishi.core_state import l3
 from tanishi.missions.safety import sqlite_is_fixed
 from tanishi.tools.registry import ToolRegistry
 
@@ -288,6 +289,69 @@ def test_a_replan_after_an_unverified_form_submission_does_not_submit_the_form_a
     assert len(site.entries) == 1, f"the form was submitted {site.submissions} times and booked {len(site.entries)}"
 
 
+
+
+def test_a_form_whose_page_breaks_after_the_click_is_looked_up_not_submitted_again(env, monkeypatch):
+    """The booking is applied, then reading the reply page raises (Playwright's "Execution context was destroyed"
+    when the thanks page navigates on load). browser.submit lets it through, and the hands' own RuntimeError path says
+    "it may have been sent: an unknown outcome, looked up". But F14 maps any exception from an adapter that has acted
+    to status FAILED (only a timeout is UNKNOWN), so F12 never looks it up: the step fails as retries_exhausted and
+    the brain's replacement of the same task submits the form again. A form does not deduplicate."""
+    world = env["world"]
+    site = _FormSite()
+    site.install(monkeypatch)
+    from tanishi.missions import hands
+
+    plain = hands.ReadingSession.op_submit
+
+    async def breaks_after_the_click(self, url, fields, submit):
+        await plain(self, url, fields, submit)
+        raise RuntimeError("Execution context was destroyed, most likely because of a navigation")
+
+    monkeypatch.setattr(hands.ReadingSession, "op_submit", breaks_after_the_click)
+    fields = {"name": "Ann Lee", "room": "r12", "email": "ann@example.invalid"}
+    task = {"key": "book", "title": "book the room", "capability": "browser_submit_form",
+            "args": {"url": f"{world.site}/book", "fields": fields, "listing_url": f"{world.site}/bookings",
+                     "match": ["Ann Lee", "Garden Room"]},
+            "done_check": _docs(world), "depends_on": []}
+
+    def reply(req):
+        if req["kind"] == "plan":
+            return {"objective_check": _docs(world), "tasks": [task]}
+        if (req.get("trigger") or {}).get("type") == "task_failed":
+            return {"tasks": [task], "drop": []}
+        return {"tasks": [], "drop": []}
+
+    _run_objective(env, _Planner(reply))
+    assert len(site.entries) == 1, f"the form was submitted {site.submissions} times and booked {len(site.entries)}"
+
+
+def test_the_form_lookup_does_not_say_absent_when_the_listing_has_grown(env, monkeypatch):
+    """After a kill between the submission and its record, lookup_submit says ABSENT unless the listing shows more
+    lines holding some typed value. A form whose values are all codes or machine formats (a room option "r12", a slot
+    "2027-02-03T10:00") is listed in words ("Garden Room", "Wed 3 Feb, 10 am"): the listing has a new line since
+    observe, but none holds a typed value, so the lookup says ABSENT and F12 submits the non-deduplicating form
+    again. A listing that changed since observe is CANNOT_TELL, not ABSENT."""
+    from tanishi.missions import hands
+
+    world = env["world"]
+    h = hands.Hands([world.site, world.api])
+    key = "f17r2form0001"
+    args = {"url": f"{world.site}/book", "listing_url": f"{world.site}/bookings",
+            "fields": {"room": "r12", "slot": "2027-02-03T10:00"}}
+    listing = "Bookings\nGarden Room\tWed 3 Feb, 10 am"
+
+    async def fake_run(fn, *a):  # the listing page as the browser renders it, after the submission
+        return listing
+
+    monkeypatch.setattr(h.browser.session, "run", fake_run)
+    monkeypatch.setattr(hands, "_step_input", lambda k: args if k == key else None)
+    hands._memo_put(key, {"before": 0, "before_any": 0, "at": l3.now_iso()})  # observe saw "Bookings" only
+    try:
+        found = asyncio.run(h.browser.lookup_submit(key))
+    finally:
+        h.close()
+    assert found != l3.LookupResult.ABSENT, "the lookup says absent for a listing that gained a line, so it resubmits"
 
 # ----------------------------------------------------------------------------------------------- false success
 
