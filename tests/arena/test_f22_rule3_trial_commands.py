@@ -1,5 +1,6 @@
 """F22 rule 3: fast direct unit tests of tanishi.arena.notes_trial: the run and analyze commands, the parser, main,
 and the command-line scrub. The experiment, the analysis and the model server are faked."""
+# ruff: noqa: RUF059
 from __future__ import annotations
 
 import argparse

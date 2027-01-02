@@ -1,4 +1,5 @@
 """F22 rule 3: direct unit tests of tanishi.arena.notes_learner_host (run in-process; stdin and stdout are faked)."""
+# ruff: noqa: RUF059
 from __future__ import annotations
 
 import io

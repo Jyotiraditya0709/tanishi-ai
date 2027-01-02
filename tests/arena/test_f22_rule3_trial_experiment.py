@@ -1,15 +1,12 @@
 """F22 rule 3: fast direct unit tests of tanishi.arena.notes_trial: the experiment loop, resume, measurements, commands.
 The model server, the Arena runner, the learner and the sandbox are faked; every file lives in a temp folder."""
+# ruff: noqa: RUF059
 from __future__ import annotations
 
-import argparse
-import io
 import json
 import os
-import runpy
 import sqlite3
 import sys
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -81,7 +78,8 @@ def test_init_records_what_it_is_given(tmp_path):
 
 def run_one(exp, s, **over):
     path, task = s.hidden[0][1]
-    kw = dict(arm="sham", slot=0, stage="hidden", index=1, task=task, path=path, notes_text="some notes")
+    kw = {"arm": "sham", "slot": 0, "stage": "hidden", "index": 1, "task": task, "path": path,
+          "notes_text": "some notes"}
     kw.update(over)
     return exp.run_one(**kw), path, task
 

@@ -1,5 +1,6 @@
 """F22 rule 3: direct unit tests of tanishi.arena.notes_f21_learner: judge sets, promote_reported, learn_step.
 F21's command line (`_learn`) and the Core State reader (`kept_notes`) are faked; no process is started."""
+# ruff: noqa: RUF059
 from __future__ import annotations
 
 import json

@@ -7,7 +7,6 @@ import json
 import os
 import py_compile
 import sys
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -262,7 +261,7 @@ def test_analyse_with_too_few_histories_cannot_show_an_effect(tmp_path):
 
 def test_analyse_scores_each_history_by_the_mean_of_its_hidden_runs(five):
     s, runs = five
-    first = lambda slot: s.hidden[slot][0][1].id  # noqa: E731
+    first = lambda slot: s.hidden[slot][0][1].id
     write_runs(runs, records(s, lambda arm, slot, t: right(t) if (arm == "learned" or t.id == first(slot)) else wrong(t)))
     r = nt.analyse(s, runs)
     assert r["histories"]["pilot-none-2"]["score"] == 0.5 and r["histories"]["pilot-learned-2"]["score"] == 1.0

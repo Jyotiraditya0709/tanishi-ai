@@ -34,7 +34,7 @@ def j(**kw):
 def test_signatures_are_real_types():
     assert typing.get_type_hints(nl.kept_notes)["return"] == list[str]
     assert "core_state_db" in typing.get_type_hints(nl.kept_notes)
-    assert typing.get_type_hints(nl.judge_sets_of)["return"] == typing.Optional[dict]
+    assert typing.get_type_hints(nl.judge_sets_of)["return"] == dict | None
 
 
 # ------------------------------------------------------------------ kept_notes

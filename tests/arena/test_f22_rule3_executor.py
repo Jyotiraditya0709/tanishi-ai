@@ -1,6 +1,7 @@
 """F22 rule 3: direct unit tests of tanishi.arena.notes_executor (no server, no network: `_chat` is faked)."""
 from __future__ import annotations
 
+import dataclasses
 import json
 import typing
 
@@ -19,7 +20,7 @@ def body(n, text="hi"):
 def test_signature_hint_is_evaluated():
     # `int | None` must stay a union (a mutated `&` would fail here)
     hints = typing.get_type_hints(ne.eval_count)
-    assert hints["return"] == typing.Optional[int]
+    assert hints["return"] == int | None
     assert hints["raw"] is bytes
 
 
@@ -136,6 +137,6 @@ def test_executor_is_a_frozen_dataclass_of_its_own():
     assert ne.CountingExecutor.__dataclass_params__.frozen is True
     cfg = ollama.parse_config(b'{"model": "m", "system": "s"}')
     ex = ne.CountingExecutor(cfg, ollama.parse_endpoint("127.0.0.1:2"))
-    with pytest.raises(Exception):
+    with pytest.raises(dataclasses.FrozenInstanceError):
         ex.config = cfg  # frozen
     assert ex.loopback_ports == (2,)

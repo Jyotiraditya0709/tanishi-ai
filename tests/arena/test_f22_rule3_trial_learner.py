@@ -1,5 +1,6 @@
 """F22 rule 3: fast direct unit tests of tanishi.arena.notes_trial: the hosted learner, the F21 driver, _Env.
 No process is started: `subprocess.Popen` and the sandbox profile are faked."""
+# ruff: noqa: RUF059
 from __future__ import annotations
 
 import json
@@ -8,13 +9,13 @@ import signal
 import subprocess
 import sys
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 
 from tanishi.arena import notes_trial as nt
 from tanishi.sandbox import backends
 from tanishi.sandbox import core as sandbox_core
-
 
 # ------------------------------------------------------------------ the paths a learner may see
 
@@ -65,7 +66,7 @@ def test_forbidden_are_kept_as_text():
 # ------------------------------------------------------------------ running the process
 
 class FakeProc:
-    instances: list = []
+    instances: ClassVar[list] = []
 
     def __init__(self, argv, **kw):
         self.argv, self.kw = argv, kw
@@ -73,7 +74,7 @@ class FakeProc:
         self.sent = None
         FakeProc.instances.append(self)
 
-    behaviour = {"out": b"", "err": b"", "rc": 0, "timeout": False}
+    behaviour: ClassVar[dict] = {"out": b"", "err": b"", "rc": 0, "timeout": False}
 
     def communicate(self, data, timeout=None):
         self.sent, self.timeout = data, timeout
@@ -397,9 +398,8 @@ def test_env_restores_after_an_error_and_can_enter_an_existing_home(tmp_path, mo
     monkeypatch.delenv("TANISHI_HOME", raising=False)
     home = tmp_path / "home"
     home.mkdir()
-    with pytest.raises(KeyError):
-        with nt._Env(home):
-            raise KeyError("inside")  # an error is not swallowed
+    with pytest.raises(KeyError), nt._Env(home):
+        raise KeyError("inside")  # an error is not swallowed
     assert os.environ["TANISHI_CORE_STATE_DB"] == "/before/db" and "TANISHI_HOME" not in os.environ
     env = nt._Env(home)
     assert env.home == home and env.saved == {}

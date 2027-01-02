@@ -1,4 +1,5 @@
 """F22 rule 3: fast direct unit tests of tanishi.arena.notes_trial (helpers, tree, preregistration, statistics)."""
+# ruff: noqa: RUF059
 from __future__ import annotations
 
 import hashlib
@@ -199,7 +200,7 @@ def test_private_copy_is_read_only_and_drops_bytecode(tmp_path):
     assert nt._COPIES == [str(dest.parent)]
     assert (dest / "top.txt").read_text() == "top" and (dest / "pkg" / "m.py").read_text() == "v = 1\n"
     assert not (dest / "pkg" / "__pycache__").exists()
-    mode = lambda p: stat.S_IMODE(os.stat(p).st_mode)  # noqa: E731
+    mode = lambda p: stat.S_IMODE(os.stat(p).st_mode)
     assert mode(dest / "top.txt") == 0o444 and mode(dest / "pkg" / "m.py") == 0o444
     assert mode(dest) == 0o555 and mode(dest / "pkg") == 0o555
     with pytest.raises(PermissionError):
@@ -402,7 +403,7 @@ def test_regrade(monkeypatch):
     verifiers = {"ok": lambda t, o: (0.5, "half"), "boom": lambda t, o: 1 / 0, "bad": lambda t, o: "nonsense",
                  "full": lambda t, o: (1.0, "yes")}
     monkeypatch.setattr(nt, "resolve", lambda name: verifiers[name])
-    task = lambda v: SimpleNamespace(verifier=v)  # noqa: E731
+    task = lambda v: SimpleNamespace(verifier=v)
     assert nt.regrade(task("ok"), "reply") == (0.5, "half")
     assert nt.regrade(task("full"), " x ") == (1.0, "yes")
     assert nt.regrade(task("ok"), "") == (0.0, "no reply")
@@ -480,7 +481,7 @@ def test_prepare_reads_the_world(tmp_path):
     assert s.salt == "unit-salt" and isinstance(s.salt, str)
     assert s.hidden_prompts() == [t.prompt for k in (0, 1) for _, t in s.hidden[k]]
     full = nt.prepare(prereg, root, "full", strict=True)
-    assert full.slots == 2 and [t.id for _, t in full.hidden[1]][0].startswith("full-1-")
+    assert full.slots == 2 and next(t.id for _, t in full.hidden[1]).startswith("full-1-")
 
 
 def test_prepare_salt_is_always_text(tmp_path):
@@ -620,7 +621,7 @@ def test_prepare_refuses_a_task_with_a_hidden_prompt_anywhere(tmp_path):
         (root / "pilot" / "h0" / "practice" / "pilot-0-p0-1.yaml").write_text(
             text.replace("How many pints in {1} zarb?", "how many pints in {9}   zarb?"))
         hp = root / "full" / "h1" / "hidden"
-        f = sorted(hp.glob("*.yaml"))[0]
+        f = min(hp.glob("*.yaml"))
         f.write_text(f.read_text().replace(f.read_text().split("prompt: '")[1].split("'")[0], "How many pints in {9} zarb?"))
     refused(tmp_path / "cross", "has the prompt of a hidden task", edit=reuse_in_other_phase)
 
@@ -630,8 +631,8 @@ def test_prepare_scans_every_phase_even_after_a_phase_entry_without_slots(tmp_pa
         p = json.loads(prereg.read_text())
         p["phases"] = {"aaa-note": "junk", "bbb": {"slots": "x"}, "ccc": {"slots": True}, **p["phases"]}
         prereg.write_text(json.dumps(p))
-        f = sorted((root / "full" / "h1" / "hidden").glob("*.yaml"))[0]
-        g = sorted((root / "pilot" / "h0" / "practice").glob("*.yaml"))[0]
+        f = min((root / "full" / "h1" / "hidden").glob("*.yaml"))
+        g = min((root / "pilot" / "h0" / "practice").glob("*.yaml"))
         prompt = g.read_text().split("prompt: '")[1].split("'")[0]
         f.write_text(f.read_text().replace(f.read_text().split("prompt: '")[1].split("'")[0], prompt))
     refused(tmp_path, "has the prompt of a hidden task", edit=edit)
