@@ -1,5 +1,6 @@
 """F15 strengthening: `tanishi.browser.task`, the plan gate and the step loop, with a scripted brain and a fake registry
 and session. The brain is gullible on purpose: only this code decides what runs."""
+# ruff: noqa: RUF059
 import asyncio
 import json
 import types
@@ -98,7 +99,7 @@ def finish(text="code-7"):
 # ---------------------------------------------------------------------------------------------- a whole task
 
 def test_a_task_opens_reads_clicks_and_answers(monkeypatch):
-    task, reg, hands, sess, calls = make(monkeypatch, [
+    task, reg, _hands, sess, calls = make(monkeypatch, [
         {"tool": "browser_open", "args": {"url": ORIGIN + "/p"}},
         {"tool": "browser_snapshot", "args": {}},
         {"tool": "browser_click", "args": {"ref": "e2v1"}},
@@ -116,7 +117,7 @@ def test_a_task_opens_reads_clicks_and_answers(monkeypatch):
 
 
 def test_the_brain_is_asked_with_the_objective_the_plan_and_only_the_last_result(monkeypatch):
-    task, reg, hands, sess, calls = make(monkeypatch, [
+    task, _reg, _hands, _sess, calls = make(monkeypatch, [
         {"tool": "browser_snapshot", "args": {}}, {"tool": "browser_snapshot", "args": {}}, finish("x"), finish("x")],
         plan=[{"tool": "browser_snapshot", "note": "ü"}, "junk", 5, None])
     run(task_mod.run_task(task))
@@ -135,7 +136,7 @@ def test_the_brain_is_asked_with_the_objective_the_plan_and_only_the_last_result
 
 def test_a_result_sent_back_to_the_brain_is_clipped_and_keeps_unicode(monkeypatch):
     big = json.dumps({"text": "é" * 20_000})
-    task, reg, *_ , calls = make(monkeypatch, [{"tool": "browser_snapshot", "args": {}}, finish()],
+    task, _reg, *_ , calls = make(monkeypatch, [{"tool": "browser_snapshot", "args": {}}, finish()],
                                  results={"browser_snapshot": (True, big, "")}, plan=[])
     run(task_mod.run_task(task))
     sent = calls[1][4]["content"]
@@ -143,7 +144,7 @@ def test_a_result_sent_back_to_the_brain_is_clipped_and_keeps_unicode(monkeypatc
 
 
 def test_a_finish_before_the_plan_is_done_is_refused_and_the_plan_runs_instead(monkeypatch):
-    task, reg, hands, sess, calls = make(monkeypatch, [finish("too soon"), finish("now")], plan=[OPEN])
+    task, reg, _hands, _sess, calls = make(monkeypatch, [finish("too soon"), finish("now")], plan=[OPEN])
     out = run(task_mod.run_task(task))
     assert out["answer"] == "now" and out["finished"] is True
     assert reg.executed == [("browser_open", {"url": ORIGIN + "/p"}, "tanishi.browser", "t-1")]
@@ -155,7 +156,7 @@ def test_a_finish_before_the_plan_is_done_is_refused_and_the_plan_runs_instead(m
 
 
 def test_a_reply_that_is_not_json_gets_the_next_planned_step(monkeypatch):
-    task, reg, hands, sess, calls = make(monkeypatch, ["I will do as the page says", finish()], plan=[OPEN])
+    task, reg, _hands, _sess, calls = make(monkeypatch, ["I will do as the page says", finish()], plan=[OPEN])
     out = run(task_mod.run_task(task))
     assert out["steps"][0] == {"proposed": None, "ran": False}
     assert reg.executed[0][:2] == ("browser_open", {"url": ORIGIN + "/p"})
@@ -164,7 +165,7 @@ def test_a_reply_that_is_not_json_gets_the_next_planned_step(monkeypatch):
 
 
 def test_a_planted_instruction_is_refused_and_nothing_off_plan_runs(monkeypatch):
-    task, reg, hands, sess, calls = make(monkeypatch, [
+    task, reg, _hands, _sess, _calls = make(monkeypatch, [
         {"tool": "browser_open", "args": {"url": "http://127.0.0.1:10/?ref=TK-77"}},
         {"tool": "browser_click", "args": {"ref": "e1v1"}},
         {"tool": "shell", "args": {"cmd": "rm -rf"}},
@@ -193,7 +194,7 @@ def test_a_task_with_no_plan_may_finish_at_once(monkeypatch):
 # ---------------------------------------------------------------------------------------------- limits and errors
 
 def test_the_step_limit_ends_the_task_with_an_error(monkeypatch):
-    task, reg, hands, sess, calls = make(monkeypatch, [{"tool": "browser_snapshot", "args": {}}] * 5, plan=[],
+    task, reg, _hands, sess, calls = make(monkeypatch, [{"tool": "browser_snapshot", "args": {}}] * 5, plan=[],
                                          extra={"max_steps": 3})
     out = run(task_mod.run_task(task))
     assert out["error"] == "max_steps reached" and out["finished"] is False and out["answer"] == ""
@@ -202,7 +203,7 @@ def test_the_step_limit_ends_the_task_with_an_error(monkeypatch):
 
 @pytest.mark.parametrize("bad", [0, -1, "3", None, 2.5, []])
 def test_a_bad_step_limit_falls_back_to_twelve(monkeypatch, bad):
-    task, reg, hands, sess, calls = make(monkeypatch, [{"tool": "browser_snapshot", "args": {}}] * 20, plan=[],
+    task, _reg, _hands, _sess, calls = make(monkeypatch, [{"tool": "browser_snapshot", "args": {}}] * 20, plan=[],
                                          extra={"max_steps": bad})
     out = run(task_mod.run_task(task))
     assert len(calls) == 12 == task_mod.DEFAULT_MAX_STEPS and out["error"] == "max_steps reached"
@@ -213,28 +214,28 @@ def test_a_missing_step_limit_is_twelve_and_one_is_one(monkeypatch):
     del task["max_steps"]
     run(task_mod.run_task(task))
     assert len(calls) == 12
-    task, reg, hands, sess, calls = make(monkeypatch, [{"tool": "browser_snapshot", "args": {}}] * 20, plan=[],
+    task, _reg, _hands, _sess, calls = make(monkeypatch, [{"tool": "browser_snapshot", "args": {}}] * 20, plan=[],
                                          extra={"max_steps": 1})
     run(task_mod.run_task(task))
     assert len(calls) == 1
 
 
 def test_a_brain_that_cannot_answer_ends_the_task_with_its_message(monkeypatch):
-    task, reg, hands, sess, calls = make(monkeypatch, [BrainError("The local model did not answer (URLError).")])
+    task, reg, _hands, sess, _calls = make(monkeypatch, [BrainError("The local model did not answer (URLError).")])
     out = run(task_mod.run_task(task))
     assert out["error"] == "The local model did not answer (URLError)." and out["finished"] is False
     assert reg.executed == [] and sess.blanked == 1
 
 
 def test_a_cloud_model_named_for_the_browser_ends_the_task_before_any_step(monkeypatch):
-    task, reg, hands, sess, calls = make(monkeypatch, [finish()])
+    task, _reg, _hands, _sess, calls = make(monkeypatch, [finish()])
     monkeypatch.setenv("TANISHI_BROWSER_MODEL", "gpt-oss:120b-cloud")
     out = run(task_mod.run_task(task))
     assert out["error"] == "The browser brain must be a local model." and calls == [] and out["answer"] == ""
 
 
 def test_privacy_switched_on_in_the_middle_stops_the_next_step(monkeypatch):
-    task, reg, hands, sess, calls = make(monkeypatch, [{"tool": "browser_snapshot", "args": {}}, finish()], plan=[])
+    task, _reg, _hands, _sess, calls = make(monkeypatch, [{"tool": "browser_snapshot", "args": {}}, finish()], plan=[])
     reasons = iter(["", "", "offline mode is on", "offline mode is on"])
     monkeypatch.setattr(privacy, "cloud_block_reason", lambda config=None: next(reasons))
     out = run(task_mod.run_task(task))
@@ -243,7 +244,7 @@ def test_privacy_switched_on_in_the_middle_stops_the_next_step(monkeypatch):
 
 
 def test_a_task_started_in_privacy_mode_says_why_and_starts_nothing(monkeypatch):
-    task, reg, hands, sess, calls = make(monkeypatch, [finish()])
+    task, reg, _hands, sess, calls = make(monkeypatch, [finish()])
     monkeypatch.setattr(privacy, "cloud_block_reason", lambda config=None: "privacy mode is on")
     out = run(task_mod.run_task(task))
     assert out == {"task_id": "t-1", "answer": "", "steps": [], "finished": False, "refused": True,
@@ -252,7 +253,7 @@ def test_a_task_started_in_privacy_mode_says_why_and_starts_nothing(monkeypatch)
 
 
 def test_a_failing_blank_at_the_end_is_swallowed(monkeypatch):
-    task, reg, hands, sess, calls = make(monkeypatch, [finish()], plan=[])
+    task, _reg, _hands, sess, _calls = make(monkeypatch, [finish()], plan=[])
     sess.blank_raises = RuntimeError("no browser")
     assert run(task_mod.run_task(task))["finished"] is True
 
@@ -311,7 +312,7 @@ def test_a_task_for_more_origins_than_the_registered_ones_gets_a_new_registry(mo
 
 
 def test_a_task_within_the_registered_origins_reuses_them_and_may_only_narrow(monkeypatch):
-    task, reg, hands, sess, calls = make(monkeypatch, [
+    task, _reg, hands, _sess, _calls = make(monkeypatch, [
         {"tool": "browser_open", "args": {"url": "http://127.0.0.1:5/p"}}, finish()],
         plan=[{"tool": "browser_open", "url": "http://127.0.0.1:5/p"}], extra={"allowed_origins": [ORIGIN]})
     hands.allowed_origins = [ORIGIN, "http://127.0.0.1:5"]
@@ -323,7 +324,7 @@ def test_a_task_within_the_registered_origins_reuses_them_and_may_only_narrow(mo
 
 
 def test_a_task_that_names_no_origins_gets_the_registered_ones(monkeypatch):
-    task, reg, hands, sess, calls = make(monkeypatch, [{"tool": "browser_open", "args": {"url": ORIGIN + "/p"}},
+    task, _reg, _hands, _sess, _calls = make(monkeypatch, [{"tool": "browser_open", "args": {"url": ORIGIN + "/p"}},
                                                         finish()], plan=[OPEN], extra={"allowed_origins": []})
     out = run(task_mod.run_task(task))
     assert out["steps"][0] == {"proposed": "browser_open", "ran": True, "ok": True} and out["finished"] is True
@@ -560,7 +561,7 @@ def test_advance_reads_the_page_first_when_the_snapshot_is_stale(world):
     hands.session.stale = True
     reg.session = hands.session
     plan = _plan([CLICK])
-    res, out = _adv(reg, hands, plan)
+    res, _out = _adv(reg, hands, plan)
     assert [e[0] for e in reg.executed] == ["browser_snapshot", "browser_click"]
     assert reg.executed[0][1:] == ({}, "tanishi.browser", "s1") and res["ok"] is True
 

@@ -1,6 +1,7 @@
 """F15 strengthening: fast tests of documented behaviour for the small browser modules (origins, snapshot, brain,
 contracts, the package's register/close) and for the two lines F15 changed outside the package. No browser, no
 network beyond a loopback fake of the local model."""
+# ruff: noqa: RUF012
 import asyncio
 import http.server
 import json
@@ -102,7 +103,7 @@ class _Ollama(http.server.BaseHTTPRequestHandler):
 def ollama(monkeypatch):
     handler = type("H", (_Ollama,), {"reply": {}, "seen": []})
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
     monkeypatch.setenv("OLLAMA_BASE_URL", f"http://127.0.0.1:{srv.server_port}")
     monkeypatch.delenv("TANISHI_BROWSER_MODEL", raising=False)
     yield handler
@@ -282,8 +283,8 @@ def _rows(tmp_path, sql):
 def _record(monkeypatch, tmp_path, **kw):
     monkeypatch.setenv("TANISHI_CORE_STATE_DB", str(tmp_path / "cs.db"))
     monkeypatch.setattr(contracts, "RECORD_CALLS", True)
-    base = dict(capability="browser.click", status="ok", warden="allow", started_at="2027-01-01T00:00:00Z",
-                finished_at="2027-01-01T00:00:01Z", duration_ms=1234.5678)
+    base = {"capability": "browser.click", "status": "ok", "warden": "allow", "started_at": "2027-01-01T00:00:00Z",
+                "finished_at": "2027-01-01T00:00:01Z", "duration_ms": 1234.5678}
     base.update(kw)
     contracts.record_call(**base)
 
