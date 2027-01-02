@@ -280,10 +280,11 @@ class Runner:
                         # A live lease of someone else is not ours to void: wait (a little) for it to run out, then
                         # recover it. A runner that really is gone never renews it, so this ends.
                         wait_until = wait_until or time.monotonic() + MAX_LEASE_WAIT_S
+                        live = self._foreign_live()  # asked first: a lease that expires after this is seen by recover
                         if self._recover():  # a lease that ran out since start-up: resolve it, then look again
                             self._settle_all()
                             continue
-                        if not self._foreign_live() or time.monotonic() >= wait_until:
+                        if not live or time.monotonic() >= wait_until:
                             break
                         time.sleep(0.1)
                         continue
