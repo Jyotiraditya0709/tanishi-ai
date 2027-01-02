@@ -78,6 +78,17 @@ Rewritten, not appended. Last update: 2027-01-01, Level 3 setup (no agents ran; 
   Hypothesis tests ~87 s, per-step workspace fingerprint and sitewatch scans), so any load tips it over. A quieter run of
   c8f6368 gave "F05: 11/11 sub-checks passed" (builder's run, not a verdict). The check is not changed: the formal
   verification runs in a quiet window, after #85 brings F05's strengthener tests for rule 3.
+- F04 PROVED on main 26cbb59 (quiet window, load 5.1): "F04: 18/18 sub-checks passed in 452s"; real judge on a private
+  gemma3:4b accepted the helpful candidate and rejected the harmful one. Integrity clean. Rule 3 running (55c523b..7ef49b2).
+- F05 PROVED on main 26cbb59 (load 3.0): "F05: 11/11 sub-checks passed". Integrity clean, pinned hashes match. Rule 3
+  running (599e0a8..e9fb625 and 55c523b..ac041b7).
+- F01 on main 59804cc: 33/37 with the live Warden source (d2, e2, e4, e5 fail); 37/37 with the owner's two Warden patches
+  on a scratch copy: the 4 are owner-only. Rule 3 (e9fb625..b937ad3) FAIL with 6 unexplained survivors (1 real gap in
+  proactive_speak.py:38, 5 annotation mutants); strengthener running (agent/strengthen/f01b). Then park.
+- F15 rule 3 (D56 synthetic base..4c738c5): FAIL, 559 unexplained (session.py 0/310 killed: tests probably not run in
+  the harness); strengthener running (agent/strengthen/f15).
+- F06 strengthener (PR #89): survivors 41 -> 14 -> 1, last one has a fast test; confirm after #89 lands.
+- D57 (F24): the model that decides an effect must see the actual, redacted tool results it depends on.
 - F07 PROVED on main 59804cc: `run.py F07` "F07: 24 passed, 0 failed", hermetic, real CLI and API server started. Integrity
   clean (#67; test edits are the lead's D26 follow-up 0258601). Rule 3 (D52: merge-base(55c523b, agent/assistant/f07)..head)
   queued behind the four mutation runs now going.
