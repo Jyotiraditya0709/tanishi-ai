@@ -38,10 +38,10 @@ def objective_parts(text):
     urls = [clean(u) for u in URL.findall(text)]
     site = next((u for u in urls if "/docs" not in u), urls[0] if urls else "")
     api = next((u.rsplit("/docs", 1)[0] for u in urls if u.endswith("/docs")), "")
-    m = re.search(r"write\s+(\S+?\.(?:json|csv|md))\s+with the keys\s+(.+?)(?:\.\s|\.$)", text, re.I)
+    m = re.search(r"write\s+(\S+?\.(?:json|csv|md))\s+with the keys\s+(.+?)(?:\.\s|\.$)", text, re.IGNORECASE)
     path, keys = (m.group(1), re.findall(r"\b([a-z_]+)\s*\(", m.group(2))) if m else ("", [])
-    ref = re.search(r"client reference\s+([A-Za-z0-9-]+)", text, re.I)
-    kind = re.search(r"cheapest\s+(\w+)", text, re.I)
+    ref = re.search(r"client reference\s+([A-Za-z0-9-]+)", text, re.IGNORECASE)
+    kind = re.search(r"cheapest\s+(\w+)", text, re.IGNORECASE)
     return {"site": site.rstrip("/"), "api": api.rstrip("/"), "path": path, "keys": keys,
             "ref": ref.group(1) if ref else "", "kind": kind.group(1) if kind else ""}
 

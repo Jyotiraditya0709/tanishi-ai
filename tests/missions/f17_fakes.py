@@ -176,13 +176,13 @@ def http_read_adapter():
     import urllib.request
 
     def read(url=None, **extra):
-        with urllib.request.urlopen(url, timeout=5) as r:  # noqa: S310 - 127.0.0.1 test world
+        with urllib.request.urlopen(url, timeout=5) as r:
             html = r.read().decode()
         title = re.search(r"<title>(.*?)</title>", html)
         links = [[re.sub(r"<[^>]+>", "", t), urllib.parse.urljoin(url, h)]
                  for h, t in re.findall(r'<a href="([^"]+)">(.*?)</a>', html)]
         body = re.sub(r"</t[dh]>\s*<t[dh]>", "\t", html)
-        body = re.sub(r"<script.*?</script>|<title>.*?</title>", "", body, flags=re.S)
+        body = re.sub(r"<script.*?</script>|<title>.*?</title>", "", body, flags=re.DOTALL)
         text = re.sub(r"<[^>]+>", "\n", body)
         text = "\n".join(line.strip() for line in text.splitlines() if line.strip())
         return json.dumps({"url": url, "status": 200, "title": title.group(1) if title else "", "text": text,
