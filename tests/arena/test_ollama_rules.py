@@ -299,6 +299,12 @@ def test_a_server_that_closes_without_answering_is_retried():
         for _ in range(2):
             conn, _ = srv.accept()
             seen.append(conn.recv(65536))
+            conn.settimeout(0.2)  # D60: drain the rest of the request so close() is a clean FIN, not a reset (Linux)
+            try:
+                while conn.recv(65536):
+                    pass
+            except OSError:
+                pass
             conn.close()
 
     t = threading.Thread(target=serve, daemon=True)
