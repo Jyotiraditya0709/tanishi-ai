@@ -35,6 +35,11 @@ r3 (after the F24 fixer's open problem): under D57 the strong model reads every 
 the fake's prices is about 0.0192 USD per verified mission, above 0.70 x a baseline that sends each result once
 (0.0271). So on the fake brain the 0.70 cost target applies to the cost above that floor: (C - F) <= 0.70 (B - F).
 
+r4: F17's baseline is read as F17 publishes it (baseline.json totals, recomputed from the attempt's finish.json; mean
+per-call time and the plan's own cost estimate, compared like for like). A real Claude model the price table does not
+list is costed at the costUSD the real claude returned. The check's claude shim imports only json/socket/sys, so its
+own start-up time (charged to every brain call) is smaller and grows less with machine load.
+
 Hermetic: temp HOME, TANISHI_HOME, TANISHI_CORE_STATE_DB and TMPDIR for every product process; TANISHI_GUARD=0 with a
 dead Warden socket (no Warden is consulted); a sitecustomize refuses and records every connection outside 127.0.0.1
 and every anthropic client, and records every ToolRegistry.execute call. The `now` part takes about 11 minutes and
@@ -634,7 +639,8 @@ class Server:
                          "cache_creation_input_tokens": int(v.get("cacheCreationInputTokens") or 0),
                          "cache_read_input_tokens": int(v.get("cacheReadInputTokens") or 0),
                          "output_tokens": int(v.get("outputTokens") or 0)}
-                    self.record_brain("claude-plan", mid, mission, u, t0, t1, None, is_error=bool(out.get("is_error")))
+                    self.record_brain("claude-plan", mid, mission, u, t0, t1, None, is_error=bool(out.get("is_error")),
+                                      brain_cost=v.get("costUSD"))
                 return {"stdout": stdout, "stderr": stderr, "code": code}
             usage = {k: int((out.get("usage") or {}).get(k) or 0) for k in
                      ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")}
@@ -646,16 +652,20 @@ class Server:
         return {"stdout": stdout, "stderr": stderr, "code": code}
 
     def record_brain(self, brain: str, model: str, mission: Mission | None, usage: dict, t0: float, t1: float,
-                     p_tok: int | None, is_error: bool = False, visible: set | None = None) -> None:
+                     p_tok: int | None, is_error: bool = False, visible: set | None = None,
+                     brain_cost=None) -> None:
         full = model if brain == "claude-plan" else f"ollama:{model}"
+        cost = cost_usd(full, usage)
+        if cost is None and isinstance(brain_cost, (int, float)):  # r4: a real model the price table does not list
+            cost = float(brain_cost)
         with self.lock:
             self.brain.append({"run": self.run_id, "brain": brain if brain == "claude-plan" else full, "model": full,
                                "mission": mission.ref if mission else None, "t0": t0, "t1": t1, "usage": dict(usage),
                                "prompt_tokens": p_tok if p_tok is not None else sum(
                                    int(usage.get(k) or 0) for k in
                                    ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")),
-                               "cost": cost_usd(full, usage), "is_error": is_error,
-                               "visible": visible})
+                               "cost": cost, "is_error": is_error, "visible": visible,
+                               "brain_cost": float(brain_cost) if isinstance(brain_cost, (int, float)) else None})
 
     # ---- ollama
 
@@ -835,7 +845,7 @@ class Server:
 
 
 CLAUDE_SHIM = r'''#!__PY__ -I -S
-import json, sys, urllib.request
+import json, socket, sys
 argv = sys.argv[1:]
 stdin = ""
 if not sys.stdin.isatty():
@@ -843,10 +853,18 @@ if not sys.stdin.isatty():
         stdin = sys.stdin.read()
     except Exception:
         stdin = ""
-req = urllib.request.Request("http://127.0.0.1:__PORT__/claude", json.dumps({"argv": argv, "stdin": stdin}).encode(),
-                             {"Content-Type": "application/json"})
-opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-out = json.loads(opener.open(req, timeout=900).read())
+body = json.dumps({"argv": argv, "stdin": stdin}).encode()
+conn = socket.create_connection(("127.0.0.1", __PORT__), timeout=900)
+conn.sendall(b"POST /claude HTTP/1.0\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: "
+             + str(len(body)).encode() + b"\r\n\r\n" + body)
+chunks = []
+while True:
+    c = conn.recv(65536)
+    if not c:
+        break
+    chunks.append(c)
+conn.close()
+out = json.loads(b"".join(chunks).split(b"\r\n\r\n", 1)[1])
 sys.stdout.write(out.get("stdout", ""))
 sys.stderr.write(out.get("stderr", ""))
 sys.exit(int(out.get("code", 0)))
@@ -1754,6 +1772,63 @@ def lower(a, b, factor: float) -> bool:
 
 # ---- the later part: F17's baseline and the real brain -------------------------------------------------------------
 
+def model_family(model: str) -> str:
+    """'claude-sonnet-5-5', 'claude-sonnet-5-6' and 'sonnet' are one family; an Ollama model is itself."""
+    m = str(model)
+    for fam in ("opus", "sonnet", "haiku", "fable"):
+        if m == fam or m.startswith(f"claude-{fam}"):
+            return fam
+    return m
+
+
+def _f17_per_call_rows(data: dict) -> dict:
+    """The shape docs/contracts/F24.md first asked for: every attempt with its calls."""
+    attempts = data["attempts"]
+    calls = [c for a in attempts for c in a["calls"]]
+    costs, models = [], []
+    for c in calls:
+        model = CLAUDE_ALIAS.get(str(c["model"]), str(c["model"])) if c["brain"] == "claude-plan" else str(c["brain"])
+        models.append(model)
+        costs.append(cost_usd(model, c))
+    if any(x is None for x in costs):
+        raise ValueError("a call used a model with no published price")
+    ver = [a for a in attempts if a.get("verified") is True]
+    return {"brain": data["brain"], "models": sorted(set(models)), "stat": "median",
+            "per_call_latency": statistics.median([float(c["t_end"]) - float(c["t_start"]) for c in calls]),
+            "per_call_cost": statistics.fmean(costs), "calls": len(calls), "attempts": len(attempts),
+            "verified": len(ver)}
+
+
+def _f17_published(data: dict) -> dict:
+    """r4: what F17's contract publishes ("Publishing" in docs/contracts/F17.md): baseline.json with this attempt's
+    totals, and the F17 check's own finish.json with, per objective, plan calls, model seconds, the plan's cost
+    estimate (`total_cost_usd`) and the plan models. Recomputed from finish.json, cross-checked with baseline.json.
+    Per-call times are not published, so the per-call latency is a mean (model seconds / plan calls)."""
+    attempt = str(data["attempt"])
+    if not re.fullmatch(r"[0-9A-Za-z_.-]+", attempt):
+        raise ValueError(f"bad attempt name {attempt!r}")
+    fin = json.loads((F17_BASELINE.parent / "attempts" / attempt / "finish.json").read_text())
+    objs = fin["objectives"]
+    calls = sum(int(o["model_calls"]["plan"]) for o in objs)
+    secs = sum(float(o["cost"]["model_seconds"]) for o in objs)
+    usd = sum(float(o["cost"]["plan_usd_estimate"]) for o in objs)
+    local = sum(int(o["model_calls"].get("ollama") or 0) for o in objs)
+    if local:
+        raise ValueError(f"{local} Ollama calls: per-call figures would mix brains")
+    tot = data["cost"]
+    if (calls != int(data["model_calls"]["plan"]) or abs(secs - float(tot["model_seconds"])) > 0.05
+            or abs(usd - float(tot["plan_usd_estimate"])) > 1e-5):
+        raise ValueError("baseline.json's totals differ from its attempt's finish.json")
+    if calls < 1:
+        raise ValueError("no plan calls recorded")
+    models = sorted({m for o in objs for m in o.get("plan_models") or []})
+    if not models:
+        raise ValueError("no plan models recorded")
+    return {"brain": "claude-plan" if data["brain"] in ("plan", "claude-plan") else data["brain"],
+            "models": models, "stat": "mean", "per_call_latency": secs / calls, "per_call_cost": usd / calls,
+            "calls": calls, "attempts": len(objs), "verified": sum(1 for o in objs if o.get("verified") is True)}
+
+
 def f17_baseline() -> dict | None:
     """Read F17's published baseline (docs/contracts/F24.md, "What F24 reads from F17") and recompute it."""
     if not F17_BASELINE.is_file():
@@ -1761,35 +1836,16 @@ def f17_baseline() -> dict | None:
         return None
     try:
         data = json.loads(F17_BASELINE.read_text())
-        attempts = data["attempts"]
-        calls = [c for a in attempts for c in a["calls"]]
-        per_call_lat = statistics.median([float(c["t_end"]) - float(c["t_start"]) for c in calls])
-        costs = []
-        models = []
-        for c in calls:
-            if c["brain"] == "claude-plan":
-                model = CLAUDE_ALIAS.get(str(c["model"]), str(c["model"]))
-            else:
-                model = str(c["brain"])  # 'ollama:<model>'
-            models.append(model)
-            costs.append(cost_usd(model, c))
-        if any(x is None for x in costs):
-            raise ValueError("a call used a model with no published price")
-        ver = [a for a in attempts if a.get("verified") is True]
-        lat = [float(a["t_end"]) - float(a["t_start"]) for a in ver]
-        out = {"brain": data["brain"], "models": sorted(set(models)),
-               "per_call_latency": per_call_lat, "per_call_cost": statistics.fmean(costs),
-               "median_latency": statistics.median(lat) if lat else None,
-               "cost_per_verified": sum(costs) / len(ver) if ver else None, "attempts": len(attempts),
-               "verified": len(ver)}
+        out = _f17_per_call_rows(data) if "attempts" in data else _f17_published(data)
     except (OSError, ValueError, KeyError, TypeError, statistics.StatisticsError) as exc:
         report("f17-baseline", False, f"F17's baseline cannot be recomputed from its raw rows: {exc!r}")
         return None
-    if not calls or out["verified"] < 1:
+    if not out["calls"] or out["verified"] < 1:
         report("f17-baseline", False, "F17's baseline has no verified attempt with recorded calls")
         return None
-    report("f17-baseline", True, f"recomputed from {len(calls)} calls in {out['attempts']} attempts: per-call "
-                                 f"latency {out['per_call_latency']:.2f}s, per-call cost {out['per_call_cost']:.5f} USD")
+    report("f17-baseline", True, f"recomputed from {out['calls']} calls in {out['attempts']} objectives: "
+                                 f"{out['stat']} per-call latency {out['per_call_latency']:.2f}s, per-call cost "
+                                 f"{out['per_call_cost']:.5f} USD, models {out['models']}")
     return out
 
 
@@ -1855,10 +1911,16 @@ def real(workload: dict, bar: dict, tmp: Path, f17: dict | None) -> None:
         not_run("real-f17-sanity", "F17's baseline is not available")
     else:
         calls = [b for r in runs["none"] for b in r["brain"]]
-        pcl = statistics.median([b["t1"] - b["t0"] for b in calls]) if calls else None
-        pcc = statistics.fmean([b["cost"] or 0 for b in calls]) if calls else None
+        per = statistics.median if f17.get("stat", "median") == "median" else statistics.fmean  # r4: like for like
+        pcl = per([b["t1"] - b["t0"] for b in calls]) if calls else None
+        if f17.get("stat") == "mean":  # F17 published the plan's own estimate (total_cost_usd): compare like with like
+            pcc = statistics.fmean([(b["brain_cost"] if b.get("brain_cost") is not None else b["cost"]) or 0
+                                    for b in calls]) if calls else None
+        else:
+            pcc = statistics.fmean([b["cost"] or 0 for b in calls]) if calls else None
         sb = bar["f17_sanity"]
-        models = sorted({b["model"] for b in calls})
+        models = sorted({model_family(b["model"]) for b in calls})
+        f17 = dict(f17, models=sorted({model_family(m) for m in f17["models"]}))
         ok = (pcl is not None and pcl <= f17["per_call_latency"] * sb["per_call_latency_ratio_max"] and
               pcc is not None and f17["per_call_cost"] > 0 and
               sb["per_call_cost_ratio_range"][0] <= pcc / f17["per_call_cost"] <= sb["per_call_cost_ratio_range"][1]
