@@ -37,3 +37,9 @@ a long list of slow full runs inside the per-mutant budget.
 (9ef276b56264), `budget[0]` vs `budget[-1]` on a one-element list (6786640a58cb, 8a2a61a7e0b8), and `break` vs
 `continue` at the top of a loop whose body is skipped once the list is full (b0c4dfe486a1). Do not run two F09 runs
 at once on this machine; every verdict moves with the load.
+
+**Where it stands.** Rule 3 is not passed for either entry. Last valid runs: F04 5 unexplained (from 48), F05a 4 (from
+49), F05b 5 (from 47); the rest were killed or ledgered (7 entries). The survivors are signature and default lines
+(`ollama.py:83`, `core.py:89`, `workspace.py:265`, `predictions.py:180`, class-method `def` lines of `LoopRunner` and
+`SiteWatch`) that tests of mine kill when run alone; see `build/memory/open-problems/F04-F05-rule3.md`. Verdicts moved
+with the load on the machine (12 to 150): run F09 one range at a time on a quiet machine.
