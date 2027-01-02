@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import tanishi.arena.notes_trial  # noqa: F401 - the module under test, by its full name
 from tanishi.arena import notes_trial as nt
 from tanishi.arena import ollama as arena_ollama
 from tanishi.arena.notes_executor import CountingExecutor

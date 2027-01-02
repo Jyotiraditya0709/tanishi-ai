@@ -7,6 +7,7 @@ import typing
 
 import pytest
 
+import tanishi.arena.notes_executor  # noqa: F401 - the module under test, by its full name
 from tanishi.arena import notes_executor as ne
 from tanishi.arena import ollama
 from tanishi.arena.runner import Attempt

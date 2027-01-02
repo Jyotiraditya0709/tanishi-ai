@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import tanishi.arena.notes_f21_learner  # noqa: F401 - the module under test, by its full name
 from tanishi.arena import notes_f21_learner as nl
 
 

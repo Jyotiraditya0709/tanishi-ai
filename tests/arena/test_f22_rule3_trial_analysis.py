@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import tanishi.arena.notes_trial  # noqa: F401 - the module under test, by its full name
 from tanishi.arena import notes_trial as nt
 from tests.arena.test_notes_trial import build_world
 

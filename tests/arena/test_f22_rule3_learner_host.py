@@ -11,6 +11,7 @@ import textwrap
 
 import pytest
 
+import tanishi.arena.notes_learner_host  # noqa: F401 - the module under test, by its full name
 from tanishi.arena import notes_learner_host as nh
 
 MARK = "F22-LEARNER "

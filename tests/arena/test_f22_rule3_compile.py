@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import tanishi.arena.notes_f21_compile  # noqa: F401 - the module under test, by its full name
 from tanishi.arena import notes_f21_compile as nc
 from tanishi.compiler import learn
 
