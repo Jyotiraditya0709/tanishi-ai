@@ -992,15 +992,6 @@
       "reason": "_copy_tree refuses up front when dst exists, and os.walk yields each source folder once with a distinct relative path, so (dst / rel) never exists when mkdir runs and exist_ok is never consulted"
     },
     {
-      "id": "516c7a74e760",
-      "module": "tanishi/arena/judge.py",
-      "function": "<module>",
-      "before": "on_run: Callable[[str, int, runner.RunResult], None] | None = None,",
-      "after": "on_run: Callable[[str, int, runner.RunResult], None] & None = None,",
-      "verdict": "equivalent",
-      "reason": "`judge` parameter `on_run`: judge.py uses `from __future__ import annotations`, so the hint is stored as text and the `&` is never evaluated at import or call time; inspect.signature and __annotations__ show the changed text, but nothing in the product reads it, and typing.get_type_hints(judge) cannot resolve the hints anyway (the ExecutorFor alias names `Attempt`, which judge.py does not define), so the behaviour of `judge` is unchanged"
-    },
-    {
       "id": "a269e9c07acb",
       "module": "tanishi/core/brain.py",
       "function": "TanishiBrain._without_core_memory",
@@ -1026,33 +1017,6 @@
       "after": "scored.sort(key=lambda s: (-s[0], s[ 0]))",
       "verdict": "equivalent",
       "reason": "scored is built in increasing document index and list.sort is stable, so documents with an equal score stay in index order whatever the second key is; the key (-score, score) orders exactly as (-score, index)"
-    },
-    {
-      "id": "615618edac26",
-      "module": "tanishi/rehearsal/cli.py",
-      "function": "<module>",
-      "before": "def main(argv: Sequence[str] | None = None) -> int:",
-      "after": "def main(argv: Sequence[str] & None = None) -> int:",
-      "verdict": "equivalent",
-      "reason": "`main` parameter `argv`: cli.py uses `from __future__ import annotations`, so the hint is stored as text and the `&` is never evaluated at import or call time; inspect.signature and __annotations__ show the changed text, but nothing in the product reads it, so the behaviour of `main` is unchanged"
-    },
-    {
-      "id": "b9782f730de0",
-      "module": "tanishi/rehearsal/judge_step.py",
-      "function": "<module>",
-      "before": "def main(argv: Sequence[str] | None = None) -> int:",
-      "after": "def main(argv: Sequence[str] & None = None) -> int:",
-      "verdict": "equivalent",
-      "reason": "`main` parameter `argv`: judge_step.py uses `from __future__ import annotations`, so the hint is stored as text and the `&` is never evaluated at import or call time; inspect.signature and __annotations__ show the changed text, but nothing in the product reads it, so the behaviour of `main` is unchanged"
-    },
-    {
-      "id": "85e2f0a888fb",
-      "module": "tanishi/rehearsal/turn.py",
-      "function": "<module>",
-      "before": "def parse_seeds(text: str | None) -> list[int]:",
-      "after": "def parse_seeds(text: str & None) -> list[int]:",
-      "verdict": "equivalent",
-      "reason": "`parse_seeds` parameter `text`: turn.py uses `from __future__ import annotations`, so the hint is stored as text and the `&` is never evaluated at import or call time; inspect.signature and __annotations__ show the changed text, but nothing in the product reads it, so the behaviour of `parse_seeds` is unchanged"
     }
   ]
 }
