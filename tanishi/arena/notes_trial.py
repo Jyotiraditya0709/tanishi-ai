@@ -286,17 +286,24 @@ def prepare(prereg_path: Path, root: Path, phase: str, *, strict: bool) -> Setup
             if t.id in seen:
                 raise Refusal(f"task id {t.id!r} is used twice in the tree")
             seen.add(t.id)
-    hidden_norm = {_norm(t.prompt) for slot in s.hidden.values() for _, t in slot}
-    for slot in range(slots):
-        others = list(s.practice[slot])
-        base = root / phase / f"h{slot}" / "judge"
-        if base.is_dir():
-            for fam in sorted(base.iterdir()):
-                for kind in ("heldout", "fresh"):
-                    others += _load_tasks(fam / kind)
-        for _, t in others:
-            if _norm(t.prompt) in hidden_norm:
-                raise Refusal(f"task {t.id!r} has the prompt of a hidden task")
+    hidden_norm: set[str] = set()
+    others: list[tuple[Path, Task]] = []
+    for ph, spec in prereg["phases"].items():
+        n_slots = spec.get("slots") if isinstance(spec, dict) else None
+        if not isinstance(n_slots, int) or isinstance(n_slots, bool):
+            continue
+        for slot in range(n_slots):
+            base = root / ph / f"h{slot}"
+            hidden_norm |= {_norm(t.prompt) for _, t in _load_tasks(base / "hidden")}
+            others += _load_tasks(base / "practice")
+            jd = base / "judge"
+            if jd.is_dir():
+                for fam in sorted(jd.iterdir()):
+                    for kind in ("heldout", "fresh"):
+                        others += _load_tasks(fam / kind)
+    for _, t in others:
+        if _norm(t.prompt) in hidden_norm:
+            raise Refusal(f"task {t.id!r} has the prompt of a hidden task")
     return s
 
 
