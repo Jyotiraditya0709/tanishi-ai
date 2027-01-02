@@ -1,6 +1,6 @@
 # Progress
 
-Rewritten, not appended. Last update: 2027-01-02 ~15:30 UTC.
+Rewritten, not appended. Last update: 2027-01-02 ~19:10 UTC.
 
 ## Now (2027-01-02 ~15:30 UTC; sprint deadline 1798998907 = 2027-01-03 17:55 UTC)
 - The lead session restarted at 07:39 UTC after the owner stopped the run at 05:04 UTC and the Mac rebooted. The reboot
@@ -47,6 +47,15 @@ Rewritten, not appended. Last update: 2027-01-02 ~15:30 UTC.
 | F24 | **BUILT on main 244270b (2027-01-02): "labels: now 20/20 pass, later 0/7 pass"** (run 2, load ~6.5; run 1 at load ~25 failed only the wall-clock latency ratio 0.520 vs 0.5). Integrity clean. Later: 6 real-* need the owner's plan (about 250 calls); f17-baseline fails "KeyError('attempts')" (exam mismatch, with the F24 examiner) | real study later |
 | F25 | BUILT (19/19 now) | later L5: records on main; owner O1 launchd |
 | F26 | BUILT (9/9 now) | later: the 7/30-day run; owner: real objectives, unannounced kills |
+
+### Rule 3 on the Level 3 entries (discovery runs, D56 synthetic bases, 2027-01-02/03, independent verifiers)
+Logs: ~/Personal/tanishi-run-logs/rule3-l3a-20270102/, rule3-l3b-20270102/, rule3-f17-f22-20270102/. Unexplained survivors
+(not run before the deadline): F12 33 after its strengthener (import-time lines, before the F09 fix) | F13 295 | F14 155 (227) |
+F16 355 (146) | F17 1061 (hands.py 783) | F19 493 | F20 224 | F22 387 (171) | F23 291 | F24 292 (37) | F25 503 | F26 247.
+F18, F21 running. Strengtheners running: F04/F05, F13, F14, F17, F20, F22, F23, F24, F26 (tests only; full confirmation
+runs are scheduled one at a time by the lead, because parallel mutation runs time out on this Mac).
+- F02's test tests/tools/test_f02_honest_failures.py::test_kill_process_name_is_text_not_a_pattern fails on this Mac even
+  alone (seen by the F12 strengthener); CI passes. Known item, not yet diagnosed.
 
 ## Evidence on main (2027-01-02 afternoon, verifiers who built none of these)
 - **F07 PASSES** (2027-01-02 ~18:15 UTC). (1) Exam integrity: builder/fixer/strengthener commits touch no exam material or
