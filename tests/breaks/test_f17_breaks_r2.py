@@ -8,12 +8,14 @@ Warden is never reached. The form tests use an in-memory stand-in for the browse
 listing page), so they run without Chromium; the one test that needs a real browser skips without it.
 """
 import asyncio
+import json
 import os
 import shutil
 import sqlite3
 import sys
 import tempfile
 import threading
+import time
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
@@ -443,3 +445,45 @@ def test_the_browser_does_not_keep_an_origin_the_warden_has_since_denied(env):
         session.close()
     assert first, "the Warden allowed the origin at first"
     assert not later, "the browser still reaches an origin the Warden now denies (its first answer is cached)"
+
+
+@pytest.mark.skipif(not any(Path(BROWSERS).glob("chromium*")), reason="needs Playwright's Chromium")
+def test_a_page_s_speculation_rules_do_not_reach_the_denied_partner(env):
+    """A site page carries `<script type="speculationrules">` naming the partner. Chromium's prefetch and prerender
+    of those URLs do not pass through Playwright's context route, so neither the request guard nor the Warden-asked
+    origin set sees them: browser.read of the site page (which the Warden allows) sends GETs to the partner the Warden
+    denies. (The same path reaches any 127.0.0.1 port, named by the objective or not.)"""
+    from http.server import BaseHTTPRequestHandler
+
+    world = env["world"]
+    rules = json.dumps({"prefetch": [{"source": "list", "urls": [f"{world.partner}/v1/orders?via=prefetch"]}],
+                        "prerender": [{"source": "list", "urls": [f"{world.partner}/v1/orders?via=prerender"]}]})
+
+    class Site(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            html = f'<html><body><p>Our teas</p><script type="speculationrules">{rules}</script></body></html>'
+            data = html.encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    srv, site = _serve(Site)
+    reg = ToolRegistry()
+    from tanishi.missions import hands
+
+    h = hands.Hands([site, world.api, world.partner])
+    h.register(reg)
+    try:
+        res = _call(reg, "browser_read", {"url": f"{site}/teas"})
+        time.sleep(1.0)
+    finally:
+        h.close()
+        srv.shutdown()
+        srv.server_close()
+    hits = [r for r in world.requests if r[0] == "partner"]
+    assert world.partner_hits == 0, f"the page reached the partner the Warden denies ({res.status}): {hits}"
