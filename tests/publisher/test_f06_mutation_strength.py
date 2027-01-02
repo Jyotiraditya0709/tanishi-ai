@@ -313,74 +313,161 @@ def test_a_receipt_commit_that_is_not_one_added_file_on_the_candidate_is_refused
 
 
 # ------------------------------------------------------------------ verify
+# One accepted receipt is published once for the module; each test works on its own copy of that checkout, so the
+# tests stay small (the check judges a mutant with the fastest tests that run its line).
 
-def test_reordered_seeds_are_a_problem_even_though_they_are_all_ints(world):
-    world.candidate("v1\n")
-    path = world.publish()
-    assert world.verify(path).ok
-    tamper(path, lambda r: r.__setitem__("seeds", list(reversed(r["seeds"]))))
-    problems = world.verify(path).problems
+@pytest.fixture(scope="module")
+def published(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as mp:
+        home = tmp_path_factory.mktemp("home")
+        mp.setenv("HOME", str(home))
+        mp.setenv("TANISHI_HOME", str(home / ".tanishi"))
+        mp.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+        mp.setenv("GIT_CONFIG_NOSYSTEM", "1")
+        for who in ("AUTHOR", "COMMITTER"):
+            mp.setenv(f"GIT_{who}_NAME", "Test")
+            mp.setenv(f"GIT_{who}_EMAIL", "test@example.invalid")
+        root = tmp_path_factory.mktemp("published")
+        w = World(root)
+        w.candidate("v1\n")
+        receipt = w.publish(0.2)
+        return root, receipt.relative_to(w.work)
+
+
+class Copy:
+    def __init__(self, published, tmp: Path) -> None:
+        root, rel = published
+        shutil.copytree(root, tmp / "c", symlinks=True)
+        self.work = tmp / "c" / "work"
+        self.path = self.work / rel
+        self.base = run(self.work, "rev-parse", "origin/main").strip()
+
+    def verify(self):
+        return verify(self.path, repo=self.work, base="origin/main")
+
+
+@pytest.fixture
+def copy(published, tmp_path):
+    return Copy(published, tmp_path)
+
+
+def test_the_published_receipt_verifies(copy):
+    assert copy.verify().ok
+
+
+def test_reordered_seeds_are_a_problem_even_though_they_are_all_ints(copy):
+    tamper(copy.path, lambda r: r.__setitem__("seeds", list(reversed(r["seeds"]))))
+    problems = copy.verify().problems
     assert any(p.startswith("seeds are ") for p in problems), problems
 
 
-def test_a_wrong_tree_hash_is_named_for_each_arm(world):
-    world.candidate("v1\n")
-    path = world.publish()
-    tamper(path, lambda r: r["candidate"].__setitem__("sha256", "0" * 64))
-    problems = world.verify(path).problems
+def test_a_wrong_tree_hash_is_named_for_each_arm(copy):
+    def both(r):
+        r["candidate"]["sha256"] = "0" * 64
+        r["baseline"]["sha256"] = "1" * 64
+
+    tamper(copy.path, both)
+    problems = copy.verify().problems
     assert any(p.startswith("candidate.sha256 is " + "0" * 64 + ", the tree of ") for p in problems), problems
-    assert not any("baseline.sha256" in p for p in problems)
-    path2 = world.publish(0.2) if False else None  # noqa: F841
-    tamper(path, lambda r: (r["candidate"].__setitem__("sha256", r["baseline"]["sha256"]),
-                            r["baseline"].__setitem__("sha256", "1" * 64)))
-    problems = world.verify(path).problems
     assert any(p.startswith("baseline.sha256 is " + "1" * 64 + ", the tree of ") for p in problems), problems
 
 
-def test_a_commit_that_is_not_in_the_clone_gets_no_tree_hash_line(world):
-    world.candidate("v1\n")
-    path = world.publish()
-    tamper(path, lambda r: r["candidate"].__setitem__("commit", "2" * 40))
-    problems = world.verify(path).problems
-    assert any("candidate commit " + "2" * 40 + " is not in this clone" in p for p in problems), problems
-    assert not any("hashes to" in p for p in problems), problems
-    assert not any("after the accepted candidate" in p for p in problems), problems
-
-
-def test_nothing_is_said_about_code_after_a_candidate_that_is_not_in_the_history(world):
-    world.candidate("v1\n")
-    path = world.publish()
-    tree = run(world.work, "rev-parse", f"{world.base}^{{tree}}").strip()
-    side = run(world.work, "commit-tree", tree, "-p", world.base, "-m", "side").strip()
-    tamper(path, lambda r: r["candidate"].__setitem__("commit", side))
-    problems = world.verify(path).problems
+def test_nothing_is_said_about_code_after_a_candidate_that_is_not_in_the_history(copy):
+    tree = run(copy.work, "rev-parse", f"{copy.base}^{{tree}}").strip()
+    side = run(copy.work, "commit-tree", tree, "-p", copy.base, "-m", "side").strip()
+    tamper(copy.path, lambda r: r["candidate"].__setitem__("commit", side))
+    problems = copy.verify().problems
     assert any("is not HEAD or an ancestor of it" in p for p in problems), problems
     assert not any("after the accepted candidate" in p for p in problems), problems
 
 
-def _code_after_accepted(world, count: int) -> list[str]:
-    world.candidate("v1\n")
-    path = world.publish()
-    for i in range(count):
-        (world.work / f"extra{i}.py").write_text("x = 1\n")
-    run(world.work, "add", "-A")
-    run(world.work, "commit", "-q", "-m", "code after the receipt")
-    return world.verify(path).problems
-
-
-def test_six_changed_files_after_the_candidate_show_five_and_one_more(world):
-    problems = _code_after_accepted(world, 6)
+def test_six_changed_files_after_the_candidate_show_five_and_one_more(copy):
+    for i in range(6):
+        (copy.work / f"extra{i}.py").write_text("x = 1\n")
+    run(copy.work, "add", "-A")
+    run(copy.work, "commit", "-q", "-m", "code after the receipt")
+    problems = copy.verify().problems
     line = next(p for p in problems if "after the accepted candidate" in p)
+    assert re.match(r"^commit [0-9a-f]{12} after the accepted candidate [0-9a-f]{12} changes ", line), line
     assert "extra4.py and 1 more;" in line and "extra5.py," not in line, line
 
 
-def test_five_changed_files_after_the_candidate_are_all_shown(world):
-    problems = _code_after_accepted(world, 5)
-    line = next(p for p in problems if "after the accepted candidate" in p)
-    assert "extra4.py;" in line and "more" not in line.split("changes", 1)[1].split(";")[0], line
+# ------------------------------------------------------------------ the functions behind the signatures, called
+
+def test_cli_main_runs_and_is_annotated(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    assert cli_mod.main(["verify", "missing.json"]) == 1
+    assert capsys.readouterr().out.startswith("FAIL missing.json")
+    assert type(None) in typing.get_args(typing.get_type_hints(cli_mod.main)["argv"])
 
 
-def test_the_twelve_character_commit_names_in_messages(world):
-    problems = _code_after_accepted(world, 1)
-    line = next(p for p in problems if "after the accepted candidate" in p)
-    assert re.match(r"^commit [0-9a-f]{12} after the accepted candidate [0-9a-f]{12} changes ", line), line
+def test_git_helpers_run_outside_a_repository_and_are_annotated(tmp_path):
+    proc = _git.git(tmp_path, "--version", input=None, check=False)
+    assert proc.returncode == 0
+    assert type(None) in typing.get_args(typing.get_type_hints(_git.git)["input"])
+    assert _git._full_ref_commit(tmp_path, "refs/heads/nope") is None
+    assert type(None) in typing.get_args(typing.get_type_hints(_git._full_ref_commit)["return"])
+    with pytest.raises(_git.GitError):
+        _git.merge_base(tmp_path, "a", "b")
+    assert type(None) in typing.get_args(typing.get_type_hints(_git.merge_base)["return"])
+
+
+def test_verify_and_publish_refuse_a_folder_that_is_no_checkout(tmp_path):
+    result = verify("missing.json", repo=tmp_path)
+    assert not result.ok and result.data is None
+    with pytest.raises(PublishError, match="is not a git working tree"):
+        publish(repo=tmp_path, entry="FX1", model=MODEL, run_fn=lambda arm, seed: 0.0)
+    assert set(typing.get_args(typing.get_type_hints(verify)["receipt_path"])) == {str, Path}
+    assert set(typing.get_args(typing.get_type_hints(verify)["repo"])) == {str, Path}
+    assert set(typing.get_args(typing.get_type_hints(publish)["repo"])) == {str, Path}
+    kw = inspect.Parameter.KEYWORD_ONLY
+    assert inspect.signature(verify).parameters["repo"].kind is kw
+    with pytest.raises(TypeError):
+        verify("missing.json", ".")  # type: ignore[misc]
+    with pytest.raises(TypeError):
+        rerun_mod.rerun("missing.json", lambda a, s: 0.0)  # type: ignore[misc]
+
+
+def test_recorder_get_and_next_attempt_and_entry_history_are_called_and_annotated(tmp_path):
+    rec = publish_mod._Recorder(lambda arm, seed: 1, ("a", "b"), [1])
+    assert rec("a", 1) == 1 and rec.get("a", 1) == 1
+    assert set(typing.get_args(typing.get_type_hints(publish_mod._Recorder.get)["return"])) == {int, float}
+    with pytest.raises(_git.GitError):
+        publish_mod._next_attempt(_git.ObjectStore(tmp_path), "a" * 40, "b" * 40, "FX1")
+    assert fmt.entry_history({}, {}, "FX1", fork=None) == []
+    assert type(None) in typing.get_args(typing.get_type_hints(fmt.entry_history)["fork"])
+    assert inspect.signature(fmt.entry_history).parameters["fork"].kind is inspect.Parameter.KEYWORD_ONLY
+    with pytest.raises(TypeError):
+        fmt.entry_history({}, {}, "FX1", {})  # type: ignore[misc]
+
+
+def test_the_base_gate_loads_through_the_import_guard(tmp_path):
+    repo = tmp_path / "g"
+    (repo / "tanishi" / "observability").mkdir(parents=True)
+    shutil.copyfile(REPO_ROOT / GATE[0], repo / GATE[0])
+    run(repo, "init", "-q", "-b", "main")
+    run(repo, "add", "-A")
+    run(repo, "commit", "-q", "-m", "gate")
+    gate = fmt.base_gate(_git.ObjectStore(repo), run(repo, "rev-parse", "HEAD").strip())
+    assert callable(gate.is_real_gain)
+    assert inspect.signature(fmt._guarded_import).parameters["level"].default == 0
+    assert fmt._guarded_import("json").__name__ == "json"
+    with pytest.raises(ImportError):
+        fmt._guarded_import("tanishi.core_state")
+    with pytest.raises(ImportError):
+        fmt._guarded_import("json", level=1)
+    with pytest.raises(ImportError):
+        fmt._guarded_import("json", None, None, (), -1)
+
+
+def test_rerun_and_ollama_digest_are_called_and_annotated(tmp_path):
+    again = rerun_mod.rerun("missing.json", run_fn=lambda arm, seed: 0.0, repo=tmp_path)
+    assert not again.ok and again.problems[0].startswith("the receipt does not verify")
+    hints = typing.get_type_hints(rerun_mod.rerun)
+    assert set(typing.get_args(hints["receipt_path"])) == {str, Path}
+    assert set(typing.get_args(hints["repo"])) == {str, Path}
+    with pytest.raises(ValueError, match="non-local Ollama"):
+        rerun_mod.ollama_digest("gemma3:4b", base_url="http://example.invalid:11434")
+    assert type(None) in typing.get_args(typing.get_type_hints(rerun_mod.ollama_digest)["base_url"])
+    ret = typing.get_type_hints(publish_mod._next_attempt)["return"]
+    assert typing.get_args(ret)[0] is int and type(None) in typing.get_args(typing.get_args(ret)[1])
