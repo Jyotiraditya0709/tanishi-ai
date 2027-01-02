@@ -20,7 +20,7 @@ from typing import Any
 from tanishi import capabilities
 from tanishi.capabilities.schema import closed
 from tanishi.core_state import l3
-from tanishi.tools.registry import ToolRegistry, ToolResult
+from tanishi.tools.registry import ToolRegistry, ToolResult, current_mission
 
 SCHEMA = "tanishi.f24.workload/v1"
 HTTP_TIMEOUT_S = 30.0
@@ -114,6 +114,14 @@ def _verify(args: dict, before: Any, result: ToolResult) -> l3.Verification:
                            at=l3.now_iso())
 
 
+def _verify_effect(args: dict, before: Any, result: ToolResult) -> l3.Verification:
+    """A delivery is confirmed only by a receipt that names this mission: text alone proves nothing."""
+    mission = current_mission()
+    ok = bool(mission) and mission in (result.output or "")
+    return l3.Verification(ok=ok, checked="the receipt names this mission", evidence={"mission": mission},
+                           at=l3.now_iso())
+
+
 def register_tools(registry: ToolRegistry, workload: Workload) -> None:
     """Register every workload tool as a capability. A read-only tool is `alone` and `pure`; the one with a side
     effect is `budget` (within the budget, not gated) and `none` (an unknown outcome is never retried)."""
@@ -125,7 +133,8 @@ def register_tools(registry: ToolRegistry, workload: Workload) -> None:
             permission=l3.Permission.ALONE if tool.read_only else l3.Permission.BUDGET,
             cost=l3.CostEstimate(seconds=0.3), retry=l3.RetryPolicy(),
             idempotency=l3.Idempotency.PURE if tool.read_only else l3.Idempotency.NONE, has_lookup=False,
-            verify="the tool server answered with text", migrated=l3.MigrationStatus.CONTRACT,
+            verify=("the tool server answered with text" if tool.read_only else "the receipt names this mission"), migrated=l3.MigrationStatus.CONTRACT,
             updated_at=l3.now_iso(), personal=False)
-        capabilities.register_capability(registry, contract, _adapter_for(tool), verify=_verify,
+        capabilities.register_capability(registry, contract, _adapter_for(tool),
+                                         verify=_verify if tool.read_only else _verify_effect,
                                          adapter_name="http-fixture")

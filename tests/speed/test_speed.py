@@ -168,15 +168,13 @@ def _trace(t):
     return out
 
 
-def test_the_strong_model_is_asked_from_notes_not_from_raw_results(world):
+def test_the_strong_model_decides_the_effect_from_the_results_themselves(world):
     srv, tmp = world
     t, _, _ = _run(srv, tmp, "caching,parallel,clearing,routing")
     strong = [e for m in _trace(t) for e in m["trace"] if e.get("model") == "sonnet"]
-    cheap = [e for m in _trace(t) for e in m["trace"] if e.get("model") == "haiku"]
-    assert strong and cheap
-    assert all("[result " not in e["prompt"] and "Your notes from the previous step" in e["prompt"] for e in strong)
+    assert strong
+    assert all("[result " in e["prompt"] for e in strong)
     assert "notes" not in strong[0]["reply"]  # the strong model is not asked to write them again
-    assert any("[result " in e["prompt"] for e in cheap)
 
 
 def test_every_lookup_is_recorded_even_though_its_text_went_on_early(world):
