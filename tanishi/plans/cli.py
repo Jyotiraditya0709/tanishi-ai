@@ -17,8 +17,7 @@ def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="python -m tanishi.plans", description="Objectives become plans.",
         epilog="Objective file keys: title, detail, deadline, commitment, parent_goal_id, origin, personal. An objective is "
-               "personal (planned by a local model only) unless the file says \"personal\": false, or its origin is "
-               "heldout. Only a non-personal objective may go to the Claude plan brain (TANISHI_PLAN_BRAIN=claude).")
+               "personal (planned by a local model only) unless the file says \"personal\": false. Only a non-personal objective may go to the Claude plan brain (TANISHI_PLAN_BRAIN=claude).")
     sub = p.add_subparsers(dest="command", required=True)
     pur = sub.add_parser("pursue", help="store an objective, plan it and run it until it ends")
     pur.add_argument("--objective", required=True, metavar="FILE", help="the objective, a JSON file")

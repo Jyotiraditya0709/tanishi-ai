@@ -180,12 +180,6 @@ class PlanRunner(Runner):
             code = self._first_plan(mid)
             if code is not None:
                 return code
-        else:
-            with tx(self.conn):  # nothing is in flight in a new process
-                self.conn.execute("UPDATE plan_nodes SET state='planned', updated_at=? WHERE mission_id=? "
-                                  "AND kind='task' AND state='running' AND goal_id IN "
-                                  "(SELECT node_id FROM mission_steps WHERE state IN ('ready','claimed'))",
-                                  (l3.now_iso(), mid))
         return self._drive(mid)
 
     def _request(self, kind: str, **more: Any) -> dict[str, Any]:
@@ -241,6 +235,11 @@ class PlanRunner(Runner):
                 if self._paused:
                     return EXIT_PAUSED
                 continue
+            self._reset_running(mid)
+            if not self.inflight and self._awaiting_lease(mid):  # a dead runner's act: its lease must run out first
+                time.sleep(0.5)
+                self._recover()
+                continue
             self._start_ready(mid)
             if self.inflight:
                 cf.wait([f.future for f in self.inflight.values()], timeout=TICK_S, return_when=cf.FIRST_COMPLETED)
@@ -262,6 +261,22 @@ class PlanRunner(Runner):
                                     "every task is done or dropped and the objective is not met")
 
     # ------------------------------------------------------------------ triggers and replanning
+
+    def _reset_running(self, mid: str) -> None:
+        """A node marked running whose step is back to ready (after recovery) is planned again."""
+        now = l3.wall_ms()
+        marks = ",".join("?" * len(self.inflight))
+        with tx(self.conn):
+            self.conn.execute(
+                "UPDATE plan_nodes SET state='planned', updated_at=? WHERE mission_id=? AND kind='task' AND state='running' "
+                "AND goal_id IN (SELECT node_id FROM mission_steps WHERE state='ready' "
+                "OR (state='claimed' AND lease_until_ms <= ?))" + (f" AND goal_id NOT IN ({marks})" if marks else ""),
+                (l3.now_iso(), mid, now, *self.inflight))
+
+    def _awaiting_lease(self, mid: str) -> bool:
+        return self.conn.execute(
+            "SELECT 1 FROM mission_steps WHERE mission_id=? AND state IN ('claimed','intent','unknown') "
+            "AND lease_until_ms > ? LIMIT 1", (mid, l3.wall_ms())).fetchone() is not None
 
     def _apply_pending_drops(self, mid: str) -> None:
         """A drop asked for while its task ran happens once the task is no longer running."""
@@ -325,13 +340,13 @@ class PlanRunner(Runner):
 
     _READY = """
     SELECT s.id FROM plan_nodes n JOIN mission_steps s ON s.node_id = n.goal_id
-     WHERE n.mission_id = ? AND n.kind = 'task' AND n.state = 'planned' AND s.state IN ('ready', 'claimed')
+     WHERE n.mission_id = :mid AND n.kind = 'task' AND n.state = 'planned' AND (s.state = 'ready' OR (s.state = 'claimed' AND s.lease_until_ms <= :now))
        AND NOT EXISTS (SELECT 1 FROM plan_deps d JOIN plan_nodes p ON p.goal_id = d.depends_on
                         WHERE d.node_id = n.goal_id AND p.state <> 'done')
      ORDER BY s.seq"""
 
     def _ready(self, mid: str) -> list[int]:
-        return [r[0] for r in self.conn.execute(self._READY, (mid,)).fetchall()]
+        return [r[0] for r in self.conn.execute(self._READY, {"mid": mid, "now": l3.wall_ms()}).fetchall()]
 
     def _start_ready(self, mid: str) -> None:
         """Claim every ready task the limit allows in one transaction and write their intents in another."""
@@ -363,7 +378,7 @@ class PlanRunner(Runner):
                 rows = self.conn.execute(
                     "UPDATE mission_steps SET state='claimed', lease_owner=:owner, lease_until_ms=:now + :ttl, "
                     "fence=fence+1, attempt=attempt+1, heartbeat_ms=:now, updated_at=:ts WHERE id=:id AND "
-                    f"(state='ready' OR state='claimed') RETURNING {self._COLS}",
+                    f"(state='ready' OR (state='claimed' AND lease_until_ms <= :now)) RETURNING {self._COLS}",
                     {"owner": self.owner, "now": now, "ttl": self.lease_ms, "ts": l3.now_iso(), "id": sid}).fetchall()
                 if not rows:
                     continue

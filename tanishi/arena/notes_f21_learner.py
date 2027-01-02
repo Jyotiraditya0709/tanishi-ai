@@ -62,15 +62,10 @@ def _learn(env: dict[str, str], *args: str) -> dict:
     return json.loads(lines[-1]) if lines else {}
 
 
-def learn_step(context: dict, record: dict, notes: list[str]) -> list[str]:
-    workdir = Path(context["workdir"])
-    workdir.mkdir(parents=True, exist_ok=True)
-    home = workdir.parent
-    db = home / "core_state.db"
-    env = dict(os.environ)
-    env.update({"TANISHI_HOME": str(home), "TANISHI_CORE_STATE_DB": str(db)})
+def mission_of(context: dict, record: dict) -> dict:
+    """The F21 mission one practice run stands for: its failed step carries the verifier's reason as its note."""
     verified = record["score"] >= 1.0
-    mission = {
+    return {
         "mission_id": f"{context['history']}-{record['task_id']}",
         "objective": record["prompt"],
         "family": record["family"],
@@ -79,6 +74,43 @@ def learn_step(context: dict, record: dict, notes: list[str]) -> list[str]:
         "steps": [{"step_id": "1", "capability": "answer", "action": record["prompt"], "output": record["reply"],
                    "verified": verified, "verifier_note": "" if verified else str(record.get("reason") or "")}],
     }
+
+
+def promote_reported(context: dict, record: dict) -> list[str]:
+    """Promote the candidates the confined compile step reported, in the history's home and Core State, on that
+    slot's judge-set copies; a failing promotion is recorded and the rest goes on. Returns the notes F21 kept."""
+    workdir = Path(context["workdir"])
+    home = workdir.parent
+    env = dict(os.environ)
+    repo = str(Path(__file__).resolve().parents[2])
+    packages = home / "learner_packages"
+    env.update({"TANISHI_HOME": str(home), "TANISHI_CORE_STATE_DB": str(home / "core_state.db"),
+                "PYTHONPATH": os.pathsep.join([str(packages), repo]) if packages.is_dir() else repo})
+    report = workdir / "candidates.json"
+    try:
+        ids = json.loads(report.read_text(encoding="utf-8")).get("candidates", [])
+        report.unlink()
+    except (OSError, ValueError):
+        ids = []
+    sets = (context.get("judge_sets") or {}).get(record["family"])
+    for cid in ids if sets else []:
+        try:
+            _learn(env, "promote", "--candidate", str(cid), "--heldout", str(sets["heldout"]), "--fresh",
+                   str(sets["fresh"]))
+        except Exception as e:  # noqa: BLE001
+            with (workdir / "failures.jsonl").open("a", encoding="utf-8") as f:
+                f.write(json.dumps({"run_key": record["run_key"], "step": "promote", "error": str(e)[:300]}) + "\n")
+    return kept_notes(home / "core_state.db")
+
+
+def learn_step(context: dict, record: dict, notes: list[str]) -> list[str]:
+    workdir = Path(context["workdir"])
+    workdir.mkdir(parents=True, exist_ok=True)
+    home = workdir.parent
+    db = home / "core_state.db"
+    env = dict(os.environ)
+    env.update({"TANISHI_HOME": str(home), "TANISHI_CORE_STATE_DB": str(db)})
+    mission = mission_of(context, record)
     path = workdir / f"mission-{record['run_key']}.json"
     path.write_text(json.dumps(mission, ensure_ascii=False), encoding="utf-8")
     failures = workdir / "failures.jsonl"
