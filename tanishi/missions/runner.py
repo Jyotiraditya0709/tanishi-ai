@@ -24,6 +24,7 @@ import math
 import os
 import signal
 import sqlite3
+import threading
 import time
 import uuid
 from dataclasses import dataclass
@@ -37,7 +38,8 @@ from tanishi.missions.store import connect, dumps, event, tx
 logger = logging.getLogger(__name__)
 
 EXIT_OK, EXIT_UNSAFE_SQLITE, EXIT_LOCKED, EXIT_FENCED = 0, 3, 4, 75
-DEFAULT_LEASE_MS = 60_000
+DEFAULT_LEASE_MS = 5_000  # short, so a crashed runner's steps come back fast; a heartbeat keeps a live one's lease
+MAX_LEASE_WAIT_S = 12.0  # how long `--until-idle` waits for another runner's live lease before giving up
 DEFAULT_MAX_ACTS = 3  # acts (claims, in practice) of one step before it is dead-lettered
 # Failure kinds a tool reports when it proves it did nothing, so the step may go back to ready with the same key.
 CLEAN_FAILURES = ("invalid_args", "not_found", "denied")
@@ -188,6 +190,7 @@ class Runner:
             with tx(self.conn):
                 event(self.conn, "runner_started",
                       {"runner": self.owner, "sqlite_version": self.sqlite_version, "pid": os.getpid()})
+            self._start_heartbeat()
             self._recover()
         except Fenced:
             raise  # run() writes lease_refused on this connection, then closes
@@ -195,7 +198,35 @@ class Runner:
             self.close()
             raise
 
+    def _start_heartbeat(self) -> None:
+        """Keep this runner's own live leases alive while it works (an act may outlast the lease). A runner that is
+        stopped or dead stops renewing, so its leases run out and the fence takes over."""
+        self._hb_stop = threading.Event()
+
+        def beat() -> None:
+            conn = None
+            try:
+                conn = connect(self.db_path, migrate=False)
+                while not self._hb_stop.wait(self.lease_ms / 3000.0):
+                    now = l3.wall_ms()
+                    conn.execute("UPDATE mission_steps SET lease_until_ms=?, heartbeat_ms=? WHERE lease_owner=? "
+                                 "AND state IN ('claimed','intent','unknown') AND lease_until_ms > ?",
+                                 (now + self.lease_ms, now, self.owner, now))
+            except sqlite3.Error as exc:
+                logger.warning("heartbeat stopped: %s", type(exc).__name__)
+            finally:
+                if conn is not None:
+                    conn.close()
+
+        self._hb = threading.Thread(target=beat, name="mission-heartbeat", daemon=True)
+        self._hb.start()
+
     def close(self) -> None:
+        hb_stop = getattr(self, "_hb_stop", None)
+        if hb_stop is not None:
+            hb_stop.set()
+            self._hb.join(timeout=5)
+            self._hb_stop = None
         if self.conn is not None:
             try:
                 self.conn.close()
@@ -247,13 +278,22 @@ class Runner:
         assert self.conn is not None
         deadline = None if self.max_wall_s is None else time.monotonic() + self.max_wall_s
         code = EXIT_OK
+        wait_until = 0.0
         try:
             self._settle_all()
             while not self._stop and (deadline is None or time.monotonic() < deadline):
                 step = self._claim()
                 if step is None:
                     if self.until_idle:
-                        break
+                        # A live lease of someone else is not ours to void: wait (a little) for it to run out, then
+                        # recover it. A runner that really is gone never renews it, so this ends.
+                        wait_until = wait_until or time.monotonic() + MAX_LEASE_WAIT_S
+                        if not self._foreign_live() or time.monotonic() >= wait_until:
+                            break
+                        time.sleep(0.1)
+                        self._recover()
+                        self._settle_all()
+                        continue
                     time.sleep(1.0)
                     self._recover()  # leases of a dead runner run out while we wait
                     self._settle_all()
@@ -273,6 +313,13 @@ class Runner:
         finally:
             self.close()
         return code
+
+    def _foreign_live(self) -> bool:
+        row = self.conn.execute(
+            "SELECT 1 FROM mission_steps s JOIN missions m ON m.id = s.mission_id "
+            "WHERE s.state IN ('claimed','intent','unknown') AND s.lease_until_ms > ? AND s.lease_owner IS NOT ? "
+            "AND m.state IN ('pending','running') LIMIT 1", (l3.wall_ms(), self.owner)).fetchone()
+        return row is not None
 
     def stop(self) -> None:
         self._stop = True
