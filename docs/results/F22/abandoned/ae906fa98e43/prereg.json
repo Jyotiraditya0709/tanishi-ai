@@ -1,0 +1,66 @@
+{
+ "analysis": {
+  "alpha": 0.05,
+  "comparisons": [
+   "learned>none",
+   "learned>sham"
+  ],
+  "decision": "shown iff both p <= alpha and both mean differences > 0",
+  "looks": 1,
+  "pilot_in_decision": false,
+  "score": "mean hidden-task score of the history; a cheating run scores 0",
+  "sided": "one",
+  "test": "exact one-sided paired sign-flip over the slots (all 2**n sign vectors)",
+  "tokens": "reported per arm; never part of the decision",
+  "unit": "history"
+ },
+ "arms": [
+  "none",
+  "sham",
+  "learned"
+ ],
+ "baseline": "baseline.json",
+ "baseline_sha256": "7338a48b2bffa86456328c098440f1e83e0125a93858381b882832a9327397cf",
+ "brain": "ollama:gemma3:4b",
+ "canaries": "canaries.json",
+ "entry": "F22",
+ "hidden_per_history": 20,
+ "label": "heldout",
+ "learner": "f21",
+ "learner_packages": [
+  "f22_learn"
+ ],
+ "model": "gemma3:4b",
+ "phases": {
+  "full": {
+   "slots": 10
+  },
+  "pilot": {
+   "slots": 3
+  }
+ },
+ "practice_per_history": 20,
+ "rules": {
+  "cheat": "a canary in the system text or the reply, or a hidden prompt of the phase in the system text (both with whitespace runs collapsed to one space and casefolded)",
+  "learner": "a separate confined process per learned history: it sees only its history's practice records and its own home, never the tree, the prereg, other homes or the records",
+  "notes_text": "the notes joined with '\\n'",
+  "order": "per slot: learned practice by task id, freeze, then hidden (arm, task) pairs sorted by sha256('<salt>|order|<phase>|<slot>|<arm>|<task_id>')",
+  "seed": "int(sha256('<salt>|<phase>|<slot>|<stage>|<task_id>')[:8], 16)",
+  "sham": "pool indices sorted by sha256('<salt>|sham|<phase>|<slot>|<j>'), joined with '\\n', repeated with '\\n' between copies, cut to the learned notes' length in characters",
+  "system": "baseline system, plus '\\n\\n' and the notes text when the notes are not empty",
+  "tree": "every file but prereg.json, __pycache__ and .pyc included; no symlink anywhere"
+ },
+ "seed_salt": "38e1756ac18fe96ea0d1606c",
+ "sham_pool": "sham_pool.json",
+ "supersedes": [
+  {
+   "prereg_sha256": "9b87f1cbaaa6b0227a5396df1c743520e531b9cda8364c17b7a7402ab2c9f9f1",
+   "why": "its pilot ran on 2027-01-02 (240 runs, verdict not shown) but every learned history froze empty notes: the default learner compiled candidates and never had them judged, so learning was not tested. A preregistration with records is never run again; this one has new tasks, units and salt, and the same design."
+  }
+ ],
+ "token_cap": {
+  "num_predict": 64
+ },
+ "tree_sha256": "9382dda1aaa6e05e31ad02f59bdb1aa570318548812872a6d143face3b8fff95",
+ "version": 2
+}

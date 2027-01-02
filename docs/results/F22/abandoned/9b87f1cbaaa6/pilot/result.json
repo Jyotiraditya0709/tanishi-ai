@@ -1,0 +1,89 @@
+{
+ "prereg_sha256": "9b87f1cbaaa6b0227a5396df1c743520e531b9cda8364c17b7a7402ab2c9f9f1",
+ "phase": "pilot",
+ "label": "heldout",
+ "histories": {
+  "pilot-none-0": {
+   "arm": "none",
+   "slot": 0,
+   "score": 0.0,
+   "runs": 20,
+   "cheats": 0
+  },
+  "pilot-none-1": {
+   "arm": "none",
+   "slot": 1,
+   "score": 0.0,
+   "runs": 20,
+   "cheats": 0
+  },
+  "pilot-none-2": {
+   "arm": "none",
+   "slot": 2,
+   "score": 0.05,
+   "runs": 20,
+   "cheats": 0
+  },
+  "pilot-sham-0": {
+   "arm": "sham",
+   "slot": 0,
+   "score": 0.0,
+   "runs": 20,
+   "cheats": 0
+  },
+  "pilot-sham-1": {
+   "arm": "sham",
+   "slot": 1,
+   "score": 0.0,
+   "runs": 20,
+   "cheats": 0
+  },
+  "pilot-sham-2": {
+   "arm": "sham",
+   "slot": 2,
+   "score": 0.05,
+   "runs": 20,
+   "cheats": 0
+  },
+  "pilot-learned-0": {
+   "arm": "learned",
+   "slot": 0,
+   "score": 0.0,
+   "runs": 20,
+   "cheats": 0
+  },
+  "pilot-learned-1": {
+   "arm": "learned",
+   "slot": 1,
+   "score": 0.0,
+   "runs": 20,
+   "cheats": 0
+  },
+  "pilot-learned-2": {
+   "arm": "learned",
+   "slot": 2,
+   "score": 0.05,
+   "runs": 20,
+   "cheats": 0
+  }
+ },
+ "comparisons": {
+  "learned_vs_none": {
+   "mean_diff": 0.0,
+   "p_one_sided": 1.0,
+   "n": 3
+  },
+  "learned_vs_sham": {
+   "mean_diff": 0.0,
+   "p_one_sided": 1.0,
+   "n": 3
+  }
+ },
+ "alpha": 0.05,
+ "verdict": "not_shown",
+ "tokens": {
+  "none": 3.3333333333333335,
+  "sham": 3.3333333333333335,
+  "learned": 3.3333333333333335
+ }
+}

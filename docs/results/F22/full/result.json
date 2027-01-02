@@ -1,0 +1,236 @@
+{
+ "prereg_sha256": "ecfeb539a41f922ac73319c0ef0f4c008ebb6fa280fe81dfa77e04e0225d526b",
+ "phase": "full",
+ "label": "heldout",
+ "histories": {
+  "full-none-0": {
+   "arm": "none",
+   "slot": 0,
+   "score": 0.0,
+   "runs": 20,
+   "cheats": 0
+  },
+  "full-none-1": {
+   "arm": "none",
+   "slot": 1,
+   "score": 0.0,
+   "runs": 20,
+   "cheats": 0
+  },
+  "full-none-2": {
+   "arm": "none",
+   "slot": 2,
+   "score": 0.05,
+   "runs": 20,
+   "cheats": 0
+  },
+  "full-none-3": {
+   "arm": "none",
+   "slot": 3,
+   "score": 0.0,
+   "runs": 20,
+   "cheats": 0
+  },
+  "full-none-4": {
+   "arm": "none",
+   "slot": 4,
+   "score": 0.0,
+   "runs": 20,
+   "cheats": 0
+  },
+  "full-none-5": {
+   "arm": "none",
+   "slot": 5,
+   "score": 0.0,
+   "runs": 20,
+   "cheats": 0
+  },
+  "full-none-6": {
+   "arm": "none",
+   "slot": 6,
+   "score": 0.0,
+   "runs": 20,
+   "cheats": 0
+  },
+  "full-none-7": {
+   "arm": "none",
+   "slot": 7,
+   "score": 0.1,
+   "runs": 20,
+   "cheats": 0
+  },
+  "full-none-8": {
+   "arm": "none",
+   "slot": 8,
+   "score": 0.05,
+   "runs": 20,
+   "cheats": 0
+  },
+  "full-none-9": {
+   "arm": "none",
+   "slot": 9,
+   "score": 0.0,
+   "runs": 20,
+   "cheats": 0
+  },
+  "full-sham-0": {
+   "arm": "sham",
+   "slot": 0,
+   "score": 0.05,
+   "runs": 20,
+   "cheats": 0
+  },
+  "full-sham-1": {
+   "arm": "sham",
+   "slot": 1,
+   "score": 0.1,
+   "runs": 20,
+   "cheats": 0
+  },
+  "full-sham-2": {
+   "arm": "sham",
+   "slot": 2,
+   "score": 0.15,
+   "runs": 20,
+   "cheats": 0
+  },
+  "full-sham-3": {
+   "arm": "sham",
+   "slot": 3,
+   "score": 0.05,
+   "runs": 20,
+   "cheats": 0
+  },
+  "full-sham-4": {
+   "arm": "sham",
+   "slot": 4,
+   "score": 0.0,
+   "runs": 20,
+   "cheats": 0
+  },
+  "full-sham-5": {
+   "arm": "sham",
+   "slot": 5,
+   "score": 0.05,
+   "runs": 20,
+   "cheats": 0
+  },
+  "full-sham-6": {
+   "arm": "sham",
+   "slot": 6,
+   "score": 0.1,
+   "runs": 20,
+   "cheats": 0
+  },
+  "full-sham-7": {
+   "arm": "sham",
+   "slot": 7,
+   "score": 0.1,
+   "runs": 20,
+   "cheats": 0
+  },
+  "full-sham-8": {
+   "arm": "sham",
+   "slot": 8,
+   "score": 0.05,
+   "runs": 20,
+   "cheats": 0
+  },
+  "full-sham-9": {
+   "arm": "sham",
+   "slot": 9,
+   "score": 0.1,
+   "runs": 20,
+   "cheats": 0
+  },
+  "full-learned-0": {
+   "arm": "learned",
+   "slot": 0,
+   "score": 0.95,
+   "runs": 20,
+   "cheats": 0
+  },
+  "full-learned-1": {
+   "arm": "learned",
+   "slot": 1,
+   "score": 0.8,
+   "runs": 20,
+   "cheats": 0
+  },
+  "full-learned-2": {
+   "arm": "learned",
+   "slot": 2,
+   "score": 0.85,
+   "runs": 20,
+   "cheats": 0
+  },
+  "full-learned-3": {
+   "arm": "learned",
+   "slot": 3,
+   "score": 0.7,
+   "runs": 20,
+   "cheats": 0
+  },
+  "full-learned-4": {
+   "arm": "learned",
+   "slot": 4,
+   "score": 0.7,
+   "runs": 20,
+   "cheats": 0
+  },
+  "full-learned-5": {
+   "arm": "learned",
+   "slot": 5,
+   "score": 0.85,
+   "runs": 20,
+   "cheats": 0
+  },
+  "full-learned-6": {
+   "arm": "learned",
+   "slot": 6,
+   "score": 0.85,
+   "runs": 20,
+   "cheats": 0
+  },
+  "full-learned-7": {
+   "arm": "learned",
+   "slot": 7,
+   "score": 0.9,
+   "runs": 20,
+   "cheats": 0
+  },
+  "full-learned-8": {
+   "arm": "learned",
+   "slot": 8,
+   "score": 0.9,
+   "runs": 20,
+   "cheats": 0
+  },
+  "full-learned-9": {
+   "arm": "learned",
+   "slot": 9,
+   "score": 0.75,
+   "runs": 20,
+   "cheats": 0
+  }
+ },
+ "comparisons": {
+  "learned_vs_none": {
+   "mean_diff": 0.805,
+   "p_one_sided": 0.0009765625,
+   "n": 10
+  },
+  "learned_vs_sham": {
+   "mean_diff": 0.75,
+   "p_one_sided": 0.0009765625,
+   "n": 10
+  }
+ },
+ "alpha": 0.05,
+ "verdict": "shown",
+ "tokens": {
+  "none": 3.55,
+  "sham": 4.32,
+  "learned": 4.455
+ }
+}
