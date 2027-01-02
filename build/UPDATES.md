@@ -23,6 +23,16 @@ Newest first. One short entry after each merged entry, written for the owner, wi
   and most are fixed. Nothing counts as built until a separate checker confirms it.
 - Waiting on you, as before: the two Warden patches, and the things in "Needs the owner" in PROGRESS.md.
 
+## 2027-01-02 (afternoon, India time): every Level 3 job now has a build
+- The Mac restarted this morning and wiped some test results in progress. They are being run again.
+- The evolution engine (F23) is now built: all 34 of its "now" checks pass, checked by an agent who did not build it.
+- The rehearsal (F10), where she tries to improve herself and the judge decides, passed its whole exam: 36 of 36.
+  One more test-strength check and it can be marked passing.
+- The first full mission (F17) is built. An attacker found six holes, three of them ways around the safety guard, so
+  they are being fixed before the one real run, which can only be tried once per set of secret objectives.
+- Next: the test-strength checks for F03 to F07, F10 and F15, then marking them passing.
+- Waiting on you: the Warden patches (F01), the second computer account (F03), the CI patch (F03).
+
 ## 2027-01-01: the 48-hour sprint is ready to start
 - Level 3 is now 15 jobs, F12 to F26. The plan is to build all of them in 48 hours. None is built yet.
 - 20 of your 22 waiting pull requests are combined into one, so one green check and one merge can land them.
