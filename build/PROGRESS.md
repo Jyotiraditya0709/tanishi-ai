@@ -59,6 +59,9 @@ Rewritten, not appended. Last update: 2027-01-01, Level 3 setup (no agents ran; 
   local-model time). Integrity clean for both; held-out hashes match.
 - D58 (2027-01-02): tests/loop/test_site_area.py's hook test clears PYTHONPATH (setup only); under the F09 tool an outer
   sitecustomize shadowed its venv's own and failed every rule-3 baseline that judged it. PR #90 with F03's strengthener.
+- D59 (2027-01-02): two F12 break tests' setup follows F12 r2 (lock next to the Core State file; recovery takes only
+  expired leases). Setup only.
+- F12 builder: 31/31 now on exam r2 (2614cbb); owner o1 (launchd at login) and o2 (power-off record) remain.
 
 ## Evidence on main (2027-01-02, fresh clones of origin/main c8f6368, verifiers who built none of these)
 - **F02 PASSES (flipped by #86, 2027-01-02).** `python build/checks/run.py F02` exit 0, "F02: 21 passed, 0 failed". Integrity

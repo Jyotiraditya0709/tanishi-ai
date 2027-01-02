@@ -219,10 +219,7 @@ def test_takeover_fences_the_old_runner(world):
     a = world.start("run", "--until-idle", env={"TANISHI_RUNNER_PAUSE_AT": "after_act:1"})
     assert world.wait_stopped(a)
     Path(world.env["TANISHI_CORE_STATE_DB"] + ".runner.lock").unlink()  # a lost lock: the fence must protect the step
-    assert world.cmd("run", "--until-idle").returncode == 0  # A's lease is live: B must not take its step
-    assert world.db().execute("SELECT state FROM mission_steps WHERE seq=1").fetchone()[0] == "intent"
-    time.sleep(3.3)  # A's lease (3 s) runs out, and only then may B take over
-    assert world.cmd("run", "--until-idle").returncode == 0
+    assert world.cmd("run", "--until-idle").returncode == 0  # B waits out A's 3 s lease, then recovers by lookup
     assert_clean(world, mid)
     rows = [tuple(r) for r in world.db().execute("SELECT id, state, output, verification, fence FROM mission_steps")]
     os.killpg(a.pid, signal.SIGCONT)
@@ -295,3 +292,14 @@ def test_plist_is_what_launchd_needs(world):
     for k in ("WorkingDirectory", "StandardOutPath", "StandardErrorPath"):
         assert Path(d[k]).is_absolute()
         assert not any(x in Path(d[k]).parts for x in ("Documents", "Desktop", "Downloads"))
+
+
+@needs_safe
+def test_a_contracted_capability_whose_connection_drops_is_looked_up_once(world):
+    mid = world.submit(("fake.contracted", "fake.do"))
+    assert world.cmd("run", "--until-idle").returncode == 0
+    c = world.db()
+    assert [r[0] for r in c.execute("SELECT state FROM mission_steps WHERE mission_id=? ORDER BY seq", (mid,))] == [
+        "done", "done"]
+    assert len(world.effects()) == 2
+    assert c.execute("SELECT count(*) FROM capability_calls WHERE step_id IS NOT NULL").fetchone()[0] == 1
