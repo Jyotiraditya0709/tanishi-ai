@@ -194,3 +194,29 @@ def test_describe_clips_at_its_default_and_keeps_its_annotations():
     assert len(item["text"]) == 20000 and item["clipped"] == 1
     (item,) = W.describe([W.Change("ok.txt", "add", W.Entry(W.MODE_FILE, b"a" * 20000))])
     assert len(item["text"]) == 20000 and "clipped" not in item
+
+
+def test_object_format_is_what_git_says_or_sha1(monkeypatch):
+    monkeypatch.setattr(L, "git", lambda repo, *args, **kw: "sha256")
+    assert L.object_format("repo") == "sha256"
+    monkeypatch.setattr(L, "git", lambda repo, *args, **kw: "")
+    assert L.object_format("repo") == "sha1"
+
+    def broken(repo, *args, **kw):
+        raise L.GitError("old git")
+
+    monkeypatch.setattr(L, "git", broken)
+    assert L.object_format("repo") == "sha1"
+
+
+def test_dirty_names_every_tracked_path_whose_index_or_tree_differs(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git = _repo(repo)
+    assert L.dirty(repo) == []
+    (repo / "a.txt").write_text("staged\n")
+    git("add", "a.txt")  # staged: "M  a.txt"
+    (repo / "b.txt").write_text("edited\n")  # tree only: " M b.txt"
+    (repo / "new.txt").write_text("untracked\n")  # not tracked: not listed
+    assert L.dirty(repo) == ["a.txt", "b.txt"]
+    assert L.untracked(repo) == ["new.txt"]

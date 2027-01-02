@@ -321,6 +321,8 @@ def test_the_dirty_refusal_names_five_paths_at_most(tmp_path):
     assert err.value.stage == "parent" and "uncommitted changes" in err.value.reason
     # (the first name loses two characters to the strip() in land.git; see build/memory/open-problems/F05-rule3.md)
     assert re.findall(r"\d\.txt", err.value.reason) == [f"{i}.txt" for i in range(5)]
+    assert all(f"m{i}.txt" in err.value.reason for i in range(1, 5))  # the paths after the first are whole
+    assert "m5.txt" not in err.value.reason and "m6.txt" not in err.value.reason
 
 
 def test_a_workspace_path_that_cannot_be_pruned_is_named_five_at_most(tmp_path, monkeypatch):
@@ -591,3 +593,18 @@ def test_a_loop_result_made_with_the_defaults_is_frozen_and_free():
     assert (res.candidate_sha, res.stage, res.effect, res.confirm_effect) == (None, "", None, None)
     with pytest.raises(FrozenInstanceError):
         res.accepted = False
+
+
+def test_a_run_that_measured_nothing_resolves_its_prediction_at_zero_gain():
+    from tanishi.core_state import predictions
+
+    obj = _bare()
+    run = R._Run(run_id="loop-pred-3", failure=dict(FAILURE))
+    run.prediction_id = predictions.predict_value("loop:p-2", {"gain": 0.1}, 0.5)
+    obj._finish(run, False, "why")  # no effect was ever measured
+    conn = open_db()
+    try:
+        ((actual,),) = conn.execute("SELECT actual FROM predictions WHERE id = ?", (run.prediction_id,)).fetchall()
+    finally:
+        conn.close()
+    assert json.loads(actual) == {"gain": 0.0}
