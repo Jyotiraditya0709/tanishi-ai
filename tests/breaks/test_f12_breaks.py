@@ -156,7 +156,7 @@ def test_a_runner_with_another_home_on_the_same_core_state_does_not_duplicate_a_
         other_home.mkdir()
         b = world.cmd("run", "--until-idle", env={"TANISHI_HOME": str(other_home)})
     else:  # the contract's lost lock (section 3.2), with A past its recheck and its lease still live
-        (world.home / "runner.lock").unlink()
+        (world.tmp / "cs.db.runner.lock").unlink()  # D59: the lock now sits next to the Core State file (F12 r2)
         b = world.cmd("run", "--until-idle")
 
     os.killpg(a.pid, signal.SIGCONT)
@@ -256,7 +256,9 @@ def test_a_nan_in_one_service_reply_does_not_stop_every_other_mission(world):
 @needs_safe
 def test_a_runner_whose_lease_expires_during_recovery_exits_75_with_a_lease_refused_event(world):
     world.submit(("brk.do",))
-    a = world.start("run", "--until-idle", env={"TANISHI_RUNNER_PAUSE_AT": "after_act:0"})
+    # D59: recovery now takes only an expired lease (F12 r2), so the killed runner's lease is short enough to expire
+    a = world.start("run", "--until-idle", env={"TANISHI_RUNNER_PAUSE_AT": "after_act:0",
+                                                "TANISHI_RUNNER_LEASE_MS": "1500"})
     world.procs.append(a)
     assert world.wait_stopped(a)
     os.killpg(a.pid, signal.SIGKILL)
