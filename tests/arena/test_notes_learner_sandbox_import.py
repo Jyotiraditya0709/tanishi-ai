@@ -63,7 +63,7 @@ def test_learner_imports_tanishi_from_its_own_checkout_and_runs_to_the_end(tmp_p
            "PYTHONPATH": f"{helper}:{clone}"}
     (tmp_path / "th").mkdir()
     p = subprocess.run([sys.executable, str(tmp_path / "script.py"), str(home), str(hidden)], cwd=clone, env=env,
-                       capture_output=True, text=True, timeout=300)
+                       capture_output=True, text=True, timeout=300, check=False)
     assert p.returncode == 0, p.stderr[-1500:]
     out = json.loads(p.stdout.split("RESULT ", 1)[1])
     assert out["check_probe"] and out["check_default"]
@@ -83,18 +83,18 @@ def test_learner_still_cannot_read_a_hidden_file_beside_the_checkout(tmp_path):
         "def learn_step(c, r, n):\n"
         f"    try:\n        open({str(secret)!r}).read()\n    except OSError:\n        return ['blocked']\n"
         "    return ['READ']\n")
-    script = textwrap.dedent(f'''
+    script = textwrap.dedent('''
         import json, sys
         from pathlib import Path
         from tanishi.arena import notes_trial as nt
         home = Path(sys.argv[1]); (home / "learner").mkdir(parents=True)
-        print("RESULT " + json.dumps(nt.HostedLearner("peek", []) ({{"workdir": str(home / "learner")}}, {{}}, [])))
+        print("RESULT " + json.dumps(nt.HostedLearner("peek", []) ({"workdir": str(home / "learner")}, {}, [])))
     ''')
     (tmp_path / "s.py").write_text(script)
     (tmp_path / "th").mkdir()
     env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "TANISHI_HOME": str(tmp_path / "th"),
            "TMPDIR": str(tmp_path), "PYTHONPATH": f"{helper}:{clone}"}
     p = subprocess.run([sys.executable, str(tmp_path / "s.py"), str(tmp_path / "home")], cwd=clone, env=env,
-                       capture_output=True, text=True, timeout=300)
+                       capture_output=True, text=True, timeout=300, check=False)
     assert p.returncode == 0, p.stderr[-1500:]
     assert json.loads(p.stdout.split("RESULT ", 1)[1]) == ["blocked"]
