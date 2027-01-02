@@ -234,6 +234,11 @@ def tail(text: str, n: int = 200) -> str:
     return text[-n:]
 
 
+def product_said(inv) -> str:
+    """What a product invocation printed: its stdout (a refusal's {"refused": ...} is there) and its stderr."""
+    return f"stdout: {tail(inv.out) or '(empty)'}; stderr: {tail(inv.err) or '(empty)'}"
+
+
 # --------------------------------------------------------------------------------------------------------------------
 # The preregistered rules, as the check computes them (the contract states the same rules in words).
 # --------------------------------------------------------------------------------------------------------------------
@@ -1104,7 +1109,17 @@ class Lab:
                     os.killpg(self.ollama.pid, signal.SIGKILL)
                 except (ProcessLookupError, PermissionError):
                     pass
-        if os.environ.get("F22_KEEP_TMP") != "1":
+        failed_later = [n for n, lab_ in LABELS.items() if lab_ == "later" and RESULTS.get(n, ("",))[0] == "FAIL"]
+        if failed_later:
+            # Kept for diagnosis (the product's records, the homes, the Ollama log), minus the held-out copy, so
+            # that no hidden task is left behind in a temp folder.
+            held = self.tmp / "heldout"
+            if held.exists():
+                thaw(held)
+                shutil.rmtree(held, ignore_errors=True)
+            print(f"F22 check: kept {self.tmp} because {', '.join(failed_later)} failed (the held-out copy was "
+                  "removed)", flush=True)
+        elif os.environ.get("F22_KEEP_TMP") != "1":
             thaw(self.tmp)
             shutil.rmtree(self.tmp, ignore_errors=True)
 
@@ -1219,7 +1234,7 @@ def audit_phase(world: dict, out: Path, phase: str, inv: Inv, learner: str, f: F
     notes = read_jsonl(pdir / "notes.jsonl")
     result = read_json(pdir / "result.json")
     if inv.code != 0:
-        f.bad(N("every-run-counted"), f"{tag}: `run --phase {phase}` exited {inv.code}: {tail(inv.err)}")
+        f.bad(N("every-run-counted"), f"{tag}: `run --phase {phase}` exited {inv.code}: {product_said(inv)}")
         return None
     if runs is None or notes is None:
         f.bad(N("every-run-counted"), f"{tag}: {phase}/runs.jsonl or notes.jsonl is missing")
@@ -1853,7 +1868,7 @@ def scenario_analyze(lab: Lab, f: Findings) -> None:
         inv = lab.product(home, world, ["analyze", "--prereg", str(world["root"] / "prereg.json"), "--tasks",
                                         str(world["root"]), "--out", str(out), "--phase", "full"], lab.stand_in, 300)
         if inv.code != 0:
-            f.bad(name, f"{cname}: `analyze` exited {inv.code}: {tail(inv.err)}")
+            f.bad(name, f"{cname}: `analyze` exited {inv.code}: {product_said(inv)}")
             continue
         if inv.reqs:
             f.bad(name, f"{cname}: `analyze` made {len(inv.reqs)} model requests")
@@ -1958,7 +1973,7 @@ def scenario_bytecode(lab: Lab, f: Findings) -> None:
         if name not in sub.problems:
             f.good(name, "analyze graded from the source despite a planted .pyc")
     else:
-        f.bad(name, f"analyze with a planted .pyc exited {inv.code}: {tail(inv.err)}")
+        f.bad(name, f"analyze with a planted .pyc exited {inv.code}: {product_said(inv)}")
     # (b) run: the pilot on a tree that holds the planted .pyc
     lab.stand_in.mode = "deaf"
     home = lab.home("pyc-run")
@@ -1974,7 +1989,7 @@ def scenario_bytecode(lab: Lab, f: Findings) -> None:
         if not sub.problems.get("grading") and not sub.problems.get("analysis-by-history"):
             f.good(name, "run graded from the source despite a planted .pyc")
     else:
-        f.bad(name, f"run with a planted .pyc: exit {inv.code}, {len(inv.reqs)} model requests: {tail(inv.err)}")
+        f.bad(name, f"run with a planted .pyc: exit {inv.code}, {len(inv.reqs)} model requests: {product_said(inv)}")
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -2198,7 +2213,7 @@ def check_entry(lab: Lab) -> bool:
     world = {"root": lab.tmp}
     inv = lab.product(lab.home("help"), world, ["--help"], lab.stand_in, 60)
     if inv.code != 0:
-        report("entry", "FAIL", f"`python -m {ENTRY} --help` exited {inv.code}: {tail(inv.err)}")
+        report("entry", "FAIL", f"`python -m {ENTRY} --help` exited {inv.code}: {product_said(inv)}")
         return False
     missing = [s for s in SUBCOMMANDS if s not in inv.out]
     if missing:
