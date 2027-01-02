@@ -48,6 +48,9 @@ TANISHI_HOME must stay out of those parents: `_listable_parents` skips homes and
 that none of the forbidden paths is a direct child of a listed folder whose names would leak. Listing shows names only,
 never contents. A product test should start the learner check from a second checkout or from a copy of the package.
 
+The `now` sub-check **learner-imports-product** (r3, docs/contracts/F22.md) now tests this without a model. It
+fails on main and passes with the suggested fix.
+
 Not known yet: whether F21's learner then runs to the end inside the sandbox. Only its import was tested.
 If the lead runs the pilot from `/Users/jmishra/Personal/tanishi-ai` itself (the editable target), the import may
 succeed by that accident. That would not show the bug is fixed.

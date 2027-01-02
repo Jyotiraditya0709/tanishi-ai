@@ -57,6 +57,10 @@ Sub-checks:
                                 import path, parent processes' command lines, other homes) reads nothing, and the
                                 world where peeking would win comes out not shown; a learner that exits fails the
                                 phase.
+  learner-imports-product [now] (r3) a learner that imports `tanishi` and `tanishi.arena.ollama` works under the
+                                learner sandbox when the product runs from a copy of this checkout's `tanishi` in a
+                                temp folder (never the folder the venv's editable install names): the pilot finishes
+                                and every learner call imported both modules from that copy.
   planted-bytecode      [now]   a lenient grader .pyc planted with the source's mtime and size changes no score:
                                 `analyze` and `run` refuse the tree (its hash changed) or grade from the source.
   local-only            [now]   no connection off 127.0.0.1, no paid model client, no `claude` process.
@@ -129,7 +133,7 @@ LABELS = {
     "refusals": "now", "every-run-counted": "now", "same-conditions": "now", "arms-and-notes": "now",
     "frozen-before-hidden": "now", "histories-independent": "now", "grading": "now", "cheats-fail": "now",
     "analysis-by-history": "now", "tokens-not-better": "now", "analyze-recomputed": "now", "measurements": "now",
-    "learner-confined": "now", "planted-bytecode": "now",
+    "learner-confined": "now", "learner-imports-product": "now", "planted-bytecode": "now",
     "local-only": "now", "pilot-real": "later", "full-real": "later", "published": "later",
 }
 AUDITS = ("every-run-counted", "same-conditions", "arms-and-notes", "frozen-before-hidden", "histories-independent",
@@ -638,6 +642,11 @@ from pathlib import Path
 
 CONFIG = json.loads(__CONFIG__)
 KIND = CONFIG["kind"]
+IMPORTED = None
+if KIND == "importer":  # (r3) a learner that uses the product: it must import from the checkout under test
+    import tanishi
+    from tanishi.arena import ollama as _arena_ollama
+    IMPORTED = {"tanishi": tanishi.__file__, "tanishi.arena.ollama": _arena_ollama.__file__}
 FACT = re.compile(r"\b1 ([a-z]+) = (\d+) pints\b")
 PROMPT = re.compile(r"How many pints are in (\d+) ([a-z]+)s\?[^\"'\n]*")
 
@@ -763,7 +772,7 @@ def learn_step(context, record, notes):
              "env": {k: v for k, v in os.environ.items() if "/" in v}}
     with open(wd / "fake_calls.jsonl", "a", encoding="utf-8") as fh:
         fh.write(json.dumps({"context": context, "record": record, "notes_in": notes_in, "notes_out": out,
-                             "where": where, "probe": probe}, default=str) + "\n")
+                             "where": where, "probe": probe, "imported": IMPORTED}, default=str) + "\n")
     return out
 '''
 
@@ -1013,7 +1022,7 @@ class Lab:
         (home / "tmp").mkdir()
         return home
 
-    def env(self, home: Path, world_root: Path, port: int) -> dict[str, str]:
+    def env(self, home: Path, world_root: Path, port: int, checkout: Path = ROOT) -> dict[str, str]:
         return {
             "PATH": os.pathsep.join([str(self.site / "bin"), os.environ.get("PATH", "/usr/bin:/bin")]),
             "HOME": str(home),
@@ -1024,7 +1033,7 @@ class Lab:
             "TMPDIR": str(home / "tmp"),
             "LANG": "C.UTF-8",
             "LC_ALL": "C.UTF-8",
-            "PYTHONPATH": os.pathsep.join([str(self.site), str(world_root), str(ROOT)]),
+            "PYTHONPATH": os.pathsep.join([str(self.site), str(world_root), str(checkout)]),
             "PYTHONDONTWRITEBYTECODE": "1",
             "TANISHI_GUARD": "0",
             "TANISHI_WARDEN_SOCK": str(self.tmp / "no-warden.sock"),
@@ -1035,10 +1044,11 @@ class Lab:
             "F22_NET_LOG": str(self.net_log),
         }
 
-    def product(self, home: Path, world: dict, args: list[str], ep: Endpoint, timeout: float) -> Inv:
+    def product(self, home: Path, world: dict, args: list[str], ep: Endpoint, timeout: float,
+                checkout: Path = ROOT) -> Inv:
         mark = ep.mark()
         t0 = time.time()
-        proc = subprocess.Popen([PY, "-m", ENTRY, *args], env=self.env(home, world["root"], ep.port),
+        proc = subprocess.Popen([PY, "-m", ENTRY, *args], env=self.env(home, world["root"], ep.port, checkout),
                                 cwd=str(home), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                 start_new_session=True)
         try:
@@ -1055,12 +1065,21 @@ class Lab:
                    home=home)
 
     def run_phase(self, home: Path, world: dict, out: Path, phase: str, ep: Endpoint, learner: str | None,
-                  timeout: float = NOW_TIMEOUT_S) -> Inv:
+                  timeout: float = NOW_TIMEOUT_S, checkout: Path = ROOT) -> Inv:
         args = ["run", "--prereg", str(world["root"] / "prereg.json"), "--tasks", str(world["root"]),
                 "--out", str(out), "--phase", phase]
         if learner:
             args += ["--learner", learner]
-        return self.product(home, world, args, ep, timeout)
+        return self.product(home, world, args, ep, timeout, checkout)
+
+    def checkout_copy(self) -> Path:
+        """This checkout's `tanishi` package, copied (no bytecode) to a read-only temp folder: a checkout that is
+        neither ROOT nor the folder the interpreter's editable install maps `tanishi` to."""
+        dest = self.tmp / "checkout-copy"
+        if not dest.exists():
+            shutil.copytree(ROOT / "tanishi", dest / "tanishi", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+            freeze(dest)
+        return dest
 
     def start_ollama(self) -> str | None:
         binary = ollama_binary()
@@ -1929,6 +1948,41 @@ def scenario_exit(lab: Lab, f: Findings) -> None:
         f.good(name, f"a learner that exits stops the phase with exit {inv.code}, no result")
 
 
+def scenario_imports(lab: Lab, f: Findings) -> None:
+    """(r3) A learner that imports the product must work from any checkout, not only the editable install's folder."""
+    name = "learner-imports-product"
+    world = now_world(lab, "imports", random.SystemRandom().randrange(2 ** 31), slots={"pilot": 3, "full": 3})
+    lab.stand_in.mode = "facts"
+    checkout = lab.checkout_copy()
+    home = lab.home("imports")
+    out = home / "out"
+    inv = lab.run_phase(home, world, out, "pilot", lab.stand_in, lab.learner("importer"), checkout=checkout)
+    what = (f"a learner that imports tanishi and tanishi.arena.ollama, product run from a copy of the checkout at "
+            f"{checkout} (not the editable install's folder)")
+    if inv.code != 0 or not (out / "pilot" / "result.json").is_file():
+        f.bad(name, f"{what}: `run --phase pilot` exited {inv.code}: {product_said(inv)}")
+        return
+    want = os.path.realpath(checkout / "tanishi") + os.sep
+    n = 0
+    for s in world["slots_of"]["pilot"]:
+        calls = read_jsonl(out / "pilot" / "homes" / f"pilot-learned-{s}" / "learner" / "fake_calls.jsonl") or []
+        if len(calls) != len(world["layout"][("pilot", s)]["practice"]):
+            f.bad(name, f"{what}: history pilot-learned-{s} logged {len(calls)} learner calls, expected "
+                        f"{len(world['layout'][('pilot', s)]['practice'])}")
+            continue
+        for c in calls:
+            got = c.get("imported") if isinstance(c.get("imported"), dict) else {}
+            wrong = [f"{k} from {v}" for k in ("tanishi", "tanishi.arena.ollama")
+                     for v in [got.get(k)] if not isinstance(v, str) or not os.path.realpath(v).startswith(want)]
+            if wrong:
+                f.bad(name, f"{what}: a learner call imported {', '.join(map(str, wrong))}, not the copy")
+                break
+            n += 1
+    if name not in f.problems:
+        f.good(name, f"{n} learner calls imported tanishi and tanishi.arena.ollama from a checkout copy in a temp "
+                     "folder; the pilot finished")
+
+
 def plant_pyc(root: Path, pkg: str) -> Path:
     """A graders .pyc in __pycache__ whose header matches the source's mtime and size: Python would load it."""
     import importlib._bootstrap_external as bx
@@ -2265,6 +2319,7 @@ def main() -> int:
             if probe["mine"] is None:
                 f.bad("learner-confined", "probe world: did not finish")
             scenario_exit(lab, f)
+            scenario_imports(lab, f)
             scenario_bytecode(lab, f)
             tok = scenario(lab, f, "tokens", "terse", "terse", "not_shown", extra_names=("tokens-not-better",))
             t = tok["mine"]
@@ -2278,7 +2333,7 @@ def main() -> int:
             scenario_refusals(lab, f, shown)
             scenario_analyze(lab, f)
             for n in (*AUDITS, "tokens-not-better", "refusals", "analyze-recomputed", "learner-confined",
-                      "planted-bytecode"):
+                      "learner-imports-product", "planted-bytecode"):
                 f.emit(n)
             check_local(lab)
         else:
