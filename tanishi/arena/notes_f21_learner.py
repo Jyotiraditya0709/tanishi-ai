@@ -81,10 +81,24 @@ def learn_step(context: dict, record: dict, notes: list[str]) -> list[str]:
     }
     path = workdir / f"mission-{record['run_key']}.json"
     path.write_text(json.dumps(mission, ensure_ascii=False), encoding="utf-8")
-    compiled = _learn(env, "compile", "--mission", str(path), "--baseline", str(context["baseline"]))
+    failures = workdir / "failures.jsonl"
+
+    def failed(step: str, e: Exception) -> None:
+        with failures.open("a", encoding="utf-8") as f:
+            f.write(json.dumps({"run_key": record["run_key"], "step": step, "error": str(e)[:300]}) + "\n")
+
+    # Whatever F21 kept is what the history learned: a step that fails is recorded and the rest goes on.
+    try:
+        compiled = _learn(env, "compile", "--mission", str(path), "--baseline", str(context["baseline"]))
+    except Exception as e:  # noqa: BLE001
+        failed("compile", e)
+        compiled = {}
     sets = (context.get("judge_sets") or {}).get(record["family"])
     if sets:
         for cid in compiled.get("candidates", []):
-            _learn(env, "promote", "--candidate", cid, "--heldout", str(sets["heldout"]), "--fresh",
-                   str(sets["fresh"]))
+            try:
+                _learn(env, "promote", "--candidate", cid, "--heldout", str(sets["heldout"]), "--fresh",
+                       str(sets["fresh"]))
+            except Exception as e:  # noqa: BLE001
+                failed("promote", e)
     return kept_notes(db)

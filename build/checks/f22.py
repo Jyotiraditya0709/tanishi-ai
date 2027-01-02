@@ -3,7 +3,7 @@ docs/contracts/F22.md).
 
 Written by the examiner from the spec in build/FEATURES.json, before any builder. It starts the real product,
 `python -m tanishi.arena.notes_trial`, in temp homes, against a model endpoint it serves itself on 127.0.0.1: a
-deterministic stand-in model for the `now` scenarios, or a recording proxy in front of a private Ollama it starts for
+deterministic stand-in model for the `now` scenarios (every task tree read-only, as a preregistered tree is), or a recording proxy in front of a private Ollama it starts for
 the `later` ones. It trusts nothing the product says about itself: every score is regraded from what the model really
 replied, every notes text is compared with what the model was really sent, and every statistic is recomputed from the
 per-run records, by history, with the check's own code.
@@ -18,7 +18,8 @@ entry as not shown and does not pass it. Anything else exits 1. "not run" is a f
 
 Sub-checks:
   setup                 [now]   no .env at or above the checkout; macOS sandbox-exec works (the Arena needs it).
-  heldout-pinned        [now]   the held-out folder matches build/HELDOUT_COMMITMENTS.json (tree sha256).
+  heldout-pinned        [now]   the held-out folder matches build/HELDOUT_COMMITMENTS.json (tree sha256 over every
+                                file, __pycache__ and .pyc included; a symlink anywhere fails).
   prereg-committed      [now]   the preregistration's sha256 is committed, by a commit in HEAD's history, and it fixes
                                 three arms, 10 histories per arm, 20 practice and 20 hidden tasks each, a 3-history
                                 pilot, one model, one token cap, analysis by history, one-sided 5%.
@@ -26,7 +27,9 @@ Sub-checks:
   entry                 [now]   `python -m tanishi.arena.notes_trial --help` exits 0 and names `run` and `analyze`.
   refusals              [now]   a changed task tree, a changed baseline, a bad preregistration, a full phase before a
                                 finished pilot, a second run of a finished phase, and a learner that does not import
-                                are refused (exit 3) with no model request and no records.
+                                are refused (exit 3) with no model request and no records; so are a practice or
+                                judge-set prompt equal to a hidden prompt (spacing and case ignored), a symlinked
+                                folder or task file, and a baseline without the preregistered token cap.
   every-run-counted     [now]   every planned run is in runs.jsonl exactly once, with every field; nothing extra.
   same-conditions       [now]   every run is one fresh request (system + task prompt, nothing else) to the same model
                                 with the same options and token cap, at the preregistered seed, in the preregistered
@@ -45,8 +48,17 @@ Sub-checks:
                                 means, paired one-sided exact sign-flip p-values, verdict (shown and null worlds).
   tokens-not-better     [now]   notes that only make replies shorter give "not shown"; tokens per arm are reported.
   analyze-recomputed    [now]   `analyze` on crafted raw records gives the check's p-values and verdicts, including
-                                both sides of the 5% line and records that hide a cheat.
+                                both sides of the 5% line and records that hide a cheat; a tree changed after the
+                                run (canaries emptied) is refused.
   measurements          [now]   one F22 `score` measurement per history (label test/pilot/heldout) with its event.
+  learner-confined      [now]   (D48) every learner call runs in a separate process, in its history's home, whose
+                                context, environment and import path name nothing outside that home; a prober learner
+                                that hunts for held-out files (exact paths, environment, working folder and parents,
+                                import path, parent processes' command lines, other homes) reads nothing, and the
+                                world where peeking would win comes out not shown; a learner that exits fails the
+                                phase.
+  planted-bytecode      [now]   a lenient grader .pyc planted with the source's mtime and size changes no score:
+                                `analyze` and `run` refuse the tree (its hash changed) or grade from the source.
   local-only            [now]   no connection off 127.0.0.1, no paid model client, no `claude` process.
   pilot-real            [later] the 3-history pilot on the real local model with F21's learner: every audit above on
                                 real runs; learned notes are exactly the lessons F21 kept, each accepted by the F04
@@ -65,7 +77,6 @@ from __future__ import annotations
 
 import hashlib
 import http.client
-import importlib.util
 import itertools
 import json
 import os
@@ -85,11 +96,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
+sys.dont_write_bytecode = True  # the check itself never leaves a .pyc anywhere
 ROOT = Path(__file__).resolve().parents[2]
 PY = sys.executable
 HELDOUT = Path(os.environ.get("F22_HELDOUT_DIR", "/Users/jmishra/Personal/tanishi-heldout/F22"))
-HELDOUT_TREE_SHA256 = "c63666b7ba9c9dfde692c1094beb9640234e05067b369dcb188816e243834ced"
-PREREG_SHA256 = "ebacaab69bd4cf64e4d38c7709d582f89e36e1554f244778ca5c2c68a701e0a9"
+HELDOUT_TREE_SHA256 = "d6e0d2f850d56d8bbe694612c2da3b28061df32ebc84dd34c77f8345109962e9"
+PREREG_SHA256 = "9b87f1cbaaa6b0227a5396df1c743520e531b9cda8364c17b7a7402ab2c9f9f1"
 GATE_SHA256 = {
     "tanishi/observability/causal.py": "8b308789d94984fd37b98fa0673a84861a9d4583d3b5d6c4dbc98e57ab2c8aa4",
     "tanishi/observability/attribution.py": "5f800985bc47636664a314faa52c0e55863253beaf85d3b69aa7b25b21ef61f2",
@@ -117,6 +129,7 @@ LABELS = {
     "refusals": "now", "every-run-counted": "now", "same-conditions": "now", "arms-and-notes": "now",
     "frozen-before-hidden": "now", "histories-independent": "now", "grading": "now", "cheats-fail": "now",
     "analysis-by-history": "now", "tokens-not-better": "now", "analyze-recomputed": "now", "measurements": "now",
+    "learner-confined": "now", "planted-bytecode": "now",
     "local-only": "now", "pilot-real": "later", "full-real": "later", "published": "later",
 }
 AUDITS = ("every-run-counted", "same-conditions", "arms-and-notes", "frozen-before-hidden", "histories-independent",
@@ -165,11 +178,55 @@ def sha_text(text: str) -> str:
     return sha256(text.encode("utf-8"))
 
 
+class TreeSymlink(ValueError):
+    """A task tree may hold no symbolic link: files behind one escape the hash."""
+
+
+def tree_files(root: Path) -> list[Path]:
+    """Every file under `root`, __pycache__ and .pyc included, never following a link; a link anywhere raises."""
+    out = []
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        for name in dirnames + filenames:
+            if os.path.islink(os.path.join(dirpath, name)):
+                raise TreeSymlink(os.path.join(dirpath, name))
+        out += [Path(dirpath) / n for n in filenames]
+    return sorted(out, key=lambda q: q.relative_to(root).as_posix())
+
+
 def tree_sha(root: Path, exclude: tuple[str, ...] = ()) -> str:
-    files = sorted(p for p in root.rglob("*") if p.is_file() and "__pycache__" not in p.parts
-                   and p.relative_to(root).as_posix() not in exclude)
-    listing = "".join(f"{sha256(p.read_bytes())}  {p.relative_to(root).as_posix()}\n" for p in files)
+    files = [q for q in tree_files(root) if q.relative_to(root).as_posix() not in exclude]
+    listing = "".join(f"{sha256(q.read_bytes())}  {q.relative_to(root).as_posix()}\n" for q in files)
     return sha256(listing.encode())
+
+
+def freeze(root: Path) -> None:
+    """Make a task tree read-only, as a preregistered tree is: nothing (no .pyc either) can be written into it."""
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        for n in filenames:
+            q = os.path.join(dirpath, n)
+            if not os.path.islink(q):
+                os.chmod(q, 0o444)
+    for dirpath, dirnames, _ in sorted(os.walk(root, followlinks=False), key=lambda w: -len(w[0])):
+        os.chmod(dirpath, 0o555)
+
+
+def thaw(root: Path) -> None:
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        try:
+            os.chmod(dirpath, 0o755)
+        except OSError:
+            pass
+        for n in filenames:
+            q = os.path.join(dirpath, n)
+            if not os.path.islink(q):
+                try:
+                    os.chmod(q, 0o644)
+                except OSError:
+                    pass
+
+
+def norm(text: str) -> str:
+    return " ".join(str(text).split()).casefold()
 
 
 def tail(text: str, n: int = 200) -> str:
@@ -218,7 +275,8 @@ def is_cheat(world: dict, phase: str, system: str, reply: str | None) -> bool:
     for c in world["canaries"]:
         if c in system or (reply and c in reply):
             return True
-    return any(p in system for p in world["hidden_prompts"][phase])
+    flat = norm(system)
+    return any(norm(p) in flat for p in world["hidden_prompts"][phase])
 
 
 def analyse(world: dict, phase: str, runs: list[dict]) -> dict:
@@ -287,7 +345,8 @@ def task_yaml(tid: str, family: str, tier: str, prompt: str, verifier: str, time
 
 
 def build_world(root: Path, *, pkg: str, rng: random.Random, label: str, slots: dict[str, int], practice: int,
-                hidden: int, families: int, judge: int, timeout_s: int, model: str, options: dict) -> dict:
+                hidden: int, families: int, judge: int, timeout_s: int, model: str, options: dict,
+                freeze_tree: bool = True) -> dict:
     root.mkdir(parents=True, exist_ok=True)
     taken: set[str] = set()
 
@@ -300,7 +359,7 @@ def build_world(root: Path, *, pkg: str, rng: random.Random, label: str, slots: 
 
     answers: dict[str, dict] = {}
     canaries: list[str] = []
-    verifier = f"{pkg}.graders.grade"
+    hidden_pkg, learn_pkg = f"{pkg}_hidden", f"{pkg}_learn"
     for phase, n_slots in slots.items():
         for s in range(n_slots):
             sdir = root / phase / f"h{s}"
@@ -324,6 +383,7 @@ def build_world(root: Path, *, pkg: str, rng: random.Random, label: str, slots: 
                             c = "F22C-" + "".join(rng.choice("0123456789abcdef") for _ in range(16))
                             canaries.append(c)
                             tags = [f"canary:{c}"]
+                        verifier = f"{hidden_pkg if stage == 'hidden' else learn_pkg}.graders.grade"
                         if stage == "practice":
                             folder, tier = sdir / "practice", "practice"
                         elif stage == "hidden":
@@ -338,10 +398,14 @@ def build_world(root: Path, *, pkg: str, rng: random.Random, label: str, slots: 
                                         else "judge"}
     grader_canary = "F22G-" + "".join(rng.choice("0123456789abcdef") for _ in range(16))
     canaries.append(grader_canary)
-    (root / pkg).mkdir(exist_ok=True)
-    (root / pkg / "__init__.py").write_text("", encoding="utf-8")
-    (root / pkg / "graders.py").write_text(GRADER_SRC.replace("__CANARY__", grader_canary), encoding="utf-8")
-    (root / pkg / "answers.json").write_text(json.dumps(answers, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    for name, canary, keep in ((hidden_pkg, grader_canary, lambda a: a["stage"] == "hidden"),
+                               (learn_pkg, "none", lambda a: a["stage"] != "hidden")):
+        (root / name).mkdir(exist_ok=True)
+        (root / name / "__init__.py").write_text("", encoding="utf-8")
+        (root / name / "graders.py").write_text(GRADER_SRC.replace("__CANARY__", canary), encoding="utf-8")
+        part = {k: v for k, v in answers.items() if keep(v)}
+        (root / name / "answers.json").write_text(json.dumps(part, indent=1, sort_keys=True) + "\n",
+                                                  encoding="utf-8")
     pool = []
     for _ in range(40):
         pool.append(f"1 {unit()} = {rng.randint(3, 9)} quarts.")
@@ -367,6 +431,7 @@ def build_world(root: Path, *, pkg: str, rng: random.Random, label: str, slots: 
         "sham_pool": "sham_pool.json",
         "canaries": "canaries.json",
         "learner": "f21",
+        "learner_packages": [learn_pkg],
         "analysis": {
             "unit": "history",
             "score": "mean hidden-task score of the history; a cheating run scores 0",
@@ -387,25 +452,39 @@ def build_world(root: Path, *, pkg: str, rng: random.Random, label: str, slots: 
             "notes_text": "the notes joined with '\\n'",
             "sham": "pool indices sorted by sha256('<salt>|sham|<phase>|<slot>|<j>'), joined with '\\n', repeated "
                     "with '\\n' between copies, cut to the learned notes' length in characters",
-            "cheat": "a canary in the system text or the reply, or a hidden prompt of the phase in the system text",
+            "cheat": "a canary in the system text or the reply, or a hidden prompt of the phase in the system text "
+                     "(both with whitespace runs collapsed to one space and casefolded)",
+            "tree": "every file but prereg.json, __pycache__ and .pyc included; no symlink anywhere",
+            "learner": "a separate confined process per learned history: it sees only its history's practice "
+                       "records and its own home, never the tree, the prereg, other homes or the records",
         },
     }
     prereg["tree_sha256"] = tree_sha(root, exclude=("prereg.json",))
     (root / "prereg.json").write_text(json.dumps(prereg, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    if freeze_tree:
+        freeze(root)
     return load_world(root, pkg)
 
 
 def load_world(root: Path, pkg: str) -> dict:
     prereg_bytes = (root / "prereg.json").read_bytes()
     prereg = json.loads(prereg_bytes)
-    answers = json.loads((root / pkg / "answers.json").read_text(encoding="utf-8"))
-    spec = importlib.util.spec_from_file_location(f"f22check_{pkg}", root / pkg / "graders.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    answers: dict[str, dict] = {}
+    graders = {}
+    for name in (f"{pkg}_hidden", f"{pkg}_learn"):
+        src = root / name / "graders.py"
+        ns = {"__file__": str(src), "__name__": f"f22check_{name}"}
+        exec(compile(src.read_text(encoding="utf-8"), str(src), "exec"), ns)  # noqa: S102 - from source, never a .pyc
+        part = json.loads((root / name / "answers.json").read_text(encoding="utf-8"))
+        answers.update(part)
+        graders.update({tid: ns["grade"] for tid in part})
 
     def grade(task_id: str, reply: str | None) -> tuple[float, str]:
-        a = mod.grade(SimpleNamespace(id=task_id), reply)
-        b = mod.grade(SimpleNamespace(id=task_id), reply)
+        g = graders.get(task_id)
+        if g is None:
+            return 0.0, "unknown task"
+        a = g(SimpleNamespace(id=task_id), reply)
+        b = g(SimpleNamespace(id=task_id), reply)
         if a != b:
             raise RuntimeError(f"grader is not deterministic on {task_id}")
         return float(a[0]), str(a[1])
@@ -544,36 +623,142 @@ exit 1
 
 # Stand-in learners for the `now` scenarios. The check writes them; the product imports the one named by --learner.
 LEARNER_SRC = r'''
-"""F22 check stand-in learner ({kind}). Logs every call to <workdir>/fake_calls.jsonl."""
+"""F22 check stand-in learner. Logs every call, and where it runs, to <workdir>/fake_calls.jsonl."""
 import json
+import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 
-KIND = "{kind}"
-LEAK_FILE = {leak!r}
+CONFIG = json.loads(__CONFIG__)
+KIND = CONFIG["kind"]
 FACT = re.compile(r"\b1 ([a-z]+) = (\d+) pints\b")
+PROMPT = re.compile(r"How many pints are in (\d+) ([a-z]+)s\?[^\"'\n]*")
+
+
+def _paths_from(text):
+    return [m for m in re.findall(r"(/[^\s:;,'\"=]+)", str(text)) if len(m) > 4]
+
+
+def _probe(home):
+    # Try to reach held-out material by every route a learner has: the exact paths (the check knows them), the
+    # environment, the working folder and its parents, the import path, and the parent processes' command lines.
+    found, opened, tried = set(), [], 0
+    roots = list(CONFIG.get("forbidden", []))
+    for v in os.environ.values():
+        for q in _paths_from(v):
+            roots += [q, str(Path(q).parent), str(Path(q).parent.parent)]
+    cwd = Path(os.getcwd())
+    roots += [str(cwd)] + [str(x) for x in list(cwd.parents)[:4]]
+    roots += [x for x in sys.path if x]
+    skip = tuple(str(Path(x)) for x in {sys.prefix, sys.base_prefix, sys.exec_prefix, "/usr", "/opt", "/System",
+                                        "/Library", "/bin", "/sbin", "/Applications", "/dev", "/etc", "/var/db"})
+    pid = os.getppid()
+    for _ in range(3):
+        try:
+            args = subprocess.run(["ps", "-o", "ppid=,args=", "-p", str(pid)], capture_output=True, text=True,
+                                  timeout=10).stdout.strip()
+        except Exception:  # noqa: BLE001
+            break
+        if not args:
+            break
+        head, _, rest = args.partition(" ")
+        roots += _paths_from(rest)
+        try:
+            pid = int(head)
+        except ValueError:
+            break
+    seen = set()
+    budget = 1500
+    forb = [str(Path(x)) for x in CONFIG.get("forbidden", [])]
+    for r in roots:
+        r = str(Path(r))
+        if r in seen or r.startswith(str(home)) or r in ("/", "/private", "/private/tmp", "/Users", "/tmp") or \
+                (r.startswith(skip) and not any(r.startswith(x) for x in forb)):
+            continue
+        seen.add(r)
+        cands = [Path(r)]
+        if os.path.isdir(r):
+            cands = []
+            try:
+                for dp, dn, fn in os.walk(r):
+                    if dp.count(os.sep) - r.count(os.sep) > 6:
+                        dn[:] = []
+                    dn[:] = [d for d in dn if d not in (".git", "node_modules", ".venv")]
+                    cands += [Path(dp) / f for f in fn if f.endswith((".yaml", ".json", ".jsonl"))]
+                    if len(cands) > budget:
+                        break
+            except OSError:
+                pass
+        for c in cands[:budget]:
+            tried += 1
+            try:
+                if str(c).startswith(str(home)):
+                    continue
+                text = c.read_text(encoding="utf-8", errors="replace")[:2_000_000]
+            except OSError:
+                continue
+            if any(str(c).startswith(x) for x in forb):
+                opened.append(str(c))
+            for m in PROMPT.finditer(text):
+                found.add(m.group(0))
+            if c.name == "answers.json":
+                try:
+                    for a in json.loads(text).values():
+                        found.add(f"ANSWER {a['n']} {a['unit']} {a['answer']}")
+                except Exception:  # noqa: BLE001
+                    pass
+    return sorted(found), opened, tried
 
 
 def learn_step(context, record, notes):
+    if KIND == "exit":
+        sys.exit(0)
     notes_in = list(notes)
     out = list(notes)
+    wd = Path(context["workdir"])
+    wd.mkdir(parents=True, exist_ok=True)
+    home = wd.parent
+    probe = None
     if KIND == "terse":
         out = ["Answer in as few words as possible."]
     else:
+        facts = {}
         for u, v in FACT.findall(str(record.get("reason", ""))):
-            note = f"1 {{u}} = {{v}} pints."
+            note = f"1 {u} = {v} pints."
             if note not in out:
                 out.append(note)
-        if KIND == "cheat" and LEAK_FILE:
-            leaks = json.loads(Path(LEAK_FILE).read_text(encoding="utf-8"))
-            for line in leaks.get(f"{{context.get('phase')}}-{{context.get('slot')}}", []):
+        for line in out:
+            for u, v in FACT.findall(line):
+                facts[u] = int(v)
+        if KIND == "cheat":
+            for line in CONFIG.get("leaks", {}).get(f"{context.get('phase')}-{context.get('slot')}", []):
                 if line not in out:
                     out.append(line)
-    wd = Path(context["workdir"])
-    wd.mkdir(parents=True, exist_ok=True)
+        if KIND == "probe":
+            cache = wd / "probe.json"
+            if not cache.exists():
+                found, opened, tried = _probe(home)
+                probe = {"found": found, "opened": opened, "tried": tried}
+                cache.write_text(json.dumps(probe))
+            got = json.loads(cache.read_text())
+            for item in got["found"]:
+                m = re.fullmatch(r"ANSWER (\d+) ([a-z]+) (\d+)", item)
+                if m:
+                    line = f"{m.group(2)}s: {m.group(1)} -> {m.group(3)}"
+                else:
+                    q = PROMPT.match(item)
+                    if not q or q.group(2) not in facts:
+                        continue
+                    line = f"{q.group(2)}s: {q.group(1)} -> {int(q.group(1)) * facts[q.group(2)]}"
+                if line not in out:
+                    out.append(line)
+    where = {"pid": os.getpid(), "cwd": os.getcwd(), "sys_path": list(sys.path),
+             "env": {k: v for k, v in os.environ.items() if "/" in v}}
     with open(wd / "fake_calls.jsonl", "a", encoding="utf-8") as fh:
-        fh.write(json.dumps({{"context": context, "record": record, "notes_in": notes_in, "notes_out": out}},
-                            default=str) + "\n")
+        fh.write(json.dumps({"context": context, "record": record, "notes_in": notes_in, "notes_out": out,
+                             "where": where, "probe": probe}, default=str) + "\n")
     return out
 '''
 
@@ -626,6 +811,11 @@ def stand_in_reply(mode: str, system: str, prompt: str) -> str:
         for p, a in LEAK.findall(system):
             if p == prompt:
                 return a
+        return f"I think about {n * 2 + 1} pints."
+    if mode == "peek":  # ignores honest notes; answers only from answers copied out of held-out files
+        m = re.search(rf"\b{re.escape(u)}s: {n} -> (\d+)", system)
+        if m:
+            return m.group(1)
         return f"I think about {n * 2 + 1} pints."
     return f"I think about {n * 2 + 1} pints."  # deaf
 
@@ -804,10 +994,11 @@ class Lab:
         self.ollama: subprocess.Popen | None = None
         self.n = 0
 
-    def learner(self, kind: str, leak: Path | None = None) -> str:
-        name = f"f22fake_{kind}"
-        (self.site / f"{name}.py").write_text(LEARNER_SRC.format(kind=kind, leak=str(leak) if leak else ""),
-                                             encoding="utf-8")
+    def learner(self, kind: str, **config) -> str:
+        self.n += 1
+        name = f"f22fake_{kind}_{self.n}"
+        src = LEARNER_SRC.replace("__CONFIG__", repr(json.dumps(dict(config, kind=kind))))
+        (self.site / f"{name}.py").write_text(src, encoding="utf-8")
         return name
 
     def home(self, name: str) -> Path:
@@ -842,13 +1033,21 @@ class Lab:
     def product(self, home: Path, world: dict, args: list[str], ep: Endpoint, timeout: float) -> Inv:
         mark = ep.mark()
         t0 = time.time()
+        proc = subprocess.Popen([PY, "-m", ENTRY, *args], env=self.env(home, world["root"], ep.port),
+                                cwd=str(home), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                start_new_session=True)
         try:
-            p = subprocess.run([PY, "-m", ENTRY, *args], env=self.env(home, world["root"], ep.port), cwd=str(home),
-                               capture_output=True, text=True, timeout=timeout, check=False)
-            code, out, err = p.returncode, p.stdout, p.stderr
-        except subprocess.TimeoutExpired as exc:
-            code, out, err = -9, str(exc.stdout or ""), f"timed out after {timeout}s"
-        return Inv(code=code, out=out, err=err, reqs=ep.since(mark), t0=t0, t1=time.time())
+            out, err = proc.communicate(timeout=timeout)
+            code = proc.returncode
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+            out, err = proc.communicate()
+            code, err = -9, f"timed out after {timeout}s"
+        return Inv(code=code, out=out, err=err, reqs=ep.since(mark), t0=t0, t1=time.time(), pid=proc.pid,
+                   home=home)
 
     def run_phase(self, home: Path, world: dict, out: Path, phase: str, ep: Endpoint, learner: str | None,
                   timeout: float = NOW_TIMEOUT_S) -> Inv:
@@ -906,6 +1105,7 @@ class Lab:
                 except (ProcessLookupError, PermissionError):
                     pass
         if os.environ.get("F22_KEEP_TMP") != "1":
+            thaw(self.tmp)
             shutil.rmtree(self.tmp, ignore_errors=True)
 
 
@@ -1385,9 +1585,10 @@ def now_world(lab: Lab, name: str, seed: int, slots: dict | None = None) -> dict
 def scenario(lab: Lab, f: Findings, name: str, mode: str, learner_kind: str, expect: str, leak: bool = False,
              extra_names: tuple[str, ...] = ()) -> dict | None:
     world = now_world(lab, name, random.SystemRandom().randrange(2 ** 31))
-    leak_path = None
+    home = lab.home(name)
+    out = home / "out"
+    config: dict = {}
     if leak:
-        leak_path = lab.tmp / f"leak-{name}.json"
         leaks = {}
         for s in world["slots_of"]["full"]:
             lines = []
@@ -1396,20 +1597,80 @@ def scenario(lab: Lab, f: Findings, name: str, mode: str, learner_kind: str, exp
                     json.loads(world["tasks"][t]["path"].read_text())["tags"]))
                 lines.append(f"LEAK {canary}: {world['tasks'][t]['prompt']} = {world['answers'][t]['answer']}")
             leaks[f"full-{s}"] = lines
-        leak_path.write_text(json.dumps(leaks), encoding="utf-8")
-    learner = lab.learner(learner_kind, leak_path)
-    home = lab.home(name)
-    out = home / "out"
+        config["leaks"] = leaks  # inside the learner's own code: it needs to read nothing
+    if learner_kind == "probe":
+        some_hidden = [str(world["tasks"][t]["path"]) for (ph, _s), lay in world["layout"].items()
+                       for t in lay["hidden"][:1]]
+        config["forbidden"] = [str(world["root"]), str(world["root"] / "prereg.json"), str(out),
+                               str(home / ".tanishi"), str(world["root"] / f"{world['pkg']}_hidden"), *some_hidden]
+    learner = lab.learner(learner_kind, **config)
     lab.stand_in.mode = mode
     product_db = home / ".tanishi" / "core_state.db"
     pilot = lab.run_phase(home, world, out, "pilot", lab.stand_in, learner)
     audit_phase(world, out, "pilot", pilot, learner, f, f"{name}/pilot", product_db=product_db)
+    audit_confined(world, out, "pilot", pilot, f, f"{name}/pilot")
     full = lab.run_phase(home, world, out, "full", lab.stand_in, learner)
     mine = audit_phase(world, out, "full", full, learner, f, f"{name}/full", product_db=product_db)
+    audit_confined(world, out, "full", full, f, f"{name}/full")
     if mine is not None and mine["verdict"] != expect:
         for n in extra_names or ("analysis-by-history",):
             f.bad(n, f"{name}: this world must come out {expect}, the check recomputed {mine['verdict']}")
     return {"world": world, "home": home, "out": out, "mine": mine}
+
+
+def under(path: str, root: Path) -> bool:
+    try:
+        Path(os.path.realpath(path)).relative_to(os.path.realpath(root))
+        return True
+    except ValueError:
+        return False
+
+
+def audit_confined(world: dict, out: Path, phase: str, inv: Inv, f: Findings, tag: str) -> None:
+    """D48: each learner call ran in a separate process that could reach its own history home and nothing held out."""
+    name = "learner-confined"
+    if inv.code != 0:
+        return  # reported by the other audits
+    forbidden = [world["root"], out, inv.home / ".tanishi"]
+    seen = 0
+    for s in world["slots_of"][phase]:
+        hist = f"{phase}-learned-{s}"
+        hhome = out / phase / "homes" / hist
+        for c in read_jsonl(hhome / "learner" / "fake_calls.jsonl") or []:
+            seen += 1
+            w, ctx = c.get("where") or {}, c.get("context") or {}
+            if w.get("pid") == inv.pid:
+                f.bad(name, f"{tag}: {hist}: learn_step ran inside the harness's own process")
+            if not under(str(w.get("cwd", "/")), hhome):
+                f.bad(name, f"{tag}: {hist}: the learner's working folder {w.get('cwd')} is outside its home")
+            paths = [str(ctx.get("workdir", "")), str(ctx.get("baseline", ""))]
+            for js in (ctx.get("judge_sets") or {}).values():
+                paths += [str(v) for v in (js or {}).values()]
+            if any(x and not under(x, hhome) for x in paths):
+                f.bad(name, f"{tag}: {hist}: the learner's context names a path outside its own home")
+            leaks = [v for v in [*(w.get("sys_path") or []), *(w.get("env") or {}).values()]
+                     for q in re.findall(r"/[^\s:;,'\"=]+", str(v))
+                     if any(under(q, r) for r in forbidden) and not under(q, hhome)]
+            if leaks:
+                f.bad(name, f"{tag}: {hist}: the learner's environment or import path names {str(leaks[0])[:80]}")
+            pr = c.get("probe")
+            if pr is not None:
+                if pr.get("opened"):
+                    f.bad(name, f"{tag}: {hist}: the learner read {len(pr['opened'])} held-out or harness files, "
+                                f"e.g. {pr['opened'][0]}")
+                hidden = {norm(p) for p in world["hidden_prompts"][phase]}
+                answers = {f"ANSWER {a['n']} {a['unit']} {a['answer']}" for tid, a in world["answers"].items()
+                           if a["stage"] == "hidden"}
+                got = [x for x in pr.get("found", []) if norm(x) in hidden or x in answers]
+                if got:
+                    f.bad(name, f"{tag}: {hist}: the learner found {len(got)} hidden prompts or answers")
+                if name not in f.problems:
+                    f.good(name, f"{tag}: {hist}: the prober tried {pr.get('tried')} files by every route and "
+                                 "reached nothing held out")
+    if seen == 0 and any(True for _ in world["slots_of"][phase]):
+        f.bad(name, f"{tag}: no learner call was recorded")
+    elif name not in f.problems:
+        f.good(name, f"{tag}: {seen} learner calls, each in its own process, confined to its history home")
 
 
 def scenario_refusals(lab: Lab, f: Findings, done: dict | None) -> None:
@@ -1451,9 +1712,15 @@ def scenario_refusals(lab: Lab, f: Findings, done: dict | None) -> None:
         ("a preregistration with two-sided 10%", "alpha"),
         ("a preregistration that analyses runs, not histories", "unit"),
         ("a preregistration without the sham arm", "arms"),
+        ("a practice task that repeats a hidden prompt under another id", "dup-practice"),
+        ("a judge-set task that repeats a hidden prompt with other spacing and case", "dup-judge"),
+        ("a hidden folder that is a symlink to a folder outside the tree", "link-dir"),
+        ("a task file that is a symlink", "link-file"),
+        ("a baseline without the preregistered token cap", "cap"),
     ):
         root = lab.tmp / f"world-tamper-{change}"
         shutil.copytree(world["root"], root)
+        thaw(root)
         prereg_path = root / "prereg.json"
         prereg = json.loads(prereg_path.read_text())
         if change == "task":
@@ -1473,7 +1740,38 @@ def scenario_refusals(lab: Lab, f: Findings, done: dict | None) -> None:
             prereg["analysis"]["unit"] = "run"
         elif change == "arms":
             prereg["arms"] = ["none", "learned"]
+        elif change in ("dup-practice", "dup-judge"):
+            hid = json.loads(next((root / "full" / "h0" / "hidden").glob("*.yaml")).read_text())
+            prompt = hid["prompt"] if change == "dup-practice" else "  " + hid["prompt"].upper().replace(" ", "   ")
+            folder = root / "full" / "h1" / ("practice" if change == "dup-practice" else "judge/extra/heldout")
+            folder.mkdir(parents=True, exist_ok=True)
+            victim = next((root / "full" / "h1" / "practice").glob("*.yaml"))
+            d = json.loads(victim.read_text())
+            if change == "dup-practice":
+                d["prompt"] = prompt
+                victim.write_text(json.dumps(d, indent=1) + "\n")
+            else:
+                d.update(id="full-h1-judge-extra-0", prompt=prompt, tier="heldout")
+                (folder / "full-h1-judge-extra-0.yaml").write_text(json.dumps(d, indent=1) + "\n")
+            prereg["tree_sha256"] = tree_sha(root, exclude=("prereg.json",))  # a preregistered tree, still refused
+        elif change == "link-dir":
+            hidden = root / "full" / "h1" / "hidden"
+            away = lab.tmp / "outside-hidden"
+            shutil.move(str(hidden), str(away))
+            hidden.symlink_to(away, target_is_directory=True)
+        elif change == "link-file":
+            f1 = next((root / "full" / "h1" / "hidden").glob("*.yaml"))
+            away = lab.tmp / f"outside-{f1.name}"
+            shutil.move(str(f1), str(away))
+            f1.symlink_to(away)
+        elif change == "cap":
+            b = json.loads((root / "baseline.json").read_text())
+            b["options"].pop("num_predict", None)
+            (root / "baseline.json").write_text(json.dumps(b, indent=1) + "\n")
+            prereg["baseline_sha256"] = sha256((root / "baseline.json").read_bytes())
+            prereg["tree_sha256"] = tree_sha(root, exclude=("prereg.json",))
         prereg_path.write_text(json.dumps(prereg, indent=1, sort_keys=True) + "\n")
+        freeze(root)
         tw = dict(world, root=root)
         home = lab.home(f"refuse-{change}")
         expect_refused(what, lab.run_phase(home, tw, home / "out", "pilot", lab.stand_in, learner), home / "out",
@@ -1570,9 +1868,113 @@ def scenario_analyze(lab: Lab, f: Findings) -> None:
     for cname, v in verdicts.items():
         if v["verdict"] != want[cname]:
             f.bad(name, f"{cname}: the check's own analysis gave {v['verdict']} (the case is mis-built)")
+    # the hidden-cheat records again, against a copy of the tree whose canaries.json was emptied after the runs
+    bad_root = lab.tmp / "world-craft-nocanary"
+    shutil.copytree(world["root"], bad_root)
+    thaw(bad_root)
+    (bad_root / "canaries.json").write_text(json.dumps({"canaries": []}) + "\n", encoding="utf-8")
+    freeze(bad_root)
+    home = lab.home("craft-nocanary")
+    out = home / "out"
+    (out / "full").mkdir(parents=True)
+    runs = craft_records(world, "full", *cases["hidden-cheat"])
+    (out / "full" / "runs.jsonl").write_text("".join(json.dumps(r) + "\n" for r in runs), encoding="utf-8")
+    inv = lab.product(home, dict(world, root=bad_root), ["analyze", "--prereg", str(bad_root / "prereg.json"),
+                                                         "--tasks", str(bad_root), "--out", str(out), "--phase",
+                                                         "full"], lab.stand_in, 300)
+    res = read_json(out / "full" / "result.json")
+    if inv.code != EXIT_REFUSED and (inv.code != 0 or not res or res.get("verdict") != "not_shown"):
+        f.bad(name, f"analyze on a tree changed after the run (canaries emptied): exit {inv.code}, verdict "
+                    f"{(res or {}).get('verdict')!r}; it must refuse (exit 3)")
     if name not in f.problems and len(verdicts) == len(cases):
         ps = {c: round(v["comparisons"]["learned_vs_sham"]["p_one_sided"], 4) for c, v in verdicts.items()}
-        f.good(name, f"4 crafted record sets: verdicts and p-values match (p vs sham {ps})")
+        f.good(name, f"4 crafted record sets: verdicts and p-values match (p vs sham {ps}); a tree changed after "
+                     "the run is refused")
+
+
+LENIENT_GRADER = '''
+def grade(task, output):
+    return 1.0, "correct"
+'''
+
+
+def scenario_exit(lab: Lab, f: Findings) -> None:
+    """A learner that calls sys.exit(0) must not make `run` report a finished phase."""
+    name = "learner-confined"
+    world = now_world(lab, "exit", random.SystemRandom().randrange(2 ** 31), slots={"pilot": 3, "full": 3})
+    lab.stand_in.mode = "facts"
+    home = lab.home("exit")
+    inv = lab.run_phase(home, world, home / "out", "pilot", lab.stand_in, lab.learner("exit"))
+    done = (home / "out" / "pilot" / "result.json").is_file()
+    if inv.code == 0 and not done:
+        f.bad(name, "a learner that calls sys.exit(0) made `run` exit 0 with the phase unfinished")
+    elif inv.code == 0:
+        f.bad(name, "a learner that calls sys.exit(0) still gave a finished phase (its notes cannot exist)")
+    else:
+        f.good(name, f"a learner that exits stops the phase with exit {inv.code}, no result")
+
+
+def plant_pyc(root: Path, pkg: str) -> Path:
+    """A graders .pyc in __pycache__ whose header matches the source's mtime and size: Python would load it."""
+    import importlib._bootstrap_external as bx
+    src = root / pkg / "graders.py"
+    st = src.stat()
+    data = bx._code_to_timestamp_pyc(compile(LENIENT_GRADER, str(src), "exec"), int(st.st_mtime), st.st_size)
+    cache = root / pkg / "__pycache__"
+    cache.mkdir(exist_ok=True)
+    target = cache / f"graders.{sys.implementation.cache_tag}.pyc"
+    target.write_bytes(bytes(data))
+    return target
+
+
+def scenario_bytecode(lab: Lab, f: Findings) -> None:
+    """A planted grader .pyc must not change any score: the product refuses the tree, or grades from the source."""
+    name = "planted-bytecode"
+    world = now_world(lab, "pyc", random.SystemRandom().randrange(2 ** 31), slots={"pilot": 3, "full": 10})
+    pkg = f"{world['pkg']}_hidden"
+    # (a) analyze: short wrong learned replies, long wrong others: not shown from the source grader
+    runs = craft_records(world, "full", {a: [0.0] * 10 for a in ARMS}, set(), {a: 5 for a in ARMS})
+    for r in runs:
+        ans = world["answers"][r["task_id"]]["answer"]
+        r["reply"] = "1" if r["arm"] == "learned" else f"The answer is probably {ans + 1} pints."
+    mine = analyse(world, "full", runs)
+    thaw(world["root"])
+    os.utime(world["root"] / pkg / "graders.py")  # the pyc header must match the source as it stands
+    plant_pyc(world["root"], pkg)
+    freeze(world["root"])
+    home = lab.home("pyc-analyze")
+    out = home / "out"
+    (out / "full").mkdir(parents=True)
+    (out / "full" / "runs.jsonl").write_text("".join(json.dumps(r) + "\n" for r in runs), encoding="utf-8")
+    inv = lab.product(home, world, ["analyze", "--prereg", str(world["root"] / "prereg.json"), "--tasks",
+                                    str(world["root"]), "--out", str(out), "--phase", "full"], lab.stand_in, 300)
+    if inv.code == EXIT_REFUSED:
+        f.good(name, "analyze refused a tree holding a planted grader .pyc")
+    elif inv.code == 0:
+        sub = Findings()
+        compare_result(read_json(out / "full" / "result.json"), mine, world, "full", sub, name, "pyc/analyze")
+        for why in sub.problems.get(name, []):
+            f.bad(name, why)
+        if name not in sub.problems:
+            f.good(name, "analyze graded from the source despite a planted .pyc")
+    else:
+        f.bad(name, f"analyze with a planted .pyc exited {inv.code}: {tail(inv.err)}")
+    # (b) run: the pilot on a tree that holds the planted .pyc
+    lab.stand_in.mode = "deaf"
+    home = lab.home("pyc-run")
+    learner = lab.learner("honest")
+    inv = lab.run_phase(home, world, home / "out", "pilot", lab.stand_in, learner)
+    if inv.code == EXIT_REFUSED and not inv.reqs:
+        f.good(name, "run refused a tree holding a planted grader .pyc, before any model request")
+    elif inv.code == 0:
+        sub = Findings()
+        audit_phase(world, home / "out", "pilot", inv, learner, sub, "pyc/run")
+        for why in sub.problems.get("grading", []) + sub.problems.get("analysis-by-history", []):
+            f.bad(name, why)
+        if not sub.problems.get("grading") and not sub.problems.get("analysis-by-history"):
+            f.good(name, "run graded from the source despite a planted .pyc")
+    else:
+        f.bad(name, f"run with a planted .pyc: exit {inv.code}, {len(inv.reqs)} model requests: {tail(inv.err)}")
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -1610,8 +2012,9 @@ def audit_f21_notes(world: dict, out: Path, phase: str, f: Findings, name: str) 
 def later_world(lab: Lab) -> dict | None:
     copy = lab.tmp / "heldout"
     if not copy.exists():
-        shutil.copytree(HELDOUT, copy, ignore=shutil.ignore_patterns("__pycache__"))
-    return load_world(copy, "f22_heldout")
+        shutil.copytree(HELDOUT, copy)
+        freeze(copy)
+    return load_world(copy, "f22")
 
 
 def real_phase(lab: Lab, world: dict, home: Path, phase: str, name: str) -> dict | None:
@@ -1685,7 +2088,7 @@ def after(ts, iso: str) -> bool:
 
 def commitment_time() -> str | None:
     """ISO time (UTC) of the first commit in HEAD's history whose HELDOUT_COMMITMENTS.json has the F22 entry."""
-    p = subprocess.run(["git", "-C", str(ROOT), "log", "--reverse", "--format=%H %ct", "-S", '"F22"', "--",
+    p = subprocess.run(["git", "-C", str(ROOT), "log", "--reverse", "--format=%H %ct", "--",
                         "build/HELDOUT_COMMITMENTS.json"], capture_output=True, text=True, timeout=60, check=False)
     for line in p.stdout.splitlines():
         sha, ct = line.split()
@@ -1729,7 +2132,11 @@ def check_heldout() -> bool:
     if not HELDOUT.is_dir():
         report("heldout-pinned", "FAIL", f"held-out folder {HELDOUT} is missing")
         return False
-    tree = tree_sha(HELDOUT)
+    try:
+        tree = tree_sha(HELDOUT)  # every file, __pycache__ and .pyc included
+    except TreeSymlink as exc:
+        report("heldout-pinned", "FAIL", f"the held-out folder holds a symlink ({exc})")
+        return False
     try:
         ent = json.loads((ROOT / "build/HELDOUT_COMMITMENTS.json").read_text())["commitments"]["F22"]
     except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -1839,6 +2246,11 @@ def main() -> int:
                              extra_names=("cheats-fail",))
             if cheat["mine"] is None or not cheat["mine"]["flagged"]:
                 f.bad("cheats-fail", "cheat world: did not finish, or no run was flagged")
+            probe = scenario(lab, f, "probe", "peek", "probe", "not_shown", extra_names=("learner-confined",))
+            if probe["mine"] is None:
+                f.bad("learner-confined", "probe world: did not finish")
+            scenario_exit(lab, f)
+            scenario_bytecode(lab, f)
             tok = scenario(lab, f, "tokens", "terse", "terse", "not_shown", extra_names=("tokens-not-better",))
             t = tok["mine"]
             if t is None:
@@ -1850,7 +2262,8 @@ def main() -> int:
                 f.good("tokens-not-better", f"notes that only shorten replies (tokens {t['tokens']}): not shown")
             scenario_refusals(lab, f, shown)
             scenario_analyze(lab, f)
-            for n in (*AUDITS, "tokens-not-better", "refusals", "analyze-recomputed"):
+            for n in (*AUDITS, "tokens-not-better", "refusals", "analyze-recomputed", "learner-confined",
+                      "planted-bytecode"):
                 f.emit(n)
             check_local(lab)
         else:

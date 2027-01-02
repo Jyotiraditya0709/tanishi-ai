@@ -2,6 +2,14 @@
 
 Newest first. One short entry after each merged entry, written for the owner, without jargon.
 
+## 2027-01-02, about 6 hours in: the first two entries pass
+- F02 (honest failures feed needs) and F08 (privacy completes) now pass. A checker who had no part in them ran each exam
+  on a fresh copy of the code and got a clean pass, and a mutation test showed their tests catch deliberate bugs.
+- Ten Level 3 jobs have a first version that independent checkers confirmed on a copy of the code; the rest are being
+  fixed after attackers broke them. A second bundle of work is waiting on GitHub's checks.
+- For you: Docker Desktop has stopped starting on this Mac, which blocks two self-improvement checks. The Warden policy
+  needs to name the new browser and Mac tools (build/owner-patches/F15-warden-policy-browser-tools.md).
+
 ## 2027-01-02, about 2 hours into the sprint: the waiting work is on main, and half of Level 3 has a first version
 - All 20 pull requests that had been waiting since December are now on main. One test had never run on GitHub's
   computers and failed there, because a safety tool it needs exists only on Macs. The run now refuses to start on

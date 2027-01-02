@@ -46,4 +46,5 @@ class CountingExecutor(ollama.OllamaExecutor):
         finally:
             ollama.reply_text = original
         n = eval_count(seen[-1]) if seen else None
-        return Attempt(attempt.output, float(n) if n is not None else 0.0)
+        # a whole number is the server's count; 0.5 says the server sent none (a count is never fractional)
+        return Attempt(attempt.output, float(n) if n is not None else 0.5)
