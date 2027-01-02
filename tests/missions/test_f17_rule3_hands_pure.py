@@ -9,7 +9,6 @@ from tanishi.browser import origins as origin_rules
 from tanishi.missions import hands
 from tanishi.tools.registry import ToolFailure
 
-
 # ---------------------------------------------------------------- origins_in, workspace
 
 
