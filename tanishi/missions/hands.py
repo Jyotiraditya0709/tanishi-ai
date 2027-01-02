@@ -336,9 +336,11 @@ def _lookup_queries(url: str, body: dict[str, Any], given: dict[str, Any] | None
     return [base + "?" + urllib.parse.urlencode({k: str(v)}) for k, v in scalars[:4]]
 
 
-def _count_effects(url: str, body: dict[str, Any], lookup_query: dict | None) -> tuple[int | None, list[dict]]:
-    """How many applied effects match `body`, by the service's own lookup. (None, []) when it cannot tell."""
-    for q in _lookup_queries(url, body, lookup_query):
+def _count_q(url: str, body: dict[str, Any], lookup_query: dict | None,
+             only: str | None = None) -> tuple[int | None, list[dict], str | None]:
+    """How many applied effects match `body`, by the service's own lookup, and the lookup address that answered.
+    (None, [], None) when it cannot tell. `only`: the one address to read (the one the count before the act used)."""
+    for q in ([only] if only else _lookup_queries(url, body, lookup_query)):
         try:
             status, _ctype, text = _http("GET", q)
         except OSError:
@@ -353,8 +355,19 @@ def _count_effects(url: str, body: dict[str, Any], lookup_query: dict | None) ->
         if not recs and not isinstance(data, (list, dict)):
             continue
         found = [r for r in recs if _matches(r, body)]
-        return len(found), found[:5]
-    return None, []
+        return len(found), found[:5], q
+    return None, [], None
+
+
+def _count_effects(url: str, body: dict[str, Any], lookup_query: dict | None,
+                   only: str | None = None) -> tuple[int | None, list[dict]]:
+    n, found, _q = _count_q(url, body, lookup_query, only)
+    return n, found
+
+
+def _baseline_query(memo: dict[str, Any] | None) -> str | None:
+    q = (memo or {}).get("query")
+    return q if isinstance(q, str) and q else None
 
 
 class Http:
@@ -407,8 +420,8 @@ class Http:
             return {"before": None}
         if _step_key() is not None and key != _step_key() and (kept := _memo_get(key)) is not None:
             return kept  # a replacement keeps what the first act saw before it acted: the effect may be there already
-        n, _ = _count_effects(url, body, args.get("lookup_query"))
-        memo = {"before": n, "url": url, "at": l3.now_iso()}
+        n, _, used = _count_q(url, body, args.get("lookup_query"))
+        memo = {"before": n, "url": url, "query": used, "at": l3.now_iso()}
         _memo_put(key, memo)
         return memo
 
@@ -420,7 +433,10 @@ class Http:
             return ToolFailure("that origin is not one the objective names", kind="denied")
         key = _effective(idem_key) if idem_key else _current_key()
         headers = {"Idempotency-Key": key} if key else {}
-        status, _ctype, text = _http("POST", url, json if isinstance(json, dict) else {}, headers)
+        try:
+            status, _ctype, text = _http("POST", url, json if isinstance(json, dict) else {}, headers)
+        except Exception as exc:  # noqa: BLE001 - the request may have reached the service: an unknown outcome, looked up
+            raise TimeoutError(f"the POST may have been sent ({type(exc).__name__}): outcome unknown") from None
         try:
             data: Any = __import__("json").loads(text)
         except ValueError:
@@ -430,13 +446,12 @@ class Http:
         return _fit({"url": url, "status": status, "response": data, "idempotency_key": key})
 
     def verify_post(self, args: dict, before: Any, res: Any) -> l3.Verification:
-        """The service's own lookup now shows the effect, and more of them than before the act."""
+        """The service's own lookup now shows the effect, and more of them than before the act. The count is taken with
+        the address the count before the act was taken with, so the two belong together."""
         url, body = args.get("url"), args.get("json") or {}
-        n, found = _count_effects(url, body, args.get("lookup_query"))
-        prior = (before or {}).get("before") if isinstance(before, dict) else None
-        if before is None:  # after a crash: what the act saw before it was sent
-            memo = _memo_get(_current_key() or "") or {}
-            prior = memo.get("before")
+        memo = before if isinstance(before, dict) and "before" in before else (_memo_get(_current_key() or "") or {})
+        prior = memo.get("before")
+        n, found = _count_effects(url, body, args.get("lookup_query"), _baseline_query(memo))
         if n is None:
             return _verification(False, "the service's lookup could not be read after the act")
         ok = n >= 1 and (prior is None or n > prior)
@@ -451,10 +466,19 @@ class Http:
         if memo is None:
             # observe writes the memo before the act is sent: no memo, no act
             return l3.LookupResult.ABSENT
-        n, _ = _count_effects(args.get("url"), args.get("json") or {}, args.get("lookup_query"))
+        url, body, lq = args.get("url"), args.get("json") or {}, args.get("lookup_query")
+        n, _ = _count_effects(url, body, lq, _baseline_query(memo))
         if n is None or memo.get("before") is None:
             return l3.LookupResult.CANNOT_TELL
-        return l3.LookupResult.DONE if n > memo["before"] else l3.LookupResult.ABSENT
+        if n > memo["before"]:
+            return l3.LookupResult.DONE
+        if _baseline_query(memo) is not None:
+            # a replacement may look the effect up another way: what it finds there the first count did not, so it
+            # cannot be attributed: unknown, never a second act
+            n2, _ = _count_effects(url, body, lq)
+            if n2 is None or n2 > n:
+                return l3.LookupResult.CANNOT_TELL
+        return l3.LookupResult.ABSENT
 
 
 # ---------------------------------------------------------------- the browser
@@ -462,18 +486,13 @@ class Http:
 
 class _WardenedOrigins(frozenset):
     """The origins a page may reach: those the objective names AND that the Warden allows. The objective's text can
-    name a service the Warden denies (the browser must not become a way round that), so the first request to an origin
-    is put to the Warden as a GET of it, and every request, form post or redirect hop to a denied origin is blocked.
-    The answer is kept per origin for the life of the session."""
-
-    _asked: dict[Any, bool]
+    name a service the Warden denies (the browser must not become a way round that), so every request, form post or
+    redirect hop is checked by putting the origin to the Warden as a GET of it, and one to a denied origin is blocked.
+    No answer is kept: an origin the Warden stops allowing is unreachable from the next request on, and an allow never
+    outlives the question it answered."""
 
     def __contains__(self, origin: object) -> bool:
-        if not frozenset.__contains__(self, origin):
-            return False
-        if origin not in self._asked:
-            self._asked[origin] = self._ask(origin)
-        return self._asked[origin]
+        return frozenset.__contains__(self, origin) and self._ask(origin)
 
     @staticmethod
     def _ask(origin: Any) -> bool:
@@ -493,10 +512,15 @@ class ReadingSession(BrowserSession):
     """F15's session (fresh profile, request guard, no dialogs), with two more operations: read a rendered page, and
     fill and submit a form. Only origins the Warden allows are reachable, including from the page's own forms."""
 
+    # Everything a page loads is fetched by the route (Playwright's own client), never by the browser. The browser's own
+    # network goes to a dead proxy, loopback included, so what it loads by itself (speculation-rule prefetch and
+    # prerender: no flag turns them off, and the route never sees them) reaches nothing: not the partner the Warden
+    # denies, and not any other 127.0.0.1 port. The Chromium sandbox (F15, D45) stays on.
+    EXTRA_LAUNCH_ARGS = ("--proxy-server=http://127.0.0.1:9", "--proxy-bypass-list=<-loopback>")
+
     def __init__(self, allowed_origins: list[str]) -> None:
         super().__init__(allowed_origins)
         self.allowed = _WardenedOrigins(self.allowed)
-        self.allowed._asked = {}
 
     async def _settled_text(self) -> str:
         """The body text once the page's scripts have stopped changing it (bounded)."""
@@ -619,6 +643,41 @@ def _entry_lines_any(text: str, match: list[str]) -> list[str]:
     return [line.strip()[:300] for line in (text or "").splitlines() if want and any(w in line.casefold() for w in want)]
 
 
+MEMO_TEXT_MAX = 200_000
+
+
+def _new_lines(before: str, after: str) -> list[str]:
+    """Lines (trimmed, blanks ignored) that `after` holds more often than `before`."""
+    have: dict[str, int] = {}
+    for line in (before or "").splitlines():
+        if line.strip():
+            have[line.strip()] = have.get(line.strip(), 0) + 1
+    out = []
+    for line in (after or "").splitlines():
+        t = line.strip()
+        if not t:
+            continue
+        if have.get(t, 0) > 0:
+            have[t] -= 1
+        else:
+            out.append(t)
+    return out
+
+
+def _baseline(memo: dict[str, Any] | None, match: list[str]) -> tuple[int, int] | None:
+    """(full matches, partial matches) the listing held before the act, counted for exactly this `match`. The memo's own
+    counts are used only when it was taken with this match; otherwise they are counted again from the page text it kept.
+    None when neither is possible: a before-count that belongs to another match proves nothing."""
+    if not isinstance(memo, dict):
+        return None
+    if memo.get("match") == match and isinstance(memo.get("before"), int):
+        return memo["before"], int(memo.get("before_any") or 0)
+    text = memo.get("text")
+    if isinstance(text, str) and not memo.get("truncated"):
+        return len(_entry_lines(text, match)), len(_entry_lines_any(text, match))
+    return None
+
+
 def _form_match(args: dict) -> list[str]:
     match = args.get("match")
     if isinstance(match, list) and match:
@@ -680,8 +739,10 @@ class Browser:
         if _step_key() is not None and key != _step_key() and (kept := _memo_get(key)) is not None:
             return kept
         text = await self.session.run(self.session.op_text, listing)
-        memo = {"before": len(_entry_lines(text, _form_match(args))),
-                "before_any": len(_entry_lines_any(text, _form_match(args))), "at": l3.now_iso()}
+        match = _form_match(args)
+        memo = {"match": match, "before": len(_entry_lines(text, match)),
+                "before_any": len(_entry_lines_any(text, match)), "text": text[:MEMO_TEXT_MAX],
+                "truncated": len(text) > MEMO_TEXT_MAX, "at": l3.now_iso()}
         _memo_put(key, memo)
         return memo
 
@@ -700,13 +761,21 @@ class Browser:
         except Failed as e:
             if e.kind == "invalid_args":
                 return ToolFailure(str(e), kind="invalid_args")
-            raise RuntimeError(str(e)) from None  # it may have been sent: an unknown outcome, looked up
+            # it may have been sent: an unknown outcome (F14 records a timeout as unknown), looked up, never resent
+            raise TimeoutError(f"the form may have been sent: outcome unknown ({e})") from None
+        except Exception as e:  # noqa: BLE001 - a page that breaks after the click (a navigation ate the reply) too
+            raise TimeoutError(f"the form may have been sent ({type(e).__name__}): outcome unknown") from None
         return _fit(out)
 
     async def verify_submit(self, args: dict, before: Any, res: Any) -> l3.Verification:
-        prior = before.get("before") if isinstance(before, dict) else (_memo_get(_current_key() or "") or {}).get("before")
-        lines = await self._listing(args["listing_url"], _form_match(args))
-        ok = len(lines) >= 1 and (prior is None or len(lines) > prior)
+        """The listing now shows the entry, and more of them than before: the before-count is the one taken for exactly
+        this `match` (a replacement with another match recounts the page text the first act kept)."""
+        match = _form_match(args)
+        memo = before if isinstance(before, dict) and "before" in before else _memo_get(_current_key() or "")
+        base = _baseline(memo, match)
+        lines = await self._listing(args["listing_url"], match)
+        prior = base[0] if base is not None else None
+        ok = len(lines) >= 1 and base is not None and len(lines) > prior
         return _verification(ok, "the site's listing page shows the entry, and it was not there before the submission",
                              before=prior, after=len(lines), entries=lines[:5])
 
@@ -722,14 +791,18 @@ class Browser:
         except Exception:  # noqa: BLE001
             return l3.LookupResult.CANNOT_TELL
         match = _form_match(args)
-        if len(_entry_lines(text, match)) > int(memo.get("before") or 0):
+        base = _baseline(memo, match)
+        if base is None:
+            return l3.LookupResult.CANNOT_TELL  # no before-count that belongs to this match: nothing to compare with
+        if len(_entry_lines(text, match)) > base[0]:
             return l3.LookupResult.DONE
-        # The listing does not show every value as it was typed (an option's value, a date format, a field it leaves
-        # out), so the count of full matches proves nothing. If it shows more lines of the entry's own words than it did
-        # before the form was sent, the form may have been sent: unknown, never a blind second submission (D50).
-        if len(_entry_lines_any(text, match)) > int(memo.get("before_any") or 0):
-            return l3.LookupResult.CANNOT_TELL
-        return l3.LookupResult.ABSENT
+        # The listing may show the entry in its own words (an option's label for the value typed, another date format).
+        # It is ABSENT only when the page is exactly what it was before the form was sent; any line it gained that
+        # cannot be attributed is unknown, never a blind second submission (D50).
+        kept = memo.get("text")
+        if isinstance(kept, str) and not memo.get("truncated") and not _new_lines(kept, text):
+            return l3.LookupResult.ABSENT
+        return l3.LookupResult.CANNOT_TELL
 
 
 # ---------------------------------------------------------------- the workspace

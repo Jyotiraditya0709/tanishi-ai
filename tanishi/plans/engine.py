@@ -33,7 +33,7 @@ from tanishi.missions.runner import (
     Step,
     _as_dict,
 )
-from tanishi.missions.store import tx
+from tanishi.missions.store import dumps, tx
 from tanishi.plans import brain as brains
 from tanishi.plans import store, validate
 
@@ -91,6 +91,9 @@ class PlanRunner(Runner):
         self.max_unmet = MAX_UNMET_ROUNDS  # asks after "every task is done and the objective is not met"
         self._last_renew = 0.0
         self.replans = 0
+        self._denied_calls: set[tuple[str, str]] = set()  # checks the Warden refused, this mission
+        self._denied_new: list[tuple[str, dict[str, Any]]] = []  # refusals to write down from the driver's thread
+        self._prechecked: set[int] = set()  # steps whose carried effect was looked up before their act
 
     # ------------------------------------------------------------------ lifecycle
 
@@ -176,6 +179,7 @@ class PlanRunner(Runner):
         self.readonly = {n for n, e in self.registry.contracts.items() if e.contract.idempotency == l3.Idempotency.PURE}
         self.keys, self.projects = store.load_keys(self.conn, mid)
         self.handled = store.handled_refs(self.conn, mid)
+        self._denied_calls = store.denied_checks(self.conn, mid)
         self.replans = len(self.handled)  # the cap holds across resumes
         if not self.keys:
             code = self._first_plan(mid)
@@ -367,8 +371,35 @@ class PlanRunner(Runner):
                 self._guard(step, "state='intent', heartbeat_ms=:now, lease_until_ms=:now + :ttl", ("claimed",))
                 self._f12_event("step_intent", self._payload(step), step.mission_id)
         for step in go:
+            if self._carries_effect(step):
+                self._look_before_acting(step)
+                continue
             spec = self._node_check(step.node_id)
             self.inflight[step.node_id] = Flight(step.node_id, step, self._run(self._act_and_check(step, spec)))
+
+    def _carries_effect(self, step: Step) -> bool:
+        """Does this step's effect (same capability, target and substance) belong to an earlier step of the mission that
+        may have applied it, and has it not been looked up yet in this run?"""
+        if step.id in self._prechecked:
+            return False
+        return store.inherits(self.conn, step.idem_key)
+
+    def _look_before_acting(self, step: Step) -> None:
+        """Exactly once does not depend on the key the brain chose. Before a step whose effect an earlier step may have
+        applied acts, look the effect up as F12 does for an unknown outcome: found, the step is done (its done-check
+        follows); absent, it acts; cannot tell, the mission pauses for the owner. It never acts blind."""
+        self._prechecked.add(step.id)
+        self._after_unknown(step)
+
+    def _after_unknown(self, step: Step) -> None:
+        self._to_unknown(step)
+        self._resolve(step)
+        with tx(self.conn):
+            s = self.conn.execute("SELECT state FROM mission_steps WHERE id=?", (step.id,)).fetchone()[0]
+            if s == "ready":
+                self.conn.execute("UPDATE plan_nodes SET state='planned' WHERE goal_id=?", (step.node_id,))
+        if s == "paused":
+            self._paused = True
 
     def _f12_event(self, kind: str, payload: dict[str, Any], mid: str) -> None:
         from tanishi.missions.store import event
@@ -402,9 +433,15 @@ class PlanRunner(Runner):
         """A done-check: the capability call succeeds and every key of `expect` equals the same key of its output."""
         from tanishi.capabilities import call, mission_scope
 
+        args = dict(spec.get("args") or {})
+        said_no = (spec["capability"], dumps(args))
+        if said_no in self._denied_calls:  # the Warden refused this very call before: it is not sent again
+            return False, {"status": "refused", "failure_kind": "denied", "note": "the Warden refused this check before"}
         with mission_scope(mid):
-            res = await call(self.registry, spec["capability"], dict(spec.get("args") or {}), mission_id=mid,
-                             step_id=step_id)
+            res = await call(self.registry, spec["capability"], args, mission_id=mid, step_id=step_id)
+        if str(res.status) == "refused" and res.failure_kind != "invalid_args":
+            self._denied_calls.add(said_no)
+            self._denied_new.append((spec["capability"], args))
         if str(res.status) != "ok":
             return False, {"status": str(res.status), "failure_kind": res.failure_kind}
         out = _as_dict(res.output)
@@ -441,6 +478,7 @@ class PlanRunner(Runner):
 
     def _pump(self) -> None:
         """Settle every finished task, and keep the leases of the running ones."""
+        self._write_down_denials()
         for node, fl in list(self.inflight.items()):
             if not fl.future.done():
                 continue
@@ -481,14 +519,7 @@ class PlanRunner(Runner):
                 self.conn.execute("UPDATE plan_nodes SET state='planned' WHERE goal_id=?", (step.node_id,))
             self._pause(step.mission_id, "plan_limit", out.message)
         else:  # unknown: look it up, never rerun blindly
-            self._to_unknown(step)
-            self._resolve(step)
-            with tx(self.conn):
-                s = self.conn.execute("SELECT state FROM mission_steps WHERE id=?", (step.id,)).fetchone()[0]
-                if s == "ready":
-                    self.conn.execute("UPDATE plan_nodes SET state='planned' WHERE goal_id=?", (step.node_id,))
-            if s == "paused":
-                self._paused = True
+            self._after_unknown(step)
 
     def _resolve(self, step: Step) -> None:
         """An outcome that is not known. A `pure` capability changes nothing by running again, so it goes back to ready.
@@ -552,7 +583,18 @@ class PlanRunner(Runner):
     def _objective_met(self, mid: str) -> bool:
         spec = json.loads(self.conn.execute("SELECT done_check FROM missions WHERE id=?", (mid,)).fetchone()[0])["spec"]
         ok, _detail = self._run(self._check(spec, mid, None)).result()
+        self._write_down_denials()
         return ok
+
+    def _write_down_denials(self) -> None:
+        """Checks the Warden refused, from the loop's thread: a restarted runner does not send them again."""
+        mid = getattr(self, "obj", {}).get("id")
+        while self._denied_new and mid:
+            capability, args = self._denied_new.pop(0)
+            try:
+                store.note_denied(self.conn, mid, capability, args)
+            except Exception:  # noqa: BLE001, S110 - the note is an aid: the refusal itself stands
+                pass
 
     def _pause(self, mid: str, code: str, reason: str) -> int:
         with tx(self.conn):
