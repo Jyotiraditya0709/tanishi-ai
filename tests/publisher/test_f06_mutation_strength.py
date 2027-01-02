@@ -11,8 +11,10 @@ import inspect
 import json
 import os
 import re
+import runpy
 import shutil
 import subprocess
+import sys
 import typing
 from pathlib import Path
 
@@ -99,8 +101,16 @@ class World:
         return verify(path, repo=self.work, base="origin/main")
 
 
+def check_every_annotation() -> None:
+    """Every annotation of the publisher's modules evaluates (a mutated ``|`` makes one raise)."""
+    for mod in MODULES:
+        for label, obj in _callables(mod):
+            typing.get_type_hints(obj), label
+
+
 @pytest.fixture
 def world(tmp_path):
+    check_every_annotation()
     return World(tmp_path)
 
 
@@ -348,6 +358,7 @@ class Copy:
 
 @pytest.fixture
 def copy(published, tmp_path):
+    check_every_annotation()
     return Copy(published, tmp_path)
 
 
@@ -381,15 +392,51 @@ def test_nothing_is_said_about_code_after_a_candidate_that_is_not_in_the_history
     assert not any("after the accepted candidate" in p for p in problems), problems
 
 
-def test_six_changed_files_after_the_candidate_show_five_and_one_more(copy):
-    for i in range(6):
-        (copy.work / f"extra{i}.py").write_text("x = 1\n")
-    run(copy.work, "add", "-A")
-    run(copy.work, "commit", "-q", "-m", "code after the receipt")
+def test_five_then_six_changed_files_after_the_candidate(copy):
+    for n in (5, 6):
+        for i in range(n):
+            (copy.work / f"x{n}_{i}.py").write_text("x = 1\n")
+        run(copy.work, "add", "-A")
+        run(copy.work, "commit", "-q", "-m", f"{n} files after the receipt")
+    lines = [p for p in copy.verify().problems if "after the accepted candidate" in p]
+    assert len(lines) == 2, lines
+    six, five = sorted(lines, key=lambda line: "x6_0" not in line)
+    assert re.match(r"^commit [0-9a-f]{12} after the accepted candidate [0-9a-f]{12} changes ", five), five
+    assert "x5_4.py;" in five and "more" not in five.split(";")[0], five
+    assert "x6_4.py and 1 more;" in six and "x6_5.py," not in six, six
+
+
+def test_a_tampered_exam_hash_is_named(copy):
+    tamper(copy.path, lambda r: r["exam"].__setitem__("sha256", "0" * 64))
     problems = copy.verify().problems
-    line = next(p for p in problems if "after the accepted candidate" in p)
-    assert re.match(r"^commit [0-9a-f]{12} after the accepted candidate [0-9a-f]{12} changes ", line), line
-    assert "extra4.py and 1 more;" in line and "extra5.py," not in line, line
+    assert any(p.startswith("exam.sha256 is " + "0" * 64 + ", recomputed at the base ref it is ") for p in problems), problems
+
+
+def test_a_score_that_is_not_a_number_is_named_even_when_the_other_is(copy):
+    tamper(copy.path, lambda r: r["per_seed"][0].__setitem__("candidate", "bad"))
+    problems = copy.verify().problems
+    assert any("per_seed[0] scores must be finite JSON numbers, got" in p for p in problems), problems
+
+
+def test_each_verdict_difference_is_reported_on_its_own(copy):
+    def change(r):
+        v = r["verdict"]
+        keys = sorted(v)
+        del v[keys[0]]
+        v["zzz"] = 1
+        r["verdict"]["real"] = 1 if v.get("real") is True else v.get("real")
+        v[keys[-1] if keys[-1] != "zzz" else keys[-2]] = 12345.5
+
+    r0 = json.loads(copy.path.read_bytes())
+    keys = sorted(r0["verdict"])
+    assert "real" in keys and keys[0] != "real"
+    tamper(copy.path, change)
+    problems = copy.verify().problems
+    assert f"verdict has no {keys[0]} field" in problems
+    assert "verdict has a field 'zzz' the gate does not give" in problems
+    assert any(p.startswith("verdict.real is 1, the base ref's gate gives") for p in problems), problems
+    other = keys[-1]
+    assert any(p.startswith(f"verdict.{other} is 12345.5, ") for p in problems), problems
 
 
 # ------------------------------------------------------------------ the functions behind the signatures, called
@@ -399,6 +446,40 @@ def test_cli_main_runs_and_is_annotated(tmp_path, monkeypatch, capsys):
     assert cli_mod.main(["verify", "missing.json"]) == 1
     assert capsys.readouterr().out.startswith("FAIL missing.json")
     assert type(None) in typing.get_args(typing.get_type_hints(cli_mod.main)["argv"])
+
+
+def test_running_the_package_as_a_script_exits_with_the_code_main_returns(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["publisher", "verify", "missing.json"])
+    monkeypatch.delitem(sys.modules, "tanishi.publisher.__main__", raising=False)
+    with pytest.raises(SystemExit) as stop:
+        runpy.run_module("tanishi.publisher", run_name="__main__")
+    assert stop.value.code == 1
+    assert capsys.readouterr().out.startswith("FAIL missing.json")
+    check_every_annotation()
+
+
+def test_resolve_base_reads_root_refs_and_full_ref_names(tmp_path):
+    repo = tmp_path / "r"
+    repo.mkdir()
+    run(repo, "init", "-q", "-b", "main")
+    (repo / "f").write_text("x\n")
+    run(repo, "add", "-A")
+    run(repo, "commit", "-q", "-m", "one")
+    oid = run(repo, "rev-parse", "HEAD").strip()
+    (repo / ".git" / "ORIG_HEAD").write_text(oid + "\n")
+    assert _git.resolve_base(repo, "ORIG_HEAD") == ("ORIG_HEAD", oid)
+    with pytest.raises(_git.GitError, match="does not name a commit"):
+        _git.resolve_base(repo, "FETCH_HEAD")
+    assert _git.resolve_base(repo, "main") == ("refs/heads/main", oid)
+    assert _git.resolve_base(repo, "refs/heads/main") == ("refs/heads/main", oid)
+    assert _git.resolve_base(repo, oid) == (oid, oid)
+    with pytest.raises(_git.GitError, match="there is no ref refs/heads/nope"):
+        _git.resolve_base(repo, "refs/heads/nope")
+    with pytest.raises(_git.GitError):
+        _git.resolve_base(tmp_path, "refs/heads/main")
+    assert _git._full_ref_commit(repo, "refs/heads/nope") is None
+    check_every_annotation()
 
 
 def test_git_helpers_run_outside_a_repository_and_are_annotated(tmp_path):
