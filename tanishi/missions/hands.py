@@ -586,6 +586,78 @@ class _WardenedOrigins(frozenset):
             return False
 
 
+class _GuardProxy:
+    """The browser's only way to the network: a loopback HTTP proxy that forwards a request only to an origin the
+    objective names AND the Warden allows (asked each time), and never follows a redirect (the browser does, and its next
+    hop comes back here). No CONNECT, no https: a request to anything else is refused with 403."""
+
+    HOP = frozenset({"connection", "proxy-connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade",
+           "proxy-authorization", "proxy-authenticate"})
+
+    def __init__(self, allowed: Any) -> None:
+        import http.client
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        outer = self
+
+        class H(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.0"
+
+            def log_message(self, *a: Any) -> None:
+                pass
+
+            def _deny(self) -> None:
+                self.send_response(403)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def _go(self) -> None:
+                url = self.path
+                try:
+                    if not url.startswith("http://") or not origin_rules.is_allowed(url, allowed):
+                        return self._deny()
+                    u = urllib.parse.urlsplit(url)
+                    n = int(self.headers.get("Content-Length") or 0)
+                    body = self.rfile.read(n) if n else None
+                    headers = {k: v for k, v in self.headers.items() if k.lower() not in outer.HOP}
+                    conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=30)
+                    conn.request(self.command, (u.path or "/") + (f"?{u.query}" if u.query else ""), body, headers)
+                    r = conn.getresponse()
+                    data = r.read()
+                    self.send_response(r.status, r.reason)
+                    for k, v in r.getheaders():
+                        if k.lower() not in outer.HOP and k.lower() != "content-length":
+                            self.send_header(k, v)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    conn.close()
+                except Exception:  # noqa: BLE001 - whatever went wrong, nothing else goes out
+                    try:
+                        self._deny()
+                    except Exception:  # noqa: BLE001, S110
+                        pass
+
+            do_GET = do_POST = do_PUT = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = _go
+
+            def do_CONNECT(self) -> None:
+                self._deny()
+
+        self._srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self._srv.daemon_threads = True
+        self.port = self._srv.server_address[1]
+        threading.Thread(target=self._srv.serve_forever, daemon=True, name="tanishi-guard-proxy").start()
+
+    def stop(self) -> None:
+        try:
+            self._srv.shutdown()
+            self._srv.server_close()
+        except Exception:  # noqa: BLE001, S110
+            pass
+
+
+
 class ReadingSession(BrowserSession):
     """F15's session (fresh profile, request guard, no dialogs), with two more operations: read a rendered page, and
     fill and submit a form. Only origins the Warden allows are reachable, including from the page's own forms."""
@@ -594,7 +666,9 @@ class ReadingSession(BrowserSession):
     # network goes to a dead proxy, loopback included, so what it loads by itself (speculation-rule prefetch and
     # prerender: no flag turns them off, and the route never sees them) reaches nothing: not the partner the Warden
     # denies, and not any other 127.0.0.1 port. The Chromium sandbox (F15, D45) stays on.
-    EXTRA_LAUNCH_ARGS = ("--proxy-server=http://127.0.0.1:9", "--proxy-bypass-list=<-loopback>")
+    # Round 4: Chromium sends its own requests (so a site sees a real browser's Sec-Fetch-* headers), but only through
+    # `_GuardProxy`, which puts every request, speculation prefetch included, to the same origin check and Warden.
+    BROWSER_SENDS = True
 
     def __init__(self, allowed_origins: list[str]) -> None:
         super().__init__(allowed_origins)
@@ -617,10 +691,22 @@ class ReadingSession(BrowserSession):
             finally:
                 await self._teardown()
 
+    def _start_proxy(self) -> None:
+        if getattr(self, "_proxy", None) is None:
+            self._proxy = _GuardProxy(self.allowed)
+        self.EXTRA_LAUNCH_ARGS = (f"--proxy-server=http://127.0.0.1:{self._proxy.port}", "--proxy-bypass-list=<-loopback>")
+
+    def close(self) -> None:
+        super().close()
+        proxy, self._proxy = getattr(self, "_proxy", None), None
+        if proxy is not None:
+            proxy.stop()
+
     async def _ensure(self) -> None:
         launching = self._page is None or self._page.is_closed() or self._ctx is None
         if launching:
             _reap_browsers_of_dead_runners()
+            self._start_proxy()
             previous = os.environ.get("NODE_OPTIONS")
             os.environ["NODE_OPTIONS"] = ((previous + " ") if previous else "") + f"--require {_KEEP_IN_GROUP}"
         try:
