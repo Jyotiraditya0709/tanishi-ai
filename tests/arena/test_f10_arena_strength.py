@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib
 import importlib.util
+import inspect
 import sys
 from collections.abc import Callable
 
@@ -57,3 +58,12 @@ def test_on_run_annotation_is_a_callable_or_none():
     assert value == Callable[[str, int, runner_mod.RunResult], None] | None
     with pytest.raises(TypeError):
         eval(ann.replace("|", "&"), {"Callable": Callable, "runner": runner_mod})
+
+
+def test_on_run_is_annotated_as_seen_through_the_signature():
+    param = inspect.signature(judge_mod.judge).parameters["on_run"]
+    assert param.annotation == "Callable[[str, int, runner.RunResult], None] | None"
+    assert param.kind is inspect.Parameter.KEYWORD_ONLY and param.default is None
+    assert [n for n, p in inspect.signature(judge_mod.judge).parameters.items()
+            if p.kind is inspect.Parameter.KEYWORD_ONLY] == ["executor_for", "environ", "on_run"]
+    assert judge_mod.judge.__annotations__["return"] == "Decision"

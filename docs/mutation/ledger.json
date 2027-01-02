@@ -962,7 +962,7 @@
       "before": "continue",
       "after": "break",
       "verdict": "equivalent",
-      "reason": "the loop runs over (RECEIPTS_DIR, extra_dir) and only extra_dir can be None, so the `folder is None` branch is taken only on the last iteration; continue and break both end the loop there"
+      "reason": "receipt_files loops `for folder in (RECEIPTS_DIR, extra_dir)` and only extra_dir can be None, so the `if folder is None` branch is reached only on the last iteration of that loop; `continue` and `break` both end the loop there, and receipt_files returns the same sorted list either way"
     },
     {
       "id": "2f911285077d",

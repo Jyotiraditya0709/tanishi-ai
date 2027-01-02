@@ -73,6 +73,14 @@ def test_annotations_resolve_to_the_documented_types():
     assert sig.parameters["max_candidates"].default == 1 and sig.parameters["model"].default == "gemma3:4b"
 
 
+def test_the_judge_hook_the_rehearsal_relies_on_is_annotated_as_a_callable_or_none():
+    copy = _fresh_copy(judge_mod)
+    expected = "Callable[[str, int, runner.RunResult], None] | None"
+    assert copy.judge.__annotations__["on_run"] == expected
+    assert judge_mod.judge.__annotations__["on_run"] == expected
+    assert inspect.signature(judge_mod.judge).parameters["on_run"].annotation == expected
+
+
 def test_constants():
     t = turn_mod
     assert (t.KIND, t.ACTOR, t.STAGE_EVENT) == ("rehearsal", "rehearsal", "rehearsal_stage")
