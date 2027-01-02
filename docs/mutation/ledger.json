@@ -1019,24 +1019,6 @@
       "reason": "scored is built in increasing document index and list.sort is stable, so documents with an equal score stay in index order whatever the second key is; the key (-score, score) orders exactly as (-score, index)"
     },
     {
-      "id": "252b1e07bacb",
-      "module": "tanishi/missions/hands.py",
-      "function": "_canonical",
-      "before": "except ValueError:",
-      "after": "except CosmicRayTestingException:",
-      "verdict": "equivalent",
-      "reason": "this `except ValueError:` line of `_canonical` cannot run here and never runs: origin_of has already run urlsplit on the same text (stripped) and returned None for any ValueError, and `url != url.strip()` returned False earlier for text with outer whitespace, so urlsplit(url) in the try cannot raise, and naming CosmicRayTestingException in place of ValueError changes nothing"
-    },
-    {
-      "id": "654e8375bd9b",
-      "module": "tanishi/missions/hands.py",
-      "function": "_canonical",
-      "before": "return False",
-      "after": "return True",
-      "verdict": "equivalent",
-      "reason": "this `return False` (which the mutant turns into `return True`) is in the `except ValueError` handler of `_canonical`, which cannot run here: the line never runs because origin_of already parsed the same text with urlsplit without error and `url == url.strip()` was checked just before"
-    },
-    {
       "id": "6acce39953ff",
       "module": "tanishi/missions/hands.py",
       "function": "_canonical",
@@ -1235,42 +1217,6 @@
       "reason": "a step's attempt is never below zero (the column is CHECK attempt >= 0, default 0), and None, 0 and -1 all make '(attempt or x) > 0' false, so the test gives the same answer"
     },
     {
-      "id": "fdca0708352f",
-      "module": "tanishi/plans/store.py",
-      "function": "_inherit_keys",
-      "before": "except ValueError:",
-      "after": "except CosmicRayTestingException:",
-      "verdict": "equivalent",
-      "reason": "this `except ValueError:` line of `_inherit_keys` cannot run here and never runs: mission_steps.input is CHECK json_valid, so json.loads(old['input']) cannot raise ValueError"
-    },
-    {
-      "id": "eafced17dd6a",
-      "module": "tanishi/plans/store.py",
-      "function": "_inherit_keys",
-      "before": "continue",
-      "after": "break",
-      "verdict": "equivalent",
-      "reason": "the `continue` (which the mutant turns into `break`) is in the `except ValueError` handler of `_inherit_keys`, which cannot run here and never runs: mission_steps.input is CHECK json_valid, so json.loads(old['input']) cannot raise"
-    },
-    {
-      "id": "a9d874774d76",
-      "module": "tanishi/plans/store.py",
-      "function": "was_denied",
-      "before": "except ValueError:",
-      "after": "except CosmicRayTestingException:",
-      "verdict": "equivalent",
-      "reason": "this `except ValueError:` line of `was_denied` cannot run here and never runs: mission_steps.input and mission_steps.error are CHECK json_valid, so json.loads of them cannot raise ValueError"
-    },
-    {
-      "id": "4e504725642c",
-      "module": "tanishi/plans/store.py",
-      "function": "was_denied",
-      "before": "continue",
-      "after": "break",
-      "verdict": "equivalent",
-      "reason": "the `continue` (which the mutant turns into `break`) is in the `except ValueError` handler of `was_denied`, which cannot run here and never runs: mission_steps.input and mission_steps.error are CHECK json_valid, so json.loads of them cannot raise"
-    },
-    {
       "id": "842451eec0f1",
       "module": "tanishi/plans/store.py",
       "function": "task_result",
@@ -1287,15 +1233,6 @@
       "after": "out = json.loads(r[ -1])",
       "verdict": "equivalent",
       "reason": "the SELECT names one column (output), so r[0] and r[-1] are the same value"
-    },
-    {
-      "id": "e20c5bb7282a",
-      "module": "tanishi/plans/store.py",
-      "function": "task_result",
-      "before": "except ValueError:",
-      "after": "except CosmicRayTestingException:",
-      "verdict": "equivalent",
-      "reason": "this `except ValueError:` line of `task_result` cannot run here and never runs: mission_steps.output is CHECK json_valid, so json.loads(r[0]) of a stored output cannot raise ValueError"
     },
     {
       "id": "cae274a72bad",
@@ -1377,24 +1314,6 @@
       "after": "self._pause(mid, \"budget\", f\"a cap stopped a call to the plan brain: {exc}\"[: 299])",
       "verdict": "equivalent",
       "reason": "the text is f'a cap stopped a call to the plan brain: {exc}' with exc a BudgetExceeded whose message is at most about 150 characters, so no text reaches 299 characters and any clip length near 300 gives the same text"
-    },
-    {
-      "id": "5b8cec384330",
-      "module": "tanishi/missions/serve.py",
-      "function": "Serve.drive",
-      "before": "return 2",
-      "after": "return 3",
-      "verdict": "equivalent",
-      "reason": "this `return 2` (mutated to `return 3`) in `Serve.drive` cannot run here and never runs: drive() calls ensure_caps before it tests `obj is None`, and for a mission that does not exist (the only case in which load_objective returns None) ensure_caps fails on the missions foreign key first; run() only passes ids it read from the missions table"
-    },
-    {
-      "id": "068f1f707b7b",
-      "module": "tanishi/missions/serve.py",
-      "function": "Serve.drive",
-      "before": "return 2",
-      "after": "return 1",
-      "verdict": "equivalent",
-      "reason": "this `return 2` (mutated to `return 1`) in `Serve.drive` cannot run here and never runs: drive() calls ensure_caps before it tests `obj is None`, and for a mission that does not exist (the only case in which load_objective returns None) ensure_caps fails on the missions foreign key first; run() only passes ids it read from the missions table"
     },
     {
       "id": "b9e65b570527",

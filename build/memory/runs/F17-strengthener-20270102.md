@@ -3,7 +3,7 @@
 Branch `agent/strengthen/f17`, from origin/main 4e459b7. I did not build F17. The verifier's rule-3 run on main 8494d32
 (D56) left 1001 of 1220 mutants unexplained in F17's changed code: `missions/hands.py` 783, `serve.py` 134,
 `objective.py` 35, `verify.py` 17 (none killed), `__main__.py` 12 (none killed), `plans/store.py` 61, `plans/engine.py` 19.
-I added 11 new test files (all `tests/missions/test_f17_rule3_*.py`, plus the helper `f17r3_kit.py`) and 45 ledger entries.
+I added 11 new test files (all `tests/missions/test_f17_rule3_*.py`, plus the helper `f17r3_kit.py`) and 36 ledger entries.
 No product code and no existing test changed.
 
 - `hands_pure`, `hands_http`, `hands_browser_and_files`, `hands_session`, `hands_guard`: every helper of `hands.py`, the

@@ -7,7 +7,7 @@ adapters never give. They are listed so the owner of the next F17 change can dec
    before it tests `obj`, and for a mission id that does not exist `ensure_caps` fails on the `budgets.mission_id` foreign
    key (sqlite3.IntegrityError) first. `run()` only passes ids it read from the `missions` table, so nothing is wrong in
    practice, but the guard and its exit code 2 are dead. Fix, if wanted: test `obj is None` before `ensure_caps`.
-   (Ledgered as equivalent: 5b8cec384330, 068f1f707b7b. A test pins today's behaviour: `IntegrityError`.)
+   (Two tests pin it: an unknown id raises `IntegrityError`, and a stubbed `load_objective` returning None reaches the `return 2`.)
 2. `tanishi/missions/hands.py`, `Browser.verify_read`: a reply whose `text` is present but is not a string (for example
    `{"ok": true, "text": 5}`) makes the evidence line `len(out.get("text") or "")` raise TypeError instead of returning
    `ok = False`. `Browser.read` always writes a string there, so the adapter cannot produce it; it would only show if

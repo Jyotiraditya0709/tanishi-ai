@@ -1091,3 +1091,15 @@ def test_the_objective_runners_annotations_evaluate():
     cls = serve_mod._objective_runner_class()
     for name in ("__init__", "_work", "_claim_steps", "_settle", "_ask", "_quarantine", "_act_and_check", "_verify_after_lookup"):
         typing.get_type_hints(getattr(cls, name), vars(serve_mod), {"Outcome": Outcome})
+
+
+def test_drive_of_a_mission_with_no_objective_builds_nothing_and_returns_two(conn, monkeypatch):
+    from tanishi.plans import store as plans
+
+    mid = _objective(conn)
+    monkeypatch.setattr(plans, "load_objective", lambda c, m: None)
+    s = serve_mod.Serve()
+    monkeypatch.setattr(serve_mod, "_registry_for", lambda obj: pytest.fail("registry built"))
+    monkeypatch.setattr(serve_mod, "_objective_runner_class", lambda: pytest.fail("runner built"))
+    assert s.drive(mid) == 2 and s.current is None
+    assert _budget(conn, mid, "attempts") is not None  # the caps were given first

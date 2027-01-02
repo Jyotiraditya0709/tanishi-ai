@@ -629,3 +629,14 @@ def test_count_q_each_kind_of_failed_address_moves_on_to_the_next(monkeypatch):
 def test_matches_sorts_the_keys_of_both_sides():
     assert hands._matches({"d": {"a": 2, "b": 1}}, {"d": {"b": 1, "a": 2}}) is True
     assert hands._matches({"d": {"b": 1, "a": 2}}, {"d": {"a": 2, "b": 1}}) is True
+
+
+def test_canonical_is_false_when_the_url_cannot_be_split(monkeypatch):
+    url = "http://127.0.0.1:8080/x"
+    assert hands._canonical(url) is True
+
+    def refuse(*a, **k):
+        raise ValueError("Invalid IPv6 URL")
+
+    monkeypatch.setattr(hands.urllib.parse, "urlsplit", refuse)  # origin_of holds its own reference: it still parses the url
+    assert hands._canonical(url) is False

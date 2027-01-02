@@ -555,3 +555,48 @@ def test_the_brain_keys_survive_a_round_trip_through_the_log(conn, contracts):
     assert store.load_keys(conn, mid)[0] == tasks
     assert store.dec_key(store.enc_key("rotate-token")) == "rotate-token" and store.dec_key("-") == "" and store.enc_key("") == "-"
     assert hands is not None
+
+
+class FlakyJson:
+    """The json module, except that reading one given text raises ValueError (a column that the schema should keep clean)."""
+
+    def __init__(self, bad):
+        self.bad = bad
+
+    def loads(self, text, *a, **k):
+        if text == self.bad:
+            raise ValueError("Expecting value")
+        return json.loads(text, *a, **k)
+
+    def __getattr__(self, name):
+        return getattr(json, name)
+
+
+def test_an_earlier_step_whose_arguments_cannot_be_read_is_passed_over(conn, contracts, monkeypatch):
+    mid = mission(conn)
+    tasks, _ = plan(conn, mid, [task("t1", args={"a": 7}), task("t2", args={"a": 1}, title="second")])
+    a, b = steps(conn, mid)
+    set_step(conn, a["id"], "done")
+    set_step(conn, b["id"], "done")
+    monkeypatch.setattr(store, "json", FlakyJson(a["input"]))
+    replan(conn, mid, [task("t3", args={"a": 1}, title="third")], tasks)
+    [ev] = inherited(conn, mid)
+    assert ev["from_step"] == b["id"]  # the unreadable one was skipped, and the search went on to the next
+
+
+def test_a_failed_step_whose_error_cannot_be_read_is_passed_over_by_the_refusal_memory(conn, contracts, monkeypatch):
+    mid = mission(conn)
+    plan(conn, mid, [task("t1", args={"x": 1}), task("t2", args={"x": 1}, title="second")])
+    a, b = steps(conn, mid)
+    set_step(conn, a["id"], "failed", error={"kind": "other", "message": "unreadable"})
+    set_step(conn, b["id"], "failed", error={"kind": "warden_denied"})
+    unreadable = conn.execute("SELECT error FROM mission_steps WHERE id=?", (a["id"],)).fetchone()[0]
+    monkeypatch.setattr(store, "json", FlakyJson(unreadable))
+    assert store.was_denied(conn, mid, "eff.do", {"x": 1}) is True  # the second step still counts
+
+
+def test_a_stored_output_that_cannot_be_read_is_no_result(conn, contracts, monkeypatch):
+    _mid, node, s = _done_task(conn, "done", {"tea": "Sencha"})
+    assert store.task_result(conn, node) == {"tea": "Sencha"}
+    monkeypatch.setattr(store, "json", FlakyJson(conn.execute("SELECT output FROM mission_steps WHERE id=?", (s["id"],)).fetchone()[0]))
+    assert store.task_result(conn, node) is None
