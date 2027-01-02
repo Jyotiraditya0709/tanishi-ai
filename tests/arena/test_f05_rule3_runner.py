@@ -704,3 +704,85 @@ def test_the_protected_path_refusal_names_ten_paths_at_most(tmp_path):
         obj._attempt(R._Run(run_id="loop-prot-1", failure=dict(FAILURE)))
     assert err.value.reason.count("warden/w") == 10 and "warden/w09.py" in err.value.reason
     assert "warden/w10.py" not in err.value.reason
+
+
+# ---------------------------------------------------------------- _guard and _untouched, called directly
+
+
+def _ws(tmp_path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "a.txt").write_text("a")
+    return ws
+
+
+def test_guard_hashes_a_changed_workspace_once_and_trusts_an_unchanged_one(tmp_path):
+    ws = _ws(tmp_path)
+    obj = _bare()
+    run = R._Run(run_id="x", failure={})
+    run.parent_sha = W.digest(W.manifest(ws))
+    obj._guard(run, "parent", ws, "its call")  # nothing verified yet: hashed, found as built, remembered
+    assert run.verified["parent"] == W.fingerprint(ws)
+    run.parent_sha = "0" * 64
+    obj._guard(run, "parent", ws, "its call")  # the fingerprint is the one remembered: not hashed again
+    (ws / "a.txt").write_text("changed")
+    with pytest.raises(R._Rejected, match="did not hash as built after its call"):
+        obj._guard(run, "parent", ws, "its call")
+
+
+def test_guard_refuses_bytes_that_do_not_hash_as_built_the_first_time(tmp_path):
+    ws = _ws(tmp_path)
+    obj = _bare()
+    run = R._Run(run_id="x", failure={})
+    run.candidate_sha = "0" * 64
+    with pytest.raises(R._Rejected, match="the candidate's workspace did not hash as built after"):
+        obj._guard(run, "candidate", ws, "its sealed check")
+    assert "candidate" not in run.verified
+
+
+def test_untouched_reads_the_bytes_only_when_asked_and_nothing_is_planted(tmp_path):
+    ws = _ws(tmp_path)
+    obj = _bare()
+    run = R._Run(run_id="x", failure={})
+    run.parent_sha = "0" * 64
+    obj._untouched(run, "parent", ws, "before", bytes_too=False)  # bytes not asked for: a wrong digest is not seen
+    assert "parent" not in run.verified
+    with pytest.raises(R._Rejected, match="did not hash as built before"):
+        obj._untouched(run, "parent", ws, "before")
+    run.parent_sha = W.digest(W.manifest(ws))
+    obj._untouched(run, "parent", ws, "before")
+    assert run.verified["parent"] == W.fingerprint(ws)
+    (ws / "empty").mkdir()  # a planted empty directory is refused whatever the digest says
+    with pytest.raises(R._Rejected, match="held empty"):
+        obj._untouched(run, "parent", ws, "before")
+
+
+def test_the_deep_site_check_runs_after_scoring(tmp_path, monkeypatch):
+    seen = []
+
+    class Watch:
+        def __init__(self):
+            self.refused = []
+
+        @contextmanager
+        def call(self):
+            yield
+
+        def problems(self, *, deep, skip=(), around=()):
+            seen.append(deep)
+            return []
+
+    monkeypatch.setattr(R.sitewatch, "SiteWatch", Watch)
+
+    def proposer(ws, hyp):
+        (Path(ws) / "app/core.py").write_text("LEVEL = 2\n")
+        return {"summary": "s", "cost": 0.0}
+
+    _, obj, run = _attempt_repo(tmp_path, proposer=proposer)
+    obj.confirm_seeds = [4, 5, 6]
+    obj.scorer = lambda arm, slice_, task, seed, ws: 0.5
+    obj.sealed = lambda arm, ws, seed: 0.5
+    with pytest.raises(R._Rejected, match="no real gain"):
+        obj._attempt(run)
+    assert True in seen and False in seen  # the deep check ran once, after scoring; the others are the shallow ones
+    assert seen.count(True) == 1
