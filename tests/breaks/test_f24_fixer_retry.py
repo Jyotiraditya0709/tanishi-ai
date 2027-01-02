@@ -2,6 +2,7 @@
 the tool returned is a known failed outcome and may be retried). Reuses the stand-in `claude` of test_f24_breaks."""
 from __future__ import annotations
 
+import pytest
 from test_f24_breaks import _calls, _db, _run, world  # noqa: F401  (world is a fixture)
 
 
@@ -28,3 +29,14 @@ def test_a_failure_on_the_very_first_call_is_retried_within_a_bound(world, tmp_p
     r = _run(wl, env, "none", tmp_path / "out")
     assert r.returncode == 0, r.stderr[-1500:]
     assert len(_calls(env)) <= 3 + 2 * 3 + 4  # bounded
+
+
+@pytest.mark.parametrize("arm,asks_after_receipt", [("none", True), ("parallel", False)])
+def test_a_technique_arm_stops_at_the_receipt_and_the_baseline_still_hears_done(world, tmp_path, arm,  # noqa: F811
+                                                                               asks_after_receipt):
+    _srv, wl, env = world({})
+    r = _run(wl, env, arm, tmp_path / "out")
+    assert r.returncode == 0, r.stderr[-1500:]
+    assert any("RECEIPT[" in c["stdin"] for c in _calls(env)) is asks_after_receipt
+    states = dict(_db(env).execute("SELECT id, state FROM missions").fetchall())
+    assert states and all(s == "succeeded" for s in states.values()), states
