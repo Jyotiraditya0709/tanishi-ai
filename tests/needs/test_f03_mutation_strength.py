@@ -1322,8 +1322,8 @@ def test_a_file_with_no_name_left_is_not_a_file_with_one_name(tmp_path, monkeypa
     real = os.fstat
 
     def fake(fd):
-        st = real(fd)
-        return SimpleNamespace(st_mode=st.st_mode, st_nlink=0)
+        st = real(fd)  # D60: every real field, with only st_nlink overridden (Linux also reads st_size)
+        return SimpleNamespace(**{**{k: getattr(st, k) for k in dir(st) if k.startswith("st_")}, "st_nlink": 0})
 
     monkeypatch.setattr(heldout.os, "fstat", fake)
     with pytest.raises(heldout.HeldoutError, match=r"has 0 names"):
