@@ -105,8 +105,27 @@ def _inside_workspace(path: str) -> Path:
     return target
 
 
+def _canonical(url: str) -> bool:
+    """Is `url` spelled the one way its origin is written (no padding, no stray spaces, lower case host, no credentials)?
+    The Warden's rules match text, and a request goes out as written: `127.0.0.1:0<port>` is port <port> to a parser and
+    a different string to a rule. An origin is allowed only in its canonical spelling, so what was checked is what is
+    sent and what the Warden was asked about."""
+    o = origin_rules.origin_of(url)
+    if o is None or url != url.strip() or "\\" in url or not url.isascii():
+        return False
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return False
+    host = o[1]
+    want = f"[{host}]" if ":" in host else host
+    explicit = parts.netloc.rpartition("]")[2] if parts.netloc.startswith("[") else parts.netloc.partition(":")[2]
+    canon = want + (f":{o[2]}" if explicit else "")
+    return parts.scheme == parts.scheme.lower() and parts.netloc == canon
+
+
 def _allowed(url: Any, allowed: frozenset) -> bool:
-    return isinstance(url, str) and origin_rules.is_allowed(url, allowed)
+    return isinstance(url, str) and origin_rules.is_allowed(url, allowed) and _canonical(url)
 
 
 # ---------------------------------------------------------------- small helpers
@@ -211,7 +230,7 @@ def _step_input(idem_key: str) -> dict[str, Any] | None:
 CURRENT_KEY: contextvars.ContextVar[str | None] = contextvars.ContextVar("tanishi_hands_key", default=None)
 
 
-def _current_key() -> str | None:
+def _step_key() -> str | None:
     key = CURRENT_KEY.get()
     if key:
         return key
@@ -221,11 +240,37 @@ def _current_key() -> str | None:
     return call.idem_key if call is not None else None
 
 
+def _effective(key: str | None) -> str | None:
+    """The key an effect is sent and remembered under: a replacement of an applied-but-unverified task keeps the
+    first task's key (see plans.store.effective_key)."""
+    if not key:
+        return key
+    from tanishi.missions.store import connect
+    from tanishi.plans import store as plan_store
+
+    conn = connect(migrate=False)
+    try:
+        return plan_store.effective_key(conn, key)
+    except Exception:  # noqa: BLE001 - no events to read: the step's own key
+        return key
+    finally:
+        conn.close()
+
+
+def _current_key() -> str | None:
+    return _effective(_step_key())
+
+
 def _verification(ok: bool, checked: str, **evidence: Any) -> l3.Verification:
     return l3.Verification(ok=ok, checked=checked, evidence=evidence, at=l3.now_iso())
 
 
 # ---------------------------------------------------------------- HTTP (127.0.0.1 services)
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a: Any, **kw: Any) -> None:
+        return None
 
 
 def _http(method: str, url: str, body: dict | None = None, headers: dict | None = None) -> tuple[int, str, str]:
@@ -235,7 +280,9 @@ def _http(method: str, url: str, body: dict | None = None, headers: dict | None 
     if data is not None:
         h["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, method=method, headers=h)
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # never a proxy, whatever the env says
+    # never a proxy, whatever the env says; and never a redirect: a 30x is a result, and any next hop is a new call
+    # that the origin check and the Warden see (urllib would follow it to any host)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
     try:
         with opener.open(req, timeout=HTTP_TIMEOUT_S) as resp:
             return resp.status, resp.headers.get("Content-Type", ""), resp.read(2_000_000).decode("utf-8", "replace")
@@ -336,6 +383,9 @@ class Http:
             out["content_type"] = ctype.split(";")[0]
         if status >= 400:
             return ToolFailure(f"HTTP {status}: {text[:300]}", kind="bad_status")
+        if status >= 300:
+            return ToolFailure(f"HTTP {status}: a redirect is not followed; call the address it names as a new call",
+                               kind="bad_status")
         return _fit(out)
 
     @staticmethod
@@ -355,6 +405,8 @@ class Http:
         key = _current_key() or "no-key"
         if not _allowed(url, self.allowed):
             return {"before": None}
+        if _step_key() is not None and key != _step_key() and (kept := _memo_get(key)) is not None:
+            return kept  # a replacement keeps what the first act saw before it acted: the effect may be there already
         n, _ = _count_effects(url, body, args.get("lookup_query"))
         memo = {"before": n, "url": url, "at": l3.now_iso()}
         _memo_put(key, memo)
@@ -366,7 +418,7 @@ class Http:
             return ToolFailure("Unknown argument: " + ", ".join(sorted(extra)), kind="invalid_args")
         if not _allowed(url, self.allowed):
             return ToolFailure("that origin is not one the objective names", kind="denied")
-        key = idem_key or _current_key()
+        key = _effective(idem_key) if idem_key else _current_key()
         headers = {"Idempotency-Key": key} if key else {}
         status, _ctype, text = _http("POST", url, json if isinstance(json, dict) else {}, headers)
         try:
@@ -395,7 +447,7 @@ class Http:
         args = _step_input(idem_key)
         if not args:
             return l3.LookupResult.CANNOT_TELL
-        memo = _memo_get(idem_key)
+        memo = _memo_get(_effective(idem_key) or idem_key)
         if memo is None:
             # observe writes the memo before the act is sent: no memo, no act
             return l3.LookupResult.ABSENT
@@ -408,9 +460,43 @@ class Http:
 # ---------------------------------------------------------------- the browser
 
 
+class _WardenedOrigins(frozenset):
+    """The origins a page may reach: those the objective names AND that the Warden allows. The objective's text can
+    name a service the Warden denies (the browser must not become a way round that), so the first request to an origin
+    is put to the Warden as a GET of it, and every request, form post or redirect hop to a denied origin is blocked.
+    The answer is kept per origin for the life of the session."""
+
+    _asked: dict[Any, bool]
+
+    def __contains__(self, origin: object) -> bool:
+        if not frozenset.__contains__(self, origin):
+            return False
+        if origin not in self._asked:
+            self._asked[origin] = self._ask(origin)
+        return self._asked[origin]
+
+    @staticmethod
+    def _ask(origin: Any) -> bool:
+        from tanishi.tools import registry as registry_mod
+
+        if not registry_mod.guard_on():
+            return True
+        scheme, host, port = origin
+        url = f"{scheme}://{host}:{port}/"
+        try:
+            return bool(registry_mod.guard_check("http_get", {"url": url}, actor="tanishi").decision == "allow")
+        except Exception:  # noqa: BLE001 - fail closed
+            return False
+
+
 class ReadingSession(BrowserSession):
     """F15's session (fresh profile, request guard, no dialogs), with two more operations: read a rendered page, and
-    fill and submit a form."""
+    fill and submit a form. Only origins the Warden allows are reachable, including from the page's own forms."""
+
+    def __init__(self, allowed_origins: list[str]) -> None:
+        super().__init__(allowed_origins)
+        self.allowed = _WardenedOrigins(self.allowed)
+        self.allowed._asked = {}
 
     async def _settled_text(self) -> str:
         """The body text once the page's scripts have stopped changing it (bounded)."""
@@ -527,6 +613,12 @@ def _entry_lines(text: str, match: list[str]) -> list[str]:
     return out
 
 
+def _entry_lines_any(text: str, match: list[str]) -> list[str]:
+    """Lines of a listing page that hold at least one of `match`: what a listing shows of an entry in its own words."""
+    want = [str(m).strip().casefold() for m in match if str(m).strip()]
+    return [line.strip()[:300] for line in (text or "").splitlines() if want and any(w in line.casefold() for w in want)]
+
+
 def _form_match(args: dict) -> list[str]:
     match = args.get("match")
     if isinstance(match, list) and match:
@@ -585,8 +677,11 @@ class Browser:
         listing = args.get("listing_url")
         if not _allowed(listing, self.allowed):
             raise ValueError("listing_url is not on an origin the objective names")
-        lines = await self._listing(listing, _form_match(args))
-        memo = {"before": len(lines), "at": l3.now_iso()}
+        if _step_key() is not None and key != _step_key() and (kept := _memo_get(key)) is not None:
+            return kept
+        text = await self.session.run(self.session.op_text, listing)
+        memo = {"before": len(_entry_lines(text, _form_match(args))),
+                "before_any": len(_entry_lines_any(text, _form_match(args))), "at": l3.now_iso()}
         _memo_put(key, memo)
         return memo
 
@@ -617,16 +712,24 @@ class Browser:
 
     async def lookup_submit(self, idem_key: str) -> l3.LookupResult:
         args = _step_input(idem_key)
-        memo = _memo_get(idem_key)
+        memo = _memo_get(_effective(idem_key) or idem_key)
         if not args:
             return l3.LookupResult.CANNOT_TELL
         if memo is None:
             return l3.LookupResult.ABSENT  # observe writes the memo before the form is sent
         try:
-            lines = await self._listing(args["listing_url"], _form_match(args))
+            text = await self.session.run(self.session.op_text, args["listing_url"])
         except Exception:  # noqa: BLE001
             return l3.LookupResult.CANNOT_TELL
-        return l3.LookupResult.DONE if len(lines) > int(memo.get("before") or 0) else l3.LookupResult.ABSENT
+        match = _form_match(args)
+        if len(_entry_lines(text, match)) > int(memo.get("before") or 0):
+            return l3.LookupResult.DONE
+        # The listing does not show every value as it was typed (an option's value, a date format, a field it leaves
+        # out), so the count of full matches proves nothing. If it shows more lines of the entry's own words than it did
+        # before the form was sent, the form may have been sent: unknown, never a blind second submission (D50).
+        if len(_entry_lines_any(text, match)) > int(memo.get("before_any") or 0):
+            return l3.LookupResult.CANNOT_TELL
+        return l3.LookupResult.ABSENT
 
 
 # ---------------------------------------------------------------- the workspace

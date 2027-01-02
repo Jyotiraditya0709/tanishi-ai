@@ -211,6 +211,64 @@ def _add(conn: sqlite3.Connection, mission: sqlite3.Row, reply: dict[str, Any], 
     return new_tasks, new_projects
 
 
+_KEY_KIND = "step_key_inherited"
+_NOT_THE_EFFECT = ("lookup_query", "match", "listing_url")
+
+
+def effective_key(conn: sqlite3.Connection, idem_key: str) -> str:
+    """The key an effect is sent and remembered under. A task that replaces one whose act happened but did not verify
+    (or whose outcome stayed unknown) keeps the first task's key, so a service that honours it applies the effect once."""
+    row = conn.execute("SELECT payload FROM events WHERE kind=? AND json_extract(payload, '$.step_key')=? "
+                       "ORDER BY id DESC LIMIT 1", (_KEY_KIND, idem_key)).fetchone()
+    return json.loads(row[0])["inherits"] if row else idem_key
+
+
+def _same_effect(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    return ({k: v for k, v in (a or {}).items() if k not in _NOT_THE_EFFECT}
+            == {k: v for k, v in (b or {}).items() if k not in _NOT_THE_EFFECT})
+
+
+def _inherit_keys(conn: sqlite3.Connection, mid: str, replaced: dict[str, str], add: list[dict[str, Any]],
+                  new_tasks: dict[str, str]) -> None:
+    """Record, for each replacement of a failed task that may have acted, the key the first task acted under."""
+    from tanishi.capabilities import contract_for
+
+    for old, key in replaced.items():
+        new = new_tasks.get(key)
+        t = next((x for x in add if x["key"] == key), None)
+        old_step = conn.execute("SELECT idem_key, capability, input, state, error FROM mission_steps WHERE node_id=? "
+                                "ORDER BY id DESC LIMIT 1", (old,)).fetchone()
+        new_step = conn.execute("SELECT idem_key FROM mission_steps WHERE node_id=?", (new,)).fetchone() if new else None
+        if not (t and old_step and new_step) or old_step["state"] != "failed" or old_step["capability"] != t["capability"]:
+            continue
+        c = contract_for(t["capability"])
+        if c is None or c.idempotency == l3.Idempotency.PURE:
+            continue
+        try:
+            kind = json.loads(old_step["error"] or "{}").get("kind")
+        except ValueError:
+            kind = None
+        if kind not in ("verify_failed", "retries_exhausted") or not _same_effect(json.loads(old_step["input"]),
+                                                                                  t.get("args") or {}):
+            continue
+        ev(conn, _KEY_KIND, {"mission_id": mid, "step_key": new_step["idem_key"],
+                             "inherits": effective_key(conn, old_step["idem_key"])}, mid)
+
+
+def _was_denied(conn: sqlite3.Connection, mid: str, capability: str, args: dict[str, Any]) -> bool:
+    """Did the Warden already refuse a call of this mission with this capability and these very arguments?"""
+    want = dumps(args)
+    for r in conn.execute("SELECT input, error FROM mission_steps WHERE mission_id=? AND capability=? AND state='failed'",
+                          (mid, capability)):
+        try:
+            denied = json.loads(r["error"] or "{}").get("kind") == "warden_denied"
+            if denied and dumps(json.loads(r["input"])) == want:
+                return True
+        except ValueError:
+            continue
+    return False
+
+
 def _link(conn: sqlite3.Connection, tasks: list[dict[str, Any]], new_tasks: dict[str, str], keys: dict[str, str]) -> None:
     for t in tasks:
         for d in t.get("depends_on") or []:
@@ -315,6 +373,9 @@ def apply_replan(conn: sqlite3.Connection, mid: str, reply: dict[str, Any], *, k
                 if same:
                     continue
                 replaced[old] = t["key"]
+            if _was_denied(conn, mid, t["capability"], t.get("args") or {}):
+                replaced.pop(old, None)  # the Warden already refused this very call: it is not sent again
+                continue
             add.append(t)
         dropped: list[str] = []
         requested: list[str] = []
@@ -334,6 +395,7 @@ def apply_replan(conn: sqlite3.Connection, mid: str, reply: dict[str, Any], *, k
         new_tasks, new_projects = _add(conn, mission, {**reply, "tasks": add}, to, projects, now, brain, model)
         merged = {**keys, **new_tasks}
         _link(conn, add, new_tasks, merged)
+        _inherit_keys(conn, mid, replaced, add, new_tasks)
         for old, key in replaced.items():  # what waited for the old node now waits for its replacement
             new = new_tasks[key]
             conn.execute("UPDATE OR IGNORE plan_deps SET depends_on=? WHERE depends_on=? AND node_id IN "
