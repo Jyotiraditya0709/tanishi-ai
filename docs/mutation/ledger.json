@@ -999,6 +999,33 @@
       "after": "on_run: Callable[[str, int, runner.RunResult], None] & None = None,",
       "verdict": "equivalent",
       "reason": "`judge` parameter `on_run`: judge.py uses `from __future__ import annotations`, so the hint stays an unevaluated string and `&` in place of `|` is never run; nothing reads the annotations of `judge` (typing.get_type_hints(judge) cannot even resolve them, because the ExecutorFor alias names `Attempt`, which judge.py does not define), so no caller of `judge` can tell the two apart"
+    },
+    {
+      "id": "a269e9c07acb",
+      "module": "tanishi/core/brain.py",
+      "function": "TanishiBrain._without_core_memory",
+      "before": "if block and block in extra_context:",
+      "after": "if block or block in extra_context:",
+      "verdict": "equivalent",
+      "reason": "the branch only runs extra_context.replace(block, \"\"); with an empty block that replaces \"\" by \"\", which returns the same text, and with a block that is not in extra_context the replace finds nothing, so the or form (taken in exactly those two cases) returns the same string as the and form"
+    },
+    {
+      "id": "0e49ee22d099",
+      "module": "tanishi/memory/auto_learn.py",
+      "function": "_json_array_text",
+      "before": "return raw[start:end + 1] if 0 <= start < end else raw",
+      "after": "return raw[start:end + 1] if 0 <= start <= end else raw",
+      "verdict": "equivalent",
+      "reason": "start is raw.find(\"[\") and end is raw.rfind(\"]\"), so they index different characters and can never be equal; start < end and start <= end agree for every input"
+    },
+    {
+      "id": "6f3bf8c6ce27",
+      "module": "tanishi/memory/relevance.py",
+      "function": "rank",
+      "before": "scored.sort(key=lambda s: (-s[0], s[1]))",
+      "after": "scored.sort(key=lambda s: (-s[0], s[ 0]))",
+      "verdict": "equivalent",
+      "reason": "scored is built in increasing document index and list.sort is stable, so documents with an equal score stay in index order whatever the second key is; the key (-score, score) orders exactly as (-score, index)"
     }
   ]
 }
