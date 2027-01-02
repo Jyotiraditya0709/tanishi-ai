@@ -5,11 +5,16 @@ database every test gets. No model, no socket.
 """
 from __future__ import annotations
 
+import collections.abc
+import inspect
 import json
+import os
 import types
+import typing
 from pathlib import Path
 
 import pytest
+from f04_rule3_helpers import resolve_all
 from judge_fakes import scripted_for, write_tasks
 
 import tanishi
@@ -98,3 +103,29 @@ def test_the_funnel_does_not_judge_a_pair_when_either_arm_is_short_of_seeds(monk
         assert north_star._funnel(None, now - timedelta(days=1))["judged"] == 0
     monkeypatch.setattr(north_star, "seed_scores", lambda conn, b, c: (full, full))
     assert north_star._funnel(None, now - timedelta(days=1))["judged"] == 1
+
+
+# ---------------------------------------------------------------- annotations, signatures and constants
+
+
+def test_every_annotation_in_the_judge_resolves():
+    assert resolve_all(judge_mod, vars(runner)) > 8  # judge's ExecutorFor names runner.Attempt
+
+
+def test_judge_signature_shapes():
+    p = inspect.signature(judge_mod.judge).parameters
+    assert [n for n, x in p.items() if x.kind is inspect.Parameter.KEYWORD_ONLY] == ["executor_for", "environ", "on_run"]
+    assert [n for n, x in p.items() if x.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD] == [
+        "need", "baseline", "candidate", "tasks_dir", "seeds"]
+    hints = typing.get_type_hints(judge_mod.judge, localns=dict(vars(runner)))
+    assert typing.get_origin(hints["executor_for"]) is not None and type(None) in typing.get_args(hints["executor_for"])
+    assert hints["environ"] == collections.abc.Mapping[str, str] | None
+    assert hints["baseline"] == str | os.PathLike and hints["return"] is judge_mod.Decision
+    assert typing.get_type_hints(judge_mod.main)["argv"] == collections.abc.Sequence[str] | None
+    assert typing.get_type_hints(judge_mod._seeds)["seeds"] == collections.abc.Sequence[int] | str | None
+
+
+def test_exit_codes_are_distinct_and_documented():
+    assert (judge_mod.EXIT_JUDGED, judge_mod.EXIT_ERROR, judge_mod.EXIT_USAGE, judge_mod.EXIT_REFUSED) == (0, 1, 2, 3)
+    assert judge_mod.Decision({"decision": "refused"}).exit_code == 3
+    assert judge_mod.Decision({"decision": "accepted"}).exit_code == 0

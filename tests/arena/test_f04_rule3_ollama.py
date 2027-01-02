@@ -5,8 +5,10 @@ Stand-ins only: a scripted `_chat`, a fake clock and a fake connection. No model
 from __future__ import annotations
 
 import types
+import typing
 
 import pytest
+from f04_rule3_helpers import resolve_all
 
 from tanishi.arena import ollama
 from tanishi.arena.ollama import (
@@ -101,3 +103,8 @@ def test_the_reply_is_read_with_a_cap_one_byte_over_the_limit(monkeypatch):
     monkeypatch.setattr(ollama.http.client, "HTTPConnection", Conn)
     assert ollama._chat(Endpoint("127.0.0.1", 1), b"{}", 5.0) == "hi"
     assert reads == [ollama.MAX_REPLY_BYTES + 1]
+
+
+def test_every_annotation_in_the_ollama_module_resolves():
+    assert resolve_all(ollama) > 8
+    assert typing.get_type_hints(ollama.parse_endpoint)["base_url"] == str | None
