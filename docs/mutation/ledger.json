@@ -1007,7 +1007,7 @@
       "before": "break",
       "after": "continue",
       "verdict": "equivalent",
-      "reason": "the check sits at the top of the loop and only _check_root (skipped once the list is full) adds to out, so after the list is full every later root hits the same check again and is skipped: continue skips them all just as break leaves the loop, and only the wasted iterations differ"
+      "reason": "problems() checks `len(out) >= MAX_PROBLEMS` at the top of its loop over sorted roots, and out only grows inside _check_root, which that same check skips once out is full; so after the list is full every later root reaches the same check and is skipped: `continue` skips each remaining root just as `break` leaves the loop, and the list returned (out[:MAX_PROBLEMS]) is identical, only the wasted iterations differ"
     }
   ]
 }

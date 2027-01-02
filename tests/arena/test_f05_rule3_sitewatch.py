@@ -362,3 +362,13 @@ def test_the_watch_methods_run_here_and_keep_annotations_that_resolve(tmp_path):
     assert typing.get_type_hints(S.SiteWatch._changed)["entry"] == os.DirEntry | None
     kinds = {n: p.kind for n, p in inspect.signature(S.SiteWatch.problems).parameters.items()}
     assert kinds["deep"] is inspect.Parameter.KEYWORD_ONLY and kinds["skip"] is inspect.Parameter.KEYWORD_ONLY
+
+
+def test_an_accept_that_fails_with_an_os_error_ends_the_drain_quietly():
+    class Broken:
+        def accept(self):
+            raise OSError("the listener was closed")
+
+    w = _watch()
+    w._drain(Broken(), Path("/tmp/tanishi-sw-own"))  # returns; reads nothing
+    assert w.deep == set() and w.refused == []
