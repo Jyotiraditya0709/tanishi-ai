@@ -117,13 +117,25 @@ def mission_of(context: dict, record: dict) -> dict:
     }
 
 
+def _families_in(folder: str) -> set[str]:
+    from tanishi.arena.task import load_task
+
+    found: set[str] = set()
+    for f in sorted(Path(folder).glob("*.yaml")):
+        try:
+            found.add(load_task(f).family)
+        except Exception:  # noqa: BLE001 - a file that does not load names no family
+            continue
+    return found
+
+
 def judge_sets_of(context: dict, family: str) -> dict | None:
-    """The slot's judge sets for a family. They are keyed by folder name, which need not be the task family's name:
-    with no exact match and exactly one set in the slot, that one is the family's."""
-    sets = context.get("judge_sets") or {}
-    if family in sets:
-        return sets[family]
-    return next(iter(sets.values())) if len(sets) == 1 else None
+    """The slot's judge set of a practice task's family (contract r4): the one whose task files carry that `family`.
+    The folder name is only a label (`<unit>`, where the family is `<phase>-h<slot>-<unit>`), never the key."""
+    for sets in (context.get("judge_sets") or {}).values():
+        if family in _families_in(sets["heldout"]) | _families_in(sets["fresh"]):
+            return sets
+    return None
 
 
 def _record(workdir: Path, record: dict, step: str, error: str) -> None:

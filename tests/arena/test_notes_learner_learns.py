@@ -37,7 +37,7 @@ def add_judge_sets(root: Path, phase: str, slots: int, folder: str = "units", n:
                 k = off + s * 20 + i + 1
                 tid = f"{phase}-{s}-{kind[0]}{i}-{k}"
                 (d / f"{tid}.yaml").write_text(
-                    f"id: {tid}\nfamily: units\ntier: heldout\nprompt: 'How many pints in {{{k}}} zarb?'\n"
+                    f"id: {tid}\nfamily: {phase}-h{s}-units\ntier: heldout\nprompt: 'How many pints in {{{k}}} zarb?'\n"
                     f"verifier: f22g.graders.check\ntimeout_s: 30\ntags: [test]\n")
 
 
@@ -45,6 +45,8 @@ def world(tmp_path: Path, folder: str = "units", grader: str = FEEDBACK_GRADER):
     root = tmp_path / "root"
     prereg = build_world(root, pilot=2, full=2, n=3)
     (root / "f22g" / "graders.py").write_text(grader)
+    for f in (root / "pilot").glob("h*/*/*.yaml"):  # a family is named like <phase>-h<slot>-<unit>, its folder <unit>
+        f.write_text(f.read_text().replace("family: units", f"family: pilot-{f.parents[1].name}-units"))
     add_judge_sets(root, "pilot", 2, folder)
     data = json.loads(prereg.read_text())
     data["learner_packages"] = ["f22g"]
@@ -140,11 +142,19 @@ def test_feedback_without_a_stated_quantity_teaches_nothing(reason):
     assert learn._fact_lines(lr.mission_of({"history": "h"}, rec)["steps"][0]["verifier_note"]) == []
 
 
-def test_judge_sets_are_found_when_the_folder_is_not_named_like_the_family():
+def test_judge_sets_are_found_by_the_family_of_their_tasks_not_the_folder_name(tmp_path):
     from tanishi.arena import notes_f21_learner as lr
-    one = {"judge_sets": {"folder": {"heldout": "h", "fresh": "f"}}}
-    assert lr.judge_sets_of(one, "other-family") == {"heldout": "h", "fresh": "f"}
-    two = {"judge_sets": {"a": {"heldout": "1", "fresh": "2"}, "b": {"heldout": "3", "fresh": "4"}}}
-    assert lr.judge_sets_of(two, "a") == {"heldout": "1", "fresh": "2"}
-    assert lr.judge_sets_of(two, "zzz") is None
-    assert lr.judge_sets_of({}, "a") is None
+
+    def folder(name, family):
+        d = tmp_path / name
+        d.mkdir()
+        (d / "t1.yaml").write_text(f"id: {name}-1\nfamily: {family}\ntier: heldout\nprompt: 'q'\n"
+                                   "verifier: f22g.graders.check\ntimeout_s: 30\ntags: [test]\n")
+        return str(d)
+
+    ctx = {"judge_sets": {"zarb": {"heldout": folder("a", "pilot-h0-zarb"), "fresh": folder("b", "pilot-h0-zarb")},
+                          "blick": {"heldout": folder("c", "pilot-h0-blick"), "fresh": folder("d", "pilot-h0-blick")}}}
+    assert lr.judge_sets_of(ctx, "pilot-h0-blick") is ctx["judge_sets"]["blick"]
+    assert lr.judge_sets_of(ctx, "pilot-h0-zarb") is ctx["judge_sets"]["zarb"]
+    assert lr.judge_sets_of(ctx, "zarb") is None  # the folder name is not a family
+    assert lr.judge_sets_of({}, "pilot-h0-zarb") is None
