@@ -652,3 +652,55 @@ def test_site_check_is_a_no_op_without_a_watch_and_keeps_its_signature():
         obj._site(run, "after scoring", True)  # deep is keyword-only
     p = inspect.signature(R.LoopRunner._site).parameters["deep"]
     assert p.kind is inspect.Parameter.KEYWORD_ONLY and p.default is False
+
+
+# ---------------------------------------------------------------- refusals and their exact wording
+
+
+@pytest.mark.parametrize("failure", [{"task_id": "not-a-practice-task"}, {"task_id": 7}, {"task_id": None}, {},
+                                     "p-2", None, ["p-2"]])
+def test_run_refuses_a_failure_that_does_not_name_a_practice_task_before_writing_anything(failure):
+    obj = _bare()
+    before = len(list(events.iter_events("loop_failure")))
+    with pytest.raises(ValueError, match="failure"):
+        obj.run(failure)
+    assert len(list(events.iter_events("loop_failure"))) == before
+
+
+@pytest.mark.parametrize(("analysis", "missing"), [
+    ({"diagnosis": "", "hypothesis": "h", "predicted_gain": 0.1}, ["diagnosis"]),
+    ({"diagnosis": "   ", "hypothesis": "h", "predicted_gain": 0.1}, ["diagnosis"]),
+    ({"diagnosis": 5, "hypothesis": "h", "predicted_gain": 0.1}, ["diagnosis"]),
+    ({"diagnosis": "d", "hypothesis": "", "predicted_gain": 0.1}, ["hypothesis"]),
+    ({"diagnosis": "d", "hypothesis": None, "predicted_gain": 0.1}, ["hypothesis"]),
+    ({"diagnosis": "d", "hypothesis": "h", "predicted_gain": float("nan")}, ["a finite predicted_gain"]),
+    ({"diagnosis": "d", "hypothesis": "h", "predicted_gain": float("inf")}, ["a finite predicted_gain"]),
+    ({"diagnosis": "d", "hypothesis": "h", "predicted_gain": "big"}, ["a finite predicted_gain"]),
+    ({"diagnosis": "d", "hypothesis": "h"}, ["a finite predicted_gain"]),
+    ({"diagnosis": "", "hypothesis": "", "predicted_gain": None}, ["diagnosis", "hypothesis", "a finite predicted_gain"]),
+])
+def test_an_analysis_missing_a_part_is_refused_naming_exactly_the_missing_parts(analysis, missing):
+    obj = _bare()
+    obj.analyst = lambda failure: analysis
+    with pytest.raises(R._Rejected) as err:
+        obj._analyse(R._Run(run_id="loop-an-1", failure=dict(FAILURE)))
+    assert err.value.reason == f"rejected: the analysis has no {', no '.join(missing)}; nothing was built"
+
+
+def test_the_protected_path_refusal_names_ten_paths_at_most(tmp_path):
+    repo = _make_repo(tmp_path / "repo", FILES)
+
+    def proposer(ws, hyp):
+        for i in range(12):
+            (Path(ws) / "warden").mkdir(exist_ok=True)
+            (Path(ws) / "warden" / f"w{i:02d}.py").write_text("x\n")
+        return {"summary": "s", "cost": 0.0}
+
+    obj = _bare()
+    obj.repo = repo
+    obj.analyst = lambda failure: {"diagnosis": "d", "hypothesis": "h", "predicted_gain": 0.1}
+    obj.proposer, obj.workspace_factory = proposer, copy_ws
+    with pytest.raises(R._Rejected, match="protected or exam paths") as err:
+        obj._attempt(R._Run(run_id="loop-prot-1", failure=dict(FAILURE)))
+    assert err.value.reason.count("warden/w") == 10 and "warden/w09.py" in err.value.reason
+    assert "warden/w10.py" not in err.value.reason

@@ -225,3 +225,12 @@ def test_dirty_names_every_tracked_path_whose_index_or_tree_differs(tmp_path):
     (repo / "new.txt").write_text("untracked\n")  # not tracked: not listed
     assert L.dirty(repo) == ["a.txt", "b.txt"]
     assert L.untracked(repo) == ["new.txt"]
+
+
+@pytest.mark.parametrize(("confidence", "error"), [(True, TypeError), (False, TypeError), ("high", TypeError),
+                                                   (None, TypeError), (1.5, ValueError), (-0.1, ValueError),
+                                                   (float("nan"), ValueError)])
+def test_a_prediction_with_a_bad_confidence_is_refused_and_nothing_is_written(confidence, error):
+    with pytest.raises(error):
+        P.predict_value("loop:conf", {"gain": 0.1}, confidence)
+    assert P.predict_value("loop:conf", {"gain": 0.1}, 0.0) and P.predict_value("loop:conf", {"gain": 0.1}, 1)
