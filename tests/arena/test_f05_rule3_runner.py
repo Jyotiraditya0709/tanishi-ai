@@ -9,7 +9,9 @@ import json
 import re
 import shutil
 import subprocess
+import tempfile
 import typing
+from contextlib import contextmanager
 from dataclasses import FrozenInstanceError
 from pathlib import Path
 
@@ -163,6 +165,13 @@ def _landing(tmp_path, effect=0.2):
                                               0.3))
 
 
+def _commit_title(tmp_path, summary):
+    repo, _, run, land = _landing(tmp_path)
+    run.summary = summary
+    land()
+    return git(repo, "log", "-1", "--format=%s", run.commit)
+
+
 def test_the_committed_evidence_is_two_space_indented_sorted_json(tmp_path):
     repo, _, run, land = _landing(tmp_path)
     land()
@@ -172,6 +181,7 @@ def test_the_committed_evidence_is_two_space_indented_sorted_json(tmp_path):
     assert text == json.dumps(data, indent=2, sort_keys=True)
     assert text.startswith('{\n  "candidate_sha"') and '\n    "' in text
     assert data["human_minutes"] == 0 and data["effect"] == 0.2 and data["tuned_task"]["effect"] == 0.3
+    assert (data["diagnosis"], data["hypothesis"], data["predicted_gain"]) == ("d", "h", 0.1)  # r.analysis is spread in
     assert git(repo, "rev-parse", run.branch) == run.commit
 
 
@@ -371,3 +381,115 @@ def test_a_summary_that_cannot_be_plain_json_is_never_stored(monkeypatch):
     with pytest.raises(ValueError):
         obj._finish(run, False, "why")
     assert summary("loop-nan-run") is None
+
+
+def test_the_commit_title_is_the_first_summary_line_cut_at_72_characters(tmp_path):
+    assert _commit_title(tmp_path / "a", "first line\nsecond line") == "loop: first line"
+    assert _commit_title(tmp_path / "b", "x" * 100) == "loop: " + "x" * 72
+    assert _commit_title(tmp_path / "c", "y" * 72) == "loop: " + "y" * 72
+    assert _commit_title(tmp_path / "d", "") == "loop: candidate"
+
+
+# ---------------------------------------------------------------- _finish: what the summary holds for a change
+
+
+_chg = iter(range(1000))
+
+
+def _changes_meta(accepted, changes):
+    obj = _bare()
+    tag = f"loop-chg-{next(_chg)}x"
+    run = R._Run(run_id=tag, failure=dict(FAILURE))
+    run.changes = changes
+    obj._finish(run, accepted, "why")
+    conn = open_db()
+    try:
+        ((raw,),) = conn.execute("SELECT meta FROM experiments WHERE meta LIKE ? AND meta LIKE '%decision%'",
+                                 (f'%"{tag}"%',)).fetchall()
+    finally:
+        conn.close()
+    return json.loads(raw)["changes"]
+
+
+def test_a_rejected_change_is_kept_in_full_in_the_summary_and_an_accepted_one_by_path_and_op():
+    change = W.Change("app/core.py", "edit", W.Entry(W.MODE_FILE, b"LEVEL = 2\n"))
+    assert _changes_meta(False, [change]) == [{"path": "app/core.py", "op": "edit", "mode": W.MODE_FILE, "bytes": 10,
+                                               "text": "LEVEL = 2\n"}]
+    assert _changes_meta(True, [change]) == [{"path": "app/core.py", "op": "edit"}]
+    assert _changes_meta(False, None) == [] and _changes_meta(True, None) == []
+
+
+# ---------------------------------------------------------------- _attempt: the early stages, stopped where the test wants
+
+
+def _attempt_repo(tmp_path, **attrs):
+    repo = _make_repo(tmp_path / "repo", FILES)
+    obj = _bare()
+    obj.repo = repo
+    obj.analyst = lambda failure: {"diagnosis": "d", "hypothesis": "h", "predicted_gain": 0.1, "cost": 0.0}
+    obj.proposer = lambda ws, hyp: {"summary": "raise it", "cost": 0.0}
+    obj.unit_tests = obj.regression = lambda ws: True
+    obj.scorer = obj.sealed = None
+    obj.workspace_factory = copy_ws
+    for k, v in attrs.items():
+        setattr(obj, k, v)
+    return repo, obj, R._Run(run_id="loop-att-1", failure=dict(FAILURE))
+
+
+@contextmanager
+def copy_ws(repo):
+    with tempfile.TemporaryDirectory() as d:
+        dest = Path(d) / "ws"
+        shutil.copytree(repo, dest, ignore=shutil.ignore_patterns(".git"), symlinks=True)
+        yield dest
+
+
+@pytest.mark.parametrize(("report", "kept"), [({"summary": "raise it", "cost": 0.0}, "raise it"),
+                                              ({"summary": 7, "cost": 0.0}, ""), ({"cost": 0.0}, "")])
+def test_the_proposers_summary_is_kept_only_when_it_is_text(tmp_path, report, kept):
+    _, obj, run = _attempt_repo(tmp_path, proposer=lambda ws, hyp: report)
+    with pytest.raises(R._Rejected, match="changed nothing"):
+        obj._attempt(run)
+    assert run.summary == kept
+
+
+def test_the_ledger_labels_carry_twelve_characters_of_the_parent_and_sixteen_of_the_candidate(tmp_path):
+    def proposer(ws, hyp):
+        (Path(ws) / "app/core.py").write_text("LEVEL = 2\n")
+        return {"summary": "s", "cost": 0.0}
+
+    def scorer(*a):
+        raise RuntimeError("stop here")
+
+    repo, obj, run = _attempt_repo(tmp_path, proposer=proposer, scorer=scorer)
+    with pytest.raises(R._Rejected, match="scoring the (parent|candidate)"):
+        obj._attempt(run)
+    parent = git(repo, "rev-parse", "HEAD")
+    assert run.labels == (f"loop-att-1/parent@{parent[:12]}", f"loop-att-1/candidate@{run.candidate_sha[:16]}")
+    assert len(run.labels[0].split("@")[1]) == 12 and len(run.labels[1].split("@")[1]) == 16
+
+
+@pytest.mark.parametrize("where", ["repo", "inside"])
+def test_a_workspace_in_or_at_the_repo_is_refused(tmp_path, where):
+    @contextmanager
+    def factory(repo):
+        yield repo if where == "repo" else repo / "sub"
+
+    _, obj, run = _attempt_repo(tmp_path, workspace_factory=factory)
+    with pytest.raises(R._Rejected, match="inside the repo"):
+        obj._attempt(run)
+
+
+@pytest.mark.parametrize(("confidence", "stored"), [(0.8, 0.8), (1.0, 1.0), (0.0, 0.0), (-0.5, 0.5), (1.5, 0.5),
+                                                    ("high", 0.5), (None, 0.5)])
+def test_a_confidence_outside_zero_to_one_falls_back_to_the_default(confidence, stored):
+    obj = _bare()
+    obj.analyst = lambda failure: {"diagnosis": "d", "hypothesis": "h", "predicted_gain": 0.1, "confidence": confidence}
+    run = R._Run(run_id="loop-conf-1", failure=dict(FAILURE))
+    obj._analyse(run)
+    conn = open_db()
+    try:
+        ((got,),) = conn.execute("SELECT confidence FROM predictions WHERE id = ?", (run.prediction_id,)).fetchall()
+    finally:
+        conn.close()
+    assert got == stored
