@@ -316,7 +316,10 @@ def test_hidden_tasks_behind_a_symlinked_folder_cannot_change_under_the_same_tre
 
     root = tmp_path / "root"
     prereg = build_world(root, before_hash=link)
-    first = sorted(t.prompt for _, t in nt.prepare(prereg, root, "full", strict=True).hidden[0])
+    try:  # D22: a tree with a symlink may be refused as tamper before anything runs; that also defeats the attack
+        first = sorted(t.prompt for _, t in nt.prepare(prereg, root, "full", strict=True).hidden[0])
+    except nt.Refusal:
+        return
     for f in outside.glob("*.yaml"):
         f.write_text(f.read_text().replace("How many pints", "Rewritten after preregistration: how many pints"))
     try:
