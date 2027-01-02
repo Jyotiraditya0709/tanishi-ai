@@ -17,6 +17,7 @@ from tanishi.missions.store import connect
 @pytest.fixture
 def conn(tmp_path, monkeypatch):
     monkeypatch.setenv("TANISHI_HOME", str(tmp_path / "home"))
+    kit.fresh_db(tmp_path, monkeypatch)
     c = connect()
     yield c
     c.close()

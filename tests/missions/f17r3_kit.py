@@ -3,6 +3,9 @@ straight into it, and a tiny loopback HTTP server. No browser, no subprocess."""
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -90,3 +93,22 @@ def jresp(obj, status=200):
 
 
 __all__ = ["Srv", "add_event", "add_step", "connect", "jresp", "new_mission"]
+
+
+_TEMPLATE: dict[str, str] = {}
+
+
+def fresh_db(tmp_path, monkeypatch):
+    """Point the Core State at a copy of one migrated database (migrating takes a second on a busy machine)."""
+    if "path" not in _TEMPLATE:
+        d = tempfile.mkdtemp(prefix="f17r3-template-")
+        path = os.path.join(d, "template.db")
+        c = connect(path)
+        c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        c.close()
+        _TEMPLATE["path"] = path
+    target = tmp_path / "cs" / "core_state.db"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy(_TEMPLATE["path"], target)
+    monkeypatch.setenv("TANISHI_CORE_STATE_DB", str(target))
+    return target

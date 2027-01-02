@@ -25,6 +25,7 @@ from tanishi.tools.registry import ToolRegistry
 @pytest.fixture
 def conn(tmp_path, monkeypatch):
     monkeypatch.setenv("TANISHI_HOME", str(tmp_path / "home"))
+    kit.fresh_db(tmp_path, monkeypatch)
     c = connect()
     yield c
     c.close()

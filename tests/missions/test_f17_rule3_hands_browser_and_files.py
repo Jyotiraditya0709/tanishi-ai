@@ -25,7 +25,8 @@ def home(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def conn(home):
+def conn(home, tmp_path, monkeypatch):
+    kit.fresh_db(tmp_path, monkeypatch)
     c = kit.connect()
     yield c
     c.close()
