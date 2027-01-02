@@ -1025,7 +1025,7 @@
       "before": "except ValueError:",
       "after": "except CosmicRayTestingException:",
       "verdict": "equivalent",
-      "reason": "the handler is never entered: origin_of, called first on the same text, runs the same urlsplit on url.strip() and returns None for any ValueError, and url != url.strip() has already returned False for text with outer whitespace; urlsplit on the unchanged text cannot raise, so naming another exception class changes nothing"
+      "reason": "this `except ValueError:` line of `_canonical` cannot run here and never runs: origin_of has already run urlsplit on the same text (stripped) and returned None for any ValueError, and `url != url.strip()` returned False earlier for text with outer whitespace, so urlsplit(url) in the try cannot raise, and naming CosmicRayTestingException in place of ValueError changes nothing"
     },
     {
       "id": "654e8375bd9b",
@@ -1034,7 +1034,7 @@
       "before": "return False",
       "after": "return True",
       "verdict": "equivalent",
-      "reason": "this return sits in the handler of urlsplit(url) after origin_of(url) has already parsed the same stripped text without error, and url == url.strip() was checked just before, so urlsplit cannot raise and the line never runs"
+      "reason": "this `return False` (which the mutant turns into `return True`) is in the `except ValueError` handler of `_canonical`, which cannot run here: the line never runs because origin_of already parsed the same text with urlsplit without error and `url == url.strip()` was checked just before"
     },
     {
       "id": "6acce39953ff",
@@ -1061,7 +1061,7 @@
       "before": "break",
       "after": "continue",
       "verdict": "equivalent",
-      "reason": "this break is the last statement of the loop body (it follows the only other place the loop can end): continue goes to the next round, which finds nothing to cut again and repeats, until range(12) is used up, and then text[:OUTPUT_BUDGET] is returned exactly as after break"
+      "reason": "the `break` (which the mutant turns into `continue`) is the last statement of the `for _ in range(12)` body in `_fit`: `continue` goes to the next round, which finds nothing to cut again (`cut` stays False) and repeats until range(12) is used up, then `text[:OUTPUT_BUDGET]` is returned exactly as after `break`"
     },
     {
       "id": "72b877c14f5f",
@@ -1241,7 +1241,7 @@
       "before": "except ValueError:",
       "after": "except CosmicRayTestingException:",
       "verdict": "equivalent",
-      "reason": "the handler is never entered: mission_steps.input is CHECK json_valid, so json.loads of a stored input cannot raise ValueError"
+      "reason": "this `except ValueError:` line of `_inherit_keys` cannot run here and never runs: mission_steps.input is CHECK json_valid, so json.loads(old['input']) cannot raise ValueError"
     },
     {
       "id": "eafced17dd6a",
@@ -1250,7 +1250,7 @@
       "before": "continue",
       "after": "break",
       "verdict": "equivalent",
-      "reason": "this continue sits in the handler of json.loads(old['input']), which cannot raise because mission_steps.input is CHECK json_valid, so the line never runs"
+      "reason": "the `continue` (which the mutant turns into `break`) is in the `except ValueError` handler of `_inherit_keys`, which cannot run here and never runs: mission_steps.input is CHECK json_valid, so json.loads(old['input']) cannot raise"
     },
     {
       "id": "a9d874774d76",
@@ -1259,7 +1259,7 @@
       "before": "except ValueError:",
       "after": "except CosmicRayTestingException:",
       "verdict": "equivalent",
-      "reason": "the handler is never entered: mission_steps.input and mission_steps.error are CHECK json_valid, so json.loads of them cannot raise ValueError"
+      "reason": "this `except ValueError:` line of `was_denied` cannot run here and never runs: mission_steps.input and mission_steps.error are CHECK json_valid, so json.loads of them cannot raise ValueError"
     },
     {
       "id": "4e504725642c",
@@ -1268,7 +1268,7 @@
       "before": "continue",
       "after": "break",
       "verdict": "equivalent",
-      "reason": "this continue sits in the handler of json.loads on mission_steps.error and .input, both CHECK json_valid, so it never runs"
+      "reason": "the `continue` (which the mutant turns into `break`) is in the `except ValueError` handler of `was_denied`, which cannot run here and never runs: mission_steps.input and mission_steps.error are CHECK json_valid, so json.loads of them cannot raise"
     },
     {
       "id": "842451eec0f1",
@@ -1295,7 +1295,7 @@
       "before": "except ValueError:",
       "after": "except CosmicRayTestingException:",
       "verdict": "equivalent",
-      "reason": "the handler is never entered: mission_steps.output is CHECK json_valid, so json.loads of a stored output cannot raise ValueError"
+      "reason": "this `except ValueError:` line of `task_result` cannot run here and never runs: mission_steps.output is CHECK json_valid, so json.loads(r[0]) of a stored output cannot raise ValueError"
     },
     {
       "id": "cae274a72bad",
@@ -1385,7 +1385,7 @@
       "before": "return 2",
       "after": "return 3",
       "verdict": "equivalent",
-      "reason": "the line is unreachable: drive() calls ensure_caps before testing obj, and for a mission that does not exist (the only case in which load_objective returns None) ensure_caps fails its foreign key first; run() only passes ids read from the missions table"
+      "reason": "this `return 2` (mutated to `return 3`) in `Serve.drive` cannot run here and never runs: drive() calls ensure_caps before it tests `obj is None`, and for a mission that does not exist (the only case in which load_objective returns None) ensure_caps fails on the missions foreign key first; run() only passes ids it read from the missions table"
     },
     {
       "id": "068f1f707b7b",
@@ -1394,7 +1394,7 @@
       "before": "return 2",
       "after": "return 1",
       "verdict": "equivalent",
-      "reason": "the line is unreachable: drive() calls ensure_caps before testing obj, and for a mission that does not exist (the only case in which load_objective returns None) ensure_caps fails its foreign key first; run() only passes ids read from the missions table"
+      "reason": "this `return 2` (mutated to `return 1`) in `Serve.drive` cannot run here and never runs: drive() calls ensure_caps before it tests `obj is None`, and for a mission that does not exist (the only case in which load_objective returns None) ensure_caps fails on the missions foreign key first; run() only passes ids it read from the missions table"
     },
     {
       "id": "b9e65b570527",
@@ -1421,7 +1421,7 @@
       "before": "break",
       "after": "continue",
       "verdict": "equivalent",
-      "reason": "the check is the first statement of the loop body and stopping only ever goes from False to True, so with continue every remaining objective is skipped one by one exactly as break skips them, and the code after the loop is reached either way"
+      "reason": "in `Serve.run` the test `if self.stopping:` is the first statement of the `for mid in objectives` body and `stopping` only ever goes from False to True, so with `continue` in place of `break` every remaining objective is skipped one by one exactly as `break` skips them, and the code after the loop is reached either way"
     }
   ]
 }
