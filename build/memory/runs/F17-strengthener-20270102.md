@@ -3,7 +3,7 @@
 Branch `agent/strengthen/f17`, from origin/main 4e459b7. I did not build F17. The verifier's rule-3 run on main 8494d32
 (D56) left 1001 of 1220 mutants unexplained in F17's changed code: `missions/hands.py` 783, `serve.py` 134,
 `objective.py` 35, `verify.py` 17 (none killed), `__main__.py` 12 (none killed), `plans/store.py` 61, `plans/engine.py` 19.
-I added 11 new test files (all `tests/missions/test_f17_rule3_*.py`, plus the helper `f17r3_kit.py`) and 36 ledger entries.
+I added 10 new test files (all `tests/missions/test_f17_rule3_*.py`, plus the helper `f17r3_kit.py`) and 36 ledger entries.
 No product code and no existing test changed.
 
 - `hands_pure`, `hands_http`, `hands_browser_and_files`, `hands_session`, `hands_guard`: every helper of `hands.py`, the
@@ -31,5 +31,7 @@ of one column read as `row[0]` or `row[-1]`, a `json.loads` of a column the sche
 `build/memory/open-problems/F17-rule3.md`).
 
 Runs (logs in `/Users/jmishra/Personal/tanishi-run-logs/strengthen-f17/`): local `mut.py` over the D56 report, then the
-f09 range on a synthetic base (`f09-run1.log`: 1218 mutants, 1196 killed, 11 survivors needing a better ledger reason), then
-the reasons were rewritten to name the mutated code and say why the line never runs.
+f09 range on a synthetic base (`f09-run1.log`: 1218 mutants, 11 survivors with a generic ledger reason; `f09-run2.log`: 9 left,
+which the checker wants *run by a test* when they sit on a line no test reaches), then tests that run the `except ValueError`
+handlers (by making `json.loads` or `urlsplit` raise) and the dead `return 2` killed those nine and their ledger entries went.
+`f09-run3.log`: the whole D56 range, rule 3 PASS, 29 passed, 0 failed.
