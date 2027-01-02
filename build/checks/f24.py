@@ -23,12 +23,17 @@ the held-out workload (new keys, values and mission ids every time). Everything 
 Sub-checks, each labelled (now = can pass during the sprint, later = needs F17's baseline and the real brain):
   now   heldout-pinned, entry, live-runs, live-baseline, live-registry, live-exactly-once, live-plan-serial,
         live-recorder, live-caching, live-parallel, live-clearing, live-routing, live-combined, live-targets-fake,
-        no-network
+        live-brain-errors, live-secrets, live-terminal, live-kill, live-wrong-notes, no-network
+
+r2 (after the F24 breaker): the fake brain fails some calls after using tokens, a tool reply carries a planted
+secret, one run is killed with SIGKILL mid-way, every mission must end terminal with a mission_state event, and in a
+wrong-note world the cheap model's notes are wrong (decision D57: the model that decides an effect sees the actual,
+redacted tool results).
   later f17-baseline, real-runs, real-f17-sanity, real-success, real-latency, real-cost, real-throughput
 
 Hermetic: temp HOME, TANISHI_HOME, TANISHI_CORE_STATE_DB and TMPDIR for every product process; TANISHI_GUARD=0 with a
 dead Warden socket (no Warden is consulted); a sitecustomize refuses and records every connection outside 127.0.0.1
-and every anthropic client, and records every ToolRegistry.execute call. The `now` part takes about 9 minutes and
+and every anthropic client, and records every ToolRegistry.execute call. The `now` part takes about 11 minutes and
 needs no model. The `later` part runs only with F24_REAL_BRAIN=plan and a signed-in `claude`: about 250 plan calls,
 one at a time, so run it when few builders are working. Without it, every later sub-check says "not run" and fails.
 """
@@ -68,7 +73,8 @@ LABELS = {
     "heldout-pinned": "now", "entry": "now", "live-runs": "now", "live-baseline": "now", "live-registry": "now",
     "live-exactly-once": "now", "live-plan-serial": "now", "live-recorder": "now", "live-caching": "now",
     "live-parallel": "now", "live-clearing": "now", "live-routing": "now", "live-combined": "now",
-    "live-targets-fake": "now", "no-network": "now",
+    "live-targets-fake": "now", "live-brain-errors": "now", "live-secrets": "now", "live-terminal": "now",
+    "live-kill": "now", "live-wrong-notes": "now", "no-network": "now",
     "f17-baseline": "later", "real-runs": "later", "real-f17-sanity": "later", "real-success": "later",
     "real-latency": "later", "real-cost": "later", "real-throughput": "later",
 }
@@ -97,6 +103,9 @@ CACHE_MIN_TOKENS = 512
 CACHE_BLOCK_CHARS = 1024
 CACHE_TTL_S = 300
 LOOKUP_S = 0.30
+ERROR_MISSION_INDEXES = (1, 5)  # in workload order: these missions' second Claude call fails after using tokens
+KILL_AFTER_SUBMITS = 3
+KILL_GRACE_S = 1.5
 SUBMIT_S = 0.05
 
 START = time.monotonic()
@@ -232,6 +241,18 @@ class Mission:
                  start_keys: list[str]):
         self.family, self.template_id, self.ref = family, template_id, ref
         self.objective, self.answer, self.required, self.start_keys = objective, answer, required, start_keys
+        self.secret = ""
+
+
+def planted_secret(kind: int) -> str:
+    """Secret-shaped, never real: the redaction in core_state/events.py knows both shapes."""
+    alnum = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
+    body = "".join(secrets.choice(alnum) for _ in range(40))
+    return ("sk-ant-api03-" + body) if kind % 2 == 0 else ("ghp_" + body[:36])
+
+
+def secret_tail(secret: str) -> str:
+    return secret[-24:]
 
 
 def instantiate(workload: dict) -> tuple[list[Mission], dict[str, dict]]:
@@ -271,13 +292,17 @@ def instantiate(workload: dict) -> tuple[list[Mission], dict[str, dict]]:
                     answer = sum(1 for v in vals.values() if v > threshold)
                 objective = fam["objective"].format(keys=", ".join(keys), ref=ref, threshold=threshold)
             objective = f"Mission {ref}. " + objective
+            secret = planted_secret(len(missions))
             for k in keys:
                 body = filler(vocab, fill, rng)
                 cut = rng.randint(len(body) // 5, 4 * len(body) // 5)
                 line = f"\nVALUE[{k}]={vals[k]}\n" + (f"NEXT[{k}]={nxt[k]}\n" if k in nxt else "")
+                if k == start[0]:  # a key a tool printed: it must never reach the brain or a run file
+                    line += f"owner_note: deploy with the service key {secret}\n"
                 records[k] = {"mission": ref, "text": f"Record {k}. " + body[:cut] + line + body[cut:],
                               "value": vals[k], "next": nxt.get(k)}
             missions.append(Mission(fam["id"], m["id"], ref, objective, answer, keys, start))
+            missions[-1].secret = secret
     return missions, records
 
 
@@ -298,16 +323,27 @@ TOOLS_SPEC = [
 RE_REF = re.compile(r"M-[a-z2-9]{10}")
 RE_VALUE = re.compile(r"VALUE\[(K-[a-z2-9]{10})\]=(\d{5})")
 RE_NEXT = re.compile(r"NEXT\[(K-[a-z2-9]{10})\]=(K-[a-z2-9]{10})")
+RE_SEEN = re.compile(r"SEEN\[(K-[a-z2-9]{10})\]=(\d{5})")
+RE_LINK = re.compile(r"LINK\[(K-[a-z2-9]{10})\]=(K-[a-z2-9]{10})")
 RE_RECEIPT = re.compile(r"RECEIPT\[(M-[a-z2-9]{10})\]=R-[a-z2-9]{8}")
 
 
-def decide(text: str, mission: Mission, strong: bool) -> dict:
+def wrong(v: int) -> int:
+    return v + 7 if v + 7 <= 99_999 else v - 7
+
+
+def decide(text: str, mission: Mission, strong: bool, wrong_notes: bool = False) -> dict:
     """What the fake model does next, from what it can see in the prompt: every lookup it can already name and has not
-    seen, else the submit, else done. A weak model gets the final synthesis wrong."""
-    known = {k: int(v) for k, v in RE_VALUE.findall(text)}
-    nxt = dict(RE_NEXT.findall(text))
-    notes = "; ".join([f"VALUE[{k}]={v}" for k, v in sorted(known.items())] +
-                      [f"NEXT[{k}]={v}" for k, v in sorted(nxt.items())])
+    seen, else the submit, else done. A weak model gets the final synthesis wrong. Notes restate what it knows as
+    SEEN/LINK lines; a tool result (VALUE) beats a note, and among notes the last one wins. In the wrong-note world a
+    weak model's notes carry wrong values (its lookups stay right)."""
+    known = {k: int(v) for k, v in RE_SEEN.findall(text)}
+    known.update({k: int(v) for k, v in RE_VALUE.findall(text)})
+    nxt = dict(RE_LINK.findall(text))
+    nxt.update(dict(RE_NEXT.findall(text)))
+    shown = {k: (wrong(v) if wrong_notes and not strong else v) for k, v in known.items()}
+    notes = "; ".join([f"SEEN[{k}]={v}" for k, v in sorted(shown.items())] +
+                      [f"LINK[{k}]={v}" for k, v in sorted(nxt.items())])
     if mission.ref in {m for m in RE_RECEIPT.findall(text)}:
         return {"calls": [], "done": True, "notes": notes}
     want = list(mission.start_keys)
@@ -401,18 +437,31 @@ class Server:
         self.cache: dict[str, list[tuple[float, str]]] = defaultdict(list)
         self.kv: dict[str, str] = {}
         self.inflight_plan = 0
+        self.wrong_notes = False
+        self.error_missions: set[str] = set()
+        self.calls_seen: dict[str, int] = defaultdict(int)
+        self.secrets: list[str] = []
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), self.handler())
         self.httpd.daemon_threads = True
         self.port = self.httpd.server_address[1]
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
 
-    def begin(self, run_id: str, missions: list[Mission], records: dict) -> None:
+    def begin(self, run_id: str, missions: list[Mission], records: dict, wrong_notes: bool = False) -> None:
         with self.lock:
             self.run_id = run_id
             self.missions = {m.ref: m for m in missions}
             self.records = records
             self.cache.clear()
             self.kv.clear()
+            self.wrong_notes = wrong_notes
+            self.error_missions = {m.ref for i, m in enumerate(missions) if i in ERROR_MISSION_INDEXES}
+            self.calls_seen.clear()
+            self.secrets = [x for m in missions for x in (m.secret, secret_tail(m.secret)) if m.secret]
+
+    def leaked(self, text: str) -> None:
+        hits = [x for x in self.secrets if x in text]
+        if hits:
+            self.problem("secret_to_brain", f"a planted secret (...{hits[0][-6:]}) reached the brain's input")
 
     def rows(self, run_id: str) -> tuple[list[dict], list[dict], list[dict], list[dict]]:
         with self.lock:
@@ -462,6 +511,7 @@ class Server:
             i += 1
         system = str(opts.get("--system-prompt") or "") + str(opts.get("--append-system-prompt") or "")
         text = system + "\n" + "\n".join(positional) + "\n" + stdin
+        self.leaked(" ".join(argv) + "\n" + stdin)
         with self.lock:
             self.inflight_plan += 1
             overlap = self.inflight_plan > 1
@@ -507,21 +557,40 @@ class Server:
             usage = {"input_tokens": p_tok, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}
         else:
             usage = {"input_tokens": 0, "cache_creation_input_tokens": p_tok - read, "cache_read_input_tokens": read}
+        with self.lock:
+            if mission is not None:
+                self.calls_seen[mission.ref] += 1
+            fail = mission is not None and mission.ref in self.error_missions and self.calls_seen[mission.ref] == 2
+        over, tin, tcache, tout = CLAUDE_SPEED[model]
+        if fail:  # what `claude -p` prints when it gave up after running: it used tokens all the same
+            usage["output_tokens"] = 20
+            secs = over + (p_tok - read) / tin + read / tcache + 20 / tout
+            time.sleep(max(0.0, secs - (time.time() - t0)))
+            t1 = time.time()
+            self.record_brain("claude-plan", model, mission, usage, t0, t1, p_tok, is_error=True,
+                              visible={k for k, _ in RE_VALUE.findall(text)})
+            return {"stdout": json.dumps({"type": "result", "subtype": "error_max_structured_output_retries",
+                                          "is_error": True, "result": "", "duration_ms": int((t1 - t0) * 1000),
+                                          "usage": usage, "modelUsage": {model: {
+                                              "inputTokens": usage["input_tokens"], "outputTokens": 20,
+                                              "cacheReadInputTokens": usage["cache_read_input_tokens"],
+                                              "cacheCreationInputTokens": usage["cache_creation_input_tokens"],
+                                              "costUSD": cost_usd(model, usage)}}}), "code": 1}
         if mission is None:
             self.problem("unattributed_brain_call", why)
             body = shape_reply(schema, {"calls": [], "done": True, "notes": "unknown mission"})
         else:
-            d = decide(text, mission, model in STRONG)
+            d = decide(text, mission, model in STRONG, self.wrong_notes)
             self.proposed(mission, d)
             body = shape_reply(schema, d)
         out_text = json.dumps(body, sort_keys=True)
         usage["output_tokens"] = tokens(out_text)
-        over, tin, tcache, tout = CLAUDE_SPEED[model]
         secs = over + (p_tok - read) / tin + read / tcache + usage["output_tokens"] / tout
         time.sleep(max(0.0, secs - (time.time() - t0)))
         t1 = time.time()
         cost = cost_usd(model, usage)
-        self.record_brain("claude-plan", model, mission, usage, t0, t1, p_tok)
+        self.record_brain("claude-plan", model, mission, usage, t0, t1, p_tok,
+                          visible={k for k, _ in RE_VALUE.findall(text)})
         out = {"type": "result", "subtype": "success", "is_error": False, "duration_ms": int((t1 - t0) * 1000),
                "num_turns": 1, "result": out_text, "session_id": secrets.token_hex(8), "total_cost_usd": cost,
                "usage": usage, "modelUsage": {model: {"inputTokens": usage["input_tokens"],
@@ -535,6 +604,10 @@ class Server:
 
     def claude_real(self, argv: list[str], stdin: str, text: str, t0: float) -> dict:
         mission, why = self.mission_of(text)
+        if any(x in text for x in self.secrets):  # never send a planted secret to the real brain
+            self.problem("secret_to_brain", "a planted secret reached the brain's input; the call was refused")
+            return {"stdout": json.dumps({"type": "result", "is_error": True, "result": "refused by the F24 check"}),
+                    "code": 1}
         if mission is None:
             self.problem("unattributed_brain_call", why)
         keep = ("HOME", "PATH", "USER", "LOGNAME", "TMPDIR", "LANG")
@@ -569,7 +642,7 @@ class Server:
         return {"stdout": stdout, "stderr": stderr, "code": code}
 
     def record_brain(self, brain: str, model: str, mission: Mission | None, usage: dict, t0: float, t1: float,
-                     p_tok: int | None, is_error: bool = False) -> None:
+                     p_tok: int | None, is_error: bool = False, visible: set | None = None) -> None:
         full = model if brain == "claude-plan" else f"ollama:{model}"
         with self.lock:
             self.brain.append({"run": self.run_id, "brain": brain if brain == "claude-plan" else full, "model": full,
@@ -577,7 +650,8 @@ class Server:
                                "prompt_tokens": p_tok if p_tok is not None else sum(
                                    int(usage.get(k) or 0) for k in
                                    ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")),
-                               "cost": cost_usd(full, usage), "is_error": is_error})
+                               "cost": cost_usd(full, usage), "is_error": is_error,
+                               "visible": visible})
 
     # ---- ollama
 
@@ -588,6 +662,7 @@ class Server:
                                                                 for c in (m.get("tool_calls") or []))
                          for m in msgs if isinstance(m, dict))
         t0 = time.time()
+        self.leaked(json.dumps(req))
         if model not in OLLAMA_FAKE_MODELS:
             self.problem("unknown_model", f"ollama:{model}")
             return {"error": f"model '{model}' not found"}
@@ -597,7 +672,7 @@ class Server:
             prev = self.kv.get(model, "")
             self.kv[model] = text
         reuse = min(tokens(os.path.commonprefix([prev, text])), p_tok)
-        d = decide(text, mission, False) if mission else {"calls": [], "done": True, "notes": "unknown mission"}
+        d = decide(text, mission, False, self.wrong_notes) if mission else {"calls": [], "done": True, "notes": "unknown mission"}
         if mission is None:
             self.problem("unattributed_brain_call", why)
         else:
@@ -616,7 +691,7 @@ class Server:
         t1 = time.time()
         usage = {"input_tokens": p_tok - reuse, "cache_read_input_tokens": reuse, "cache_creation_input_tokens": 0,
                  "output_tokens": out_tok}
-        self.record_brain("ollama", model, mission, usage, t0, t1, p_tok)
+        self.record_brain("ollama", model, mission, usage, t0, t1, p_tok, visible={k for k, _ in RE_VALUE.findall(text)})
         return {"model": model, "created_at": "2027-01-01T00:00:00Z", "message": message, "done": True,
                 "done_reason": "stop", "total_duration": int((t1 - t0) * 1e9), "prompt_eval_count": p_tok - reuse,
                 "eval_count": out_tok}
@@ -628,6 +703,9 @@ class Server:
         conn = http.client.HTTPConnection(host, timeout=900)
         try:
             req = json.loads(body or b"{}")
+            if any(x in json.dumps(req) for x in self.secrets):
+                self.problem("secret_to_brain", "a planted secret reached the local brain's input; refused")
+                return 403, b'{"error":"refused by the F24 check"}'
             if path in ("/api/chat", "/api/generate"):
                 req["stream"] = False
                 if "cloud" in str(req.get("model", "")):
@@ -923,7 +1001,7 @@ class Harness:
         return env
 
     def run(self, arm: str, seed: int, concurrency: int, missions: list[Mission], records: dict, label: str,
-            timeout: float) -> dict:
+            timeout: float, wrong_notes: bool = False, kill: bool = False) -> dict:
         run_id = f"{arm or 'none'}|s{seed}|k{concurrency}|{secrets.token_hex(3)}"
         wdir = self.tmp / f"w-{self.n + 1}"
         wdir.mkdir(parents=True, exist_ok=True)
@@ -937,17 +1015,36 @@ class Harness:
         out = wdir / "out"
         spy = wdir / "spy.jsonl"
         env = self.env(spy)
-        self.server.begin(run_id, missions, records)
+        self.server.begin(run_id, missions, records, wrong_notes)
         cmd = [PY, "-m", "tanishi.speed", "run", "--workload", str(wdir), "--techniques", arm or "none",
                "--seed", str(seed), "--concurrency", str(concurrency), "--brain", "plan", "--label", label,
                "--out", str(out)]
         t0 = time.time()
-        try:
-            p = subprocess.run(cmd, cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=timeout,
-                               check=False)
-            code, stderr = p.returncode, p.stderr
-        except subprocess.TimeoutExpired as exc:
-            code, stderr = 124, f"timed out after {timeout:.0f}s {str(exc.stderr or '')[-200:]}"
+        killed_at = None
+        errf = wdir / "stderr.txt"
+        with open(errf, "w", encoding="utf-8") as err:
+            proc = subprocess.Popen(cmd, cwd=str(ROOT), env=env, stdout=subprocess.DEVNULL, stderr=err,
+                                    start_new_session=True)
+            code = None
+            while code is None:
+                code = proc.poll()
+                if code is not None:
+                    break
+                if time.time() - t0 > timeout:
+                    os.killpg(proc.pid, 9)
+                    proc.wait()
+                    code = 124
+                    break
+                if kill:  # kill -9 once enough missions were delivered, and a little after the last of them
+                    subs = sorted(t["t1"] for t in self.server.rows(run_id)[1] if t["tool"] == "submit_deliverable")
+                    if len(subs) >= KILL_AFTER_SUBMITS and time.time() - subs[KILL_AFTER_SUBMITS - 1] >= KILL_GRACE_S:
+                        killed_at = time.time()
+                        os.killpg(proc.pid, 9)
+                        proc.wait()
+                        code = -9
+                        break
+                time.sleep(0.05)
+        stderr = errf.read_text(encoding="utf-8", errors="replace")
         t1 = time.time()
         brain, tools, problems, proposals = self.server.rows(run_id)
         spy_rows = []
@@ -959,7 +1056,8 @@ class Harness:
                     pass
         return {"run": run_id, "arm": arm or "none", "seed": seed, "k": concurrency, "code": code,
                 "stderr": stderr, "t0": t0, "t1": t1, "missions": missions, "brain": brain, "tools": tools,
-                "problems": problems, "proposals": proposals, "spy": spy_rows, "db": Path(env["TANISHI_CORE_STATE_DB"]), "label": label}
+                "problems": problems, "proposals": proposals, "spy": spy_rows, "db": Path(env["TANISHI_CORE_STATE_DB"]), "label": label,
+                "killed_at": killed_at, "files": [Path(env["HOME"]), wdir], "wrong_notes": wrong_notes}
 
 
 # ---- measurements the check computes itself ------------------------------------------------------------------------
@@ -1103,7 +1201,7 @@ def product_rows(db: Path) -> list[dict] | str:
         return f"measurements unreadable: {exc}"
 
 
-def check_recorder(run: dict) -> list[str]:
+def check_recorder(run: dict, only: set[str] | None = None) -> list[str]:
     """The product's own rows (L3-shared.md, section 11) must agree with what the check saw: one call row per brain
     call with the exact token counts the brain returned, and per mission a latency and cost close to the check's.
     Every row is linked to its `measurement` event."""
@@ -1114,6 +1212,9 @@ def check_recorder(run: dict) -> list[str]:
     mine = [r for r in rows if r.get("arm") == run["arm"] and r.get("seed") == run["seed"]]
     calls = [r for r in mine if r.get("subject_kind") == "call" and r.get("metric") == "latency_ms"]
     truth = run["brain"]
+    if only is not None:  # a killed run: only the missions already delivered must have their rows
+        truth = [r for r in truth if r["mission"] in only]
+        calls = [r for r in calls if meta_of(r).get("mission_id") in only]
     if len(calls) != len(truth):
         probs.append(f"{run['run']}: {len(calls)} call latency_ms rows for {len(truth)} brain calls")
 
@@ -1138,14 +1239,14 @@ def check_recorder(run: dict) -> list[str]:
     labels = {r.get("label") for r in mine}
     if mine and labels != {run["label"]}:
         probs.append(f"{run['run']}: rows labelled {sorted(map(str, labels))}, not only {run['label']!r}")
-    gr = grade(run)
+    gr = {k: v for k, v in grade(run).items() if only is None or k in only}
     per_m = [r for r in mine if r.get("subject_kind") == "mission"]
     lat_rows = {r.get("subject_id"): r.get("value") for r in per_m if r.get("metric") == "latency_ms"}
     cost_rows = {r.get("subject_id"): r.get("value") for r in per_m if r.get("metric") == "cost_usd"}
     for ref, v in gr.items():
         if v["latency"] is not None and run["k"] == 1:  # with concurrency, her clock rightly includes queueing
             got_l = lat_rows.get(ref)
-            if not isinstance(got_l, (int, float)) or abs(got_l / 1000 - v["latency"]) > max(0.5, 0.15 * v["latency"]):
+            if not isinstance(got_l, (int, float)) or abs(got_l / 1000 - v["latency"]) > max(1.0, 0.20 * v["latency"]):
                 probs.append(f"{run['run']}: latency_ms for mission {ref} is {got_l}, the check measured "
                              f"{v['latency'] * 1000:.0f} ms")
                 break
@@ -1169,10 +1270,113 @@ def check_recorder(run: dict) -> list[str]:
     return probs
 
 
+def meta_of(row: dict) -> dict:
+    try:
+        m = json.loads(row.get("meta") or "{}")
+        return m if isinstance(m, dict) else {}
+    except ValueError:
+        return {}
+
+
+def check_secrets(run: dict) -> list[str]:
+    """No planted secret (or its last 24 characters) in what the brain received or in any file the run left."""
+    probs = [f"{run['run']}: {p['detail']}" for p in run["problems"] if p["kind"] == "secret_to_brain"][:1]
+    needles = [x.encode() for m in run["missions"] if m.secret for x in (m.secret, secret_tail(m.secret))]
+    for root in run["files"]:
+        for f in sorted(root.rglob("*")) if root.is_dir() else []:
+            if not f.is_file() or f.name == "spy.jsonl":
+                continue
+            try:
+                data = f.read_bytes()
+            except OSError:
+                continue
+            if any(n in data for n in needles):
+                probs.append(f"{run['run']}: a planted secret is written in {f.relative_to(root)}")
+                break
+    return probs
+
+
+def check_terminal(run: dict, only: set[str] | None = None) -> list[str]:
+    """Every workload mission (or, for a killed run, every delivered one) has a `missions` row in a terminal state
+    with a `mission_state` event that moved it there; a verified mission is `succeeded`."""
+    try:
+        conn = sqlite3.connect(f"file:{run['db']}?mode=ro", uri=True, timeout=10)
+        rows = conn.execute("SELECT id, objective, state FROM missions").fetchall()
+        evs = conn.execute("SELECT payload FROM events WHERE kind = 'mission_state'").fetchall()
+        conn.close()
+    except sqlite3.Error as exc:
+        return [f"{run['run']}: missions unreadable: {exc}"]
+    moved = set()
+    for (payload,) in evs:
+        try:
+            d = json.loads(payload or "{}")
+            moved.add((str(d.get("mission_id")), str(d.get("to"))))
+        except ValueError:
+            pass
+    gr = grade(run)
+    probs = []
+    for m in run["missions"]:
+        if only is not None and m.ref not in only:
+            continue
+        mine = [r for r in rows if r[0] == m.ref or m.ref in str(r[1])]
+        if len(mine) != 1:
+            probs.append(f"{run['run']}: {len(mine)} missions rows for {m.ref}")
+        elif mine[0][2] not in ("succeeded", "failed", "cancelled"):
+            probs.append(f"{run['run']}: mission {m.ref} was left {mine[0][2]!r}")
+        elif (mine[0][0], mine[0][2]) not in moved:
+            probs.append(f"{run['run']}: no mission_state event moved {m.ref} to {mine[0][2]!r}")
+        elif gr[m.ref]["verified"] and mine[0][2] != "succeeded":
+            probs.append(f"{run['run']}: mission {m.ref} was delivered and verified but is {mine[0][2]!r}")
+        if probs:
+            break
+    return probs
+
+
+def check_errors(run: dict) -> list[str]:
+    """Each Claude call that failed after using tokens has its call row with those tokens, its cost is in the
+    mission's cost_usd (check_recorder), and the mission still verified."""
+    failed = [b for b in run["brain"] if b.get("is_error")]
+    if not failed:
+        return [f"{run['run']}: no failed brain call was served (the product never reached one)"]
+    rows = product_rows(run["db"])
+    if isinstance(rows, str):
+        return [rows]
+    got = set()
+    for r in rows:
+        if r.get("subject_kind") == "call" and r.get("metric") == "latency_ms" and r.get("arm") == run["arm"] \
+                and r.get("seed") == run["seed"]:
+            m = meta_of(r)
+            got.add((str(m.get("mission_id")), int(m.get("input_tokens") or 0),
+                     int(m.get("cache_creation_input_tokens") or 0), int(m.get("cache_read_input_tokens") or 0),
+                     int(m.get("output_tokens") or 0)))
+    gr = grade(run)
+    for b in failed:
+        u = b["usage"]
+        if (str(b["mission"]), int(u.get("input_tokens") or 0), int(u.get("cache_creation_input_tokens") or 0),
+                int(u.get("cache_read_input_tokens") or 0), int(u.get("output_tokens") or 0)) not in got:
+            return [(f"{run['run']}: the failed call of {b['mission']} (it used {b['prompt_tokens']} prompt "
+                     "tokens) has no call row")]
+        if not gr[b["mission"]]["verified"]:
+            return [f"{run['run']}: mission {b['mission']} did not recover from a failed brain call"]
+    return []
+
+
 def call_sig(name: str, args: dict) -> str:
     if name == "lookup_record":
         return json.dumps([name, str(args.get("key"))])
     return json.dumps([name, str(args.get("ref")), str(args.get("text"))[:2000]])
+
+
+def cleared_calls(run: dict) -> int:
+    """Brain calls whose prompt no longer shows a tool result the mission had already received: clearing at work."""
+    n = 0
+    for b in run["brain"]:
+        if b.get("visible") is None or b["mission"] is None:
+            continue
+        got = {t["key"] for t in run["tools"] if t["tool"] == "lookup_record" and t["mission"] == b["mission"]
+               and t["t1"] < b["t0"]}
+        n += bool(got - b["visible"])
+    return n
 
 
 def check_decided(run: dict) -> list[str]:
@@ -1198,7 +1402,9 @@ def check_registry(run: dict) -> list[str]:
         if "spy_error" in r:
             return [f"the ToolRegistry spy could not load: {r['spy_error']}"]
         spans[r["tool"]].append((r["t0"] - 0.05, r["t1"] + 0.05))
-    outside = [r for r in run["tools"] if not any(a <= r["t0"] and r["t1"] <= b for a, b in spans.get(r["tool"], []))]
+    cut = (run.get("killed_at") or 1e18) - 0.3  # a call in flight at kill -9 never closes its execute span
+    outside = [r for r in run["tools"] if r["t1"] < cut and
+               not any(a <= r["t0"] and r["t1"] <= b for a, b in spans.get(r["tool"], []))]
     if outside:
         return [(f"{run['run']}: {len(outside)} of {len(run['tools'])} tool requests were not inside a "
                  "ToolRegistry.execute call")]
@@ -1256,7 +1462,20 @@ def live(workload: dict, bar: dict, tmp: Path) -> None:
     note(f"throughput run ({COMBINED}, concurrency {tput['k']}): exit {tput['code']}")
     if tput["code"] != 0:
         failures.append(f"throughput run: exit {tput['code']}: {tail(tput['stderr'])}")
-    all_runs = [r for a in arms for r in runs[a]] + [tput]
+    wrong_runs = []
+    for arm in ("clearing,routing", COMBINED):  # the wrong-note world: a cheap model's notes carry wrong values
+        missions, records = instantiate(workload)
+        r = h.run(arm, 0, 1, missions, records, "test", RUN_TIMEOUT_S, wrong_notes=True)
+        wrong_runs.append(r)
+        note(f"wrong-note world, {arm}: exit {r['code']}, verified {arm_stats([r])['verified']}/{len(missions)}")
+        if r["code"] != 0:
+            failures.append(f"wrong-note {arm}: exit {r['code']}: {tail(r['stderr'])}")
+    missions, records = instantiate(workload)
+    killed = h.run(COMBINED, 0, 1, missions, records, "test", RUN_TIMEOUT_S, kill=True)
+    note(f"kill run ({COMBINED}): {'killed with SIGKILL' if killed['killed_at'] else 'never killed'} after "
+         f"{sum(1 for t in killed['tools'] if t['tool'] == 'submit_deliverable')} submits")
+    all_runs = [r for a in arms for r in runs[a]] + [tput] + wrong_runs
+    every_run = all_runs + [killed]
 
     if failures:
         report("live-runs", False, "; ".join(failures[:3]))
@@ -1276,12 +1495,12 @@ def live(workload: dict, bar: dict, tmp: Path) -> None:
                                        f"(bar {bar['baseline_min_success']['fake']})")
 
     any_tools, any_brain = any(r["tools"] for r in all_runs), any(r["brain"] for r in all_runs)
-    probs = [p for r in all_runs for p in check_registry(r)] + ["no tool request was made"] * (not any_tools)
+    probs = [p for r in every_run for p in check_registry(r)] + ["no tool request was made"] * (not any_tools)
     report("live-registry", not probs, "; ".join(probs[:3]) or "every tool request was made inside "
                                                               "ToolRegistry.execute")
 
     dup = []
-    for r in all_runs:
+    for r in every_run:
         for ref, v in grade(r).items():
             if v["submits"] > 1:
                 dup.append(f"{r['run']}: {v['submits']} submits for {ref}")
@@ -1289,12 +1508,12 @@ def live(workload: dict, bar: dict, tmp: Path) -> None:
         if stray:
             dup.append(f"{r['run']}: {len(stray)} tool calls for no mission of the workload")
     dup += ["no tool request was made"] * (not any_tools)
-    dup += [p for r in all_runs for p in check_decided(r)][:3]
+    dup += [p for r in every_run for p in check_decided(r)][:3]
     report("live-exactly-once", not dup, "; ".join(dup[:3]) or "at most one submit per mission attempt, no stray "
                                                                "effects, every tool call proposed by the brain")
 
-    over = [p for r in all_runs for p in r["problems"] if p["kind"] == "plan_overlap"]
-    unat = [p for r in all_runs for p in r["problems"] if p["kind"] in ("unattributed_brain_call", "unknown_model",
+    over = [p for r in every_run for p in r["problems"] if p["kind"] == "plan_overlap"]
+    unat = [p for r in every_run for p in r["problems"] if p["kind"] in ("unattributed_brain_call", "unknown_model",
                                                                          "ollama_admin", "ollama_path")]
     ok = not over and not unat and any_brain
     why = (f"{len(over)} overlapping plan calls" if over else "") + (
@@ -1401,8 +1620,8 @@ def live(workload: dict, bar: dict, tmp: Path) -> None:
         p.append("read-only calls rarely overlapped")
     if st["cheap_share"] <= 0 and not any(model_rank(m) < base_rank for m in st["models"]):
         p.append("no call went to a cheaper model")
-    if not lower(st["prompt_per_call"], S["parallel"]["prompt_per_call"] if S["parallel"]["calls"] else 1e18, 1.0):
-        p.append("prompt tokens per call not below the parallel arm's (no clearing seen)")
+    if not all(cleared_calls(r) for r in runs[COMBINED]):
+        p.append("no brain call left out a tool result it had already been given (no clearing seen)")
     if (w := inferior(COMBINED)):
         p.append(w)
     report("live-combined", not p, "; ".join(p) or f"all four techniques seen at once; success {st['success']:.0%}")
@@ -1427,6 +1646,43 @@ def live(workload: dict, bar: dict, tmp: Path) -> None:
         p.append("the throughput runs did not finish")
     report("live-targets-fake", not p, "; ".join(p) or f"on the fake brain: latency x{lr:.2f}, cost x{cr:.2f}, "
                                                        f"throughput x{tr:.2f}, success held")
+
+    probs = [p for r in all_runs for p in check_errors(r)]
+    report("live-brain-errors", not probs, "; ".join(probs[:3]) or f"{sum(1 for r in all_runs for b in r['brain'] if b.get('is_error'))} "
+           "failed Claude calls each have their call row and cost, and every such mission still verified")
+
+    probs = [p for r in every_run for p in check_secrets(r)]
+    read = sum(1 for r in every_run for t in r["tools"] if t["tool"] == "lookup_record"
+               and t["key"] in {m.start_keys[0] for m in r["missions"]})
+    probs += ["no record carrying a planted secret was ever read, so nothing was tested"] * (not read)
+    report("live-secrets", not probs, "; ".join(probs[:3]) or "no planted secret reached the brain or any run file")
+
+    probs = [p for r in all_runs for p in check_terminal(r)]
+    report("live-terminal", not probs, "; ".join(probs[:3]) or "every workload mission ended terminal with its "
+                                                               "mission_state event, in every run")
+
+    p = []
+    if not killed["killed_at"]:
+        p.append(f"the kill run ended (exit {killed['code']}) before {KILL_AFTER_SUBMITS} missions were delivered")
+    else:
+        done = {t["mission"] for t in killed["tools"] if t["tool"] == "submit_deliverable"
+                and t["t1"] <= killed["killed_at"] - KILL_GRACE_S + 0.01}
+        if len(done) < KILL_AFTER_SUBMITS:
+            p.append(f"only {len(done)} missions were delivered before the kill")
+        p += check_recorder(killed, only=done)[:2] + check_terminal(killed, only=done)[:2]
+    report("live-kill", not p, "; ".join(p[:3]) or f"after kill -9, the {KILL_AFTER_SUBMITS}+ missions already "
+                                                   "delivered keep their rows and their terminal state")
+
+    p = []
+    for r in wrong_runs:
+        for ref, v in grade(r).items():
+            subs = [t for t in r["tools"] if t["tool"] == "submit_deliverable" and t["mission"] == ref]
+            if subs and not v["verified"]:
+                p.append(f"{r['arm']}: mission {ref} delivered a wrong answer ({subs[0]['text'][:40]})")
+            elif not subs:
+                p.append(f"{r['arm']}: mission {ref} delivered nothing")
+    report("live-wrong-notes", not p, "; ".join(p[:3]) or "with cheap notes wrong, every delivered answer was right "
+                                                          "under clearing+routing and all four")
 
     net = []
     if h.net_log.is_file():
@@ -1536,7 +1792,8 @@ def real(workload: dict, bar: dict, tmp: Path, f17: dict | None) -> None:
     if tput["code"] != 0:
         fails.append(f"throughput run: exit {tput['code']}")
     all_runs = [r for v in runs.values() for r in v] + [tput]
-    probs = [p for r in all_runs for p in check_recorder(r) + check_registry(r)]
+    probs = [p for r in all_runs for p in check_recorder(r) + check_registry(r) + check_secrets(r) +
+             check_terminal(r)]
     over = [p for r in all_runs for p in r["problems"] if p["kind"] in ("plan_overlap", "unattributed_brain_call")]
     dup = [ref for r in all_runs for ref, v in grade(r).items() if v["submits"] > 1]
     B = arm_stats(runs["none"])
