@@ -28,3 +28,4 @@ F23 | builder | agent/evolution/f23 | 2027-01-01
 | F22 | builder | agent/measure/f22 | 2027-01-02 |
 | F16 | builder | agent/spine/f16 | 2027-01-02 |
 | F13 | builder | agent/spine/f13 | 2027-01-02 |
+| F24 | builder | agent/measure/f24 | 2027-01-02 |
