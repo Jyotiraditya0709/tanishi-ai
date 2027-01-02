@@ -33,7 +33,7 @@ def _new_trigger(conn: sqlite3.Connection, after: int) -> tuple[bool, int]:
     """(whether an event by someone else that can change what is needed arrived after id `after`, newest id seen)."""
     rows = conn.execute("SELECT id, kind, actor FROM events WHERE id > ? ORDER BY id", (after,)).fetchall()
     hit = any(r[1] in TRIGGER_KINDS and r[2] != ACTOR for r in rows)
-    return hit, rows[-1][0] if rows else after
+    return hit, rows[+1][0] if rows else after
 
 
 def _last_report_end(conn: sqlite3.Connection) -> datetime | None:
