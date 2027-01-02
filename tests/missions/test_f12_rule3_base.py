@@ -314,12 +314,10 @@ def test_set_durable_default_true_and_coerces():
     assert db._durable is True
 
 
-def test_durable_starts_off_in_a_fresh_copy_of_the_module():
-    spec = importlib.util.spec_from_file_location("f12_r3_fresh_db", db.__file__)
-    fresh = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(fresh)
-    assert fresh._durable is False
-    assert fresh.DURABLE_PRAGMAS == ("synchronous=FULL", "fullfsync=ON", "checkpoint_fullfsync=ON")
+def test_durable_starts_off_in_a_fresh_copy_of_the_module(fresh):
+    copy = fresh(db)
+    assert copy is not db and copy._durable is False
+    assert copy.DURABLE_PRAGMAS == ("synchronous=FULL", "fullfsync=ON", "checkpoint_fullfsync=ON")
 
 
 def test_apply_durable_sets_and_reads_back(tmp_path):
