@@ -285,6 +285,11 @@ Rewritten, not appended. Last update: 2027-01-02 ~10:30 UTC.
   assertions compare against Optional[...] on purpose (the source is written that way). No assertion changed.
 - D62 (2027-01-02): F10's rule-3 range uses D56's synthetic base: main's head with tanishi/rehearsal/ removed and F10's own
   hunks in tanishi/arena/{judge,runner}.py and tanishi/publisher/{receipt,verify}.py reverse-applied (d9dc635, 9411685).
+- D63 (F24 check correction, 2027-01-02): exam r3 (f96bd6c, the F24 examiner) applies the fake-brain cost target to the
+  cost above the D57 floor: under D57 the deciding model must see every record once as new tokens (~1,613 tokens each,
+  above the 512-token plain-input line), so sonnet's cache-write rate gives a floor of 0.01916 per verified mission,
+  above the old target 0.70 x 0.02708 = 0.01896. The check derives each arm's floor from the records it served and
+  requires (C - F_C) <= 0.70 x (B - F_B). Latency, throughput and the real study's targets are unchanged. Accepted by the lead.
 
 ## Incidents
 - 2027-01-02 ~07:00 UTC: the Mac rebooted while rule-3 runs were in flight; /private/tmp (every scratch folder) was wiped, so
