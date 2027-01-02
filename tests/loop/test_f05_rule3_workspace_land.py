@@ -1,0 +1,126 @@
+"""F05 rule-3 strengthener for tanishi.loop.workspace, tanishi.loop.land and tanishi.core_state.predictions: annotations
+that resolve, frozen records, and the small loops whose `continue` matters. Real temp folders; git is stood in for
+where a line of its output cannot be made to occur.
+"""
+from __future__ import annotations
+
+import importlib
+import inspect
+import os
+import typing
+from dataclasses import FrozenInstanceError
+
+import pytest
+
+W = importlib.import_module("tanishi.loop.workspace")
+L = importlib.import_module("tanishi.loop.land")
+P = importlib.import_module("tanishi.core_state.predictions")
+
+
+@pytest.mark.parametrize("mod", [W, L, P], ids=lambda m: m.__name__)
+def test_every_annotation_resolves(mod):
+    seen = 0
+    for obj in vars(mod).values():
+        if getattr(obj, "__module__", None) != mod.__name__:
+            continue
+        if inspect.isfunction(obj) or inspect.isclass(obj):
+            typing.get_type_hints(obj)
+            seen += 1
+        if inspect.isclass(obj):
+            for member in vars(obj).values():
+                if inspect.isfunction(member):
+                    typing.get_type_hints(member)
+                    seen += 1
+    assert seen > 4
+
+
+def test_land_signatures_accept_none():
+    assert typing.get_type_hints(L.git)["input"] == bytes | None
+    assert typing.get_type_hints(L.git)["env"] == dict[str, str] | None
+    assert typing.get_type_hints(L._env)["extra"] == dict[str, str] | None
+    assert typing.get_type_hints(L.show)["return"] == str | None
+
+
+def test_workspace_records_are_frozen():
+    entry = W.Entry(W.MODE_FILE, b"x")
+    change = W.Change("a", "add", entry)
+    for obj, attr in ((entry, "data"), (change, "op")):
+        with pytest.raises(FrozenInstanceError):
+            setattr(obj, attr, None)
+
+
+# ---------------------------------------------------------------- describe
+
+
+def test_describe_keeps_twenty_thousand_characters_by_default():
+    assert inspect.signature(W.describe).parameters["max_chars"].default == 20000
+    change = W.Change("big.txt", "add", W.Entry(W.MODE_FILE, b"a" * 20001))
+    (item,) = W.describe([change])
+    assert len(item["text"]) == 20000 and item["clipped"] == 1
+    (item,) = W.describe([W.Change("ok.txt", "add", W.Entry(W.MODE_FILE, b"a" * 20000))])
+    assert len(item["text"]) == 20000 and "clipped" not in item
+
+
+# ---------------------------------------------------------------- walking a workspace
+
+
+def test_the_manifest_goes_on_past_a_cache_folder(tmp_path):
+    (tmp_path / "__pycache__").mkdir()
+    (tmp_path / "__pycache__" / "x.pyc").write_bytes(b"c")
+    for d in ("a", "z"):
+        (tmp_path / d).mkdir()
+        (tmp_path / d / "f.py").write_text(d)
+    (tmp_path / "top.txt").write_text("t")
+    assert sorted(W.manifest(tmp_path)) == ["a/f.py", "top.txt", "z/f.py"]
+
+
+def test_a_linked_folder_is_one_link_in_the_manifest_and_is_not_entered(tmp_path):
+    outside = tmp_path / "outside"
+    (outside / "__pycache__").mkdir(parents=True)
+    (outside / "real.py").write_text("r")
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "link").symlink_to(outside, target_is_directory=True)
+    assert list(W.manifest(ws)) == ["link"] and W.manifest(ws)["link"].mode == W.MODE_LINK
+
+
+def test_foreign_does_not_follow_a_link_into_another_folder(tmp_path):
+    outside = tmp_path / "outside"
+    (outside / "__pycache__").mkdir(parents=True)
+    (outside / "__pycache__" / "x.pyc").write_bytes(b"c")
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "keep.py").write_text("k")
+    (ws / "link").symlink_to(outside, target_is_directory=True)
+    assert W.foreign(ws) == []
+    (ws / "sub" / "__pycache__").mkdir(parents=True)
+    (ws / "sub" / "m.py").write_text("m")
+    assert W.foreign(ws) == ["sub/__pycache__"]
+
+
+# ---------------------------------------------------------------- land
+
+
+def test_tree_skips_an_empty_item_and_reads_the_ones_after_it(monkeypatch):
+    items = ["100644 blob aaa\tone.py", "", "100755 blob bbb\ttwo.py", "160000 commit ccc\tmod", "120000 blob ddd\tln"]
+    raw = "\0".join(items)
+    monkeypatch.setattr(L, "git", lambda repo, *args, **kw: raw)
+    assert L.tree("repo", "HEAD") == {"one.py": ("100644", "aaa"), "two.py": ("100755", "bbb"),
+                                      "ln": ("120000", "ddd")}
+
+
+def test_identity_fills_every_missing_part_even_when_an_earlier_one_is_set(monkeypatch, tmp_path):
+    for var in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("GIT_AUTHOR_NAME", "Given Name")
+    monkeypatch.setenv("GIT_COMMITTER_NAME", "Given Name")
+
+    def no_config(repo, *args, **kw):
+        raise L.GitError("no config")
+
+    monkeypatch.setattr(L, "git", no_config)
+    env = L._identity(tmp_path)
+    assert env == {"GIT_AUTHOR_EMAIL": L.DEFAULT_EMAIL, "GIT_COMMITTER_EMAIL": L.DEFAULT_EMAIL}
+    monkeypatch.delenv("GIT_AUTHOR_NAME")
+    assert set(L._identity(tmp_path)) == {"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"}
+    assert os.environ["GIT_COMMITTER_NAME"] == "Given Name"
