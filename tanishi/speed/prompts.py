@@ -60,13 +60,15 @@ def _item(tools: list[str]) -> dict:
             "properties": {"tool": {"type": "string", "enum": [*tools, NONE_TOOL]}, "input": {"type": "object"}}}
 
 
-def schema_for(cfg: Config, tools: list[str]) -> dict:
+def schema_for(cfg: Config, tools: list[str], *, notes: bool | None = None) -> dict:
+    """The reply schema. `notes` defaults to what the arm says (clearing); the strong model, asked from notes that
+    already hold everything, is given a schema without them: writing them again only costs output time."""
     props: dict = {}
     if cfg.parallel:
         props["actions"] = {"type": "array", "items": _item(tools)}
     else:
         props["action"] = _item(tools)
-    if cfg.clearing:
+    if cfg.clearing if notes is None else notes:
         props["notes"] = {"type": "string"}
     props["done"] = {"type": "boolean"}
     return {"type": "object", "additionalProperties": False, "required": list(props), "properties": props}

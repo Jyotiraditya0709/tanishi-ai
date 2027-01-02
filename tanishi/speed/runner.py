@@ -80,6 +80,7 @@ class Reply:
     notes: str
     done: bool
     malformed: bool = False
+    covered: str | None = None  # the notes this reply was asked from, when it was not asked from the raw results
 
 
 def parse_reply(structured: dict, offered: set[str]) -> Reply:
@@ -165,22 +166,26 @@ class Runner:
     async def _decide(self, run: MissionRun, ctx: prompts.MissionContext, schema: dict, caps: str) -> Reply | None:
         prompt = prompts.build_prompt(self.cfg, ctx, caps)
         offered = set(run.mission.tools)
+        handed: str | None = None
         for model in ([prompts.CHEAP, prompts.STRONG] if self.cfg.routing else [prompts.STRONG]):
             call = await self._ask(run, prompt, schema, model)
             if call is None:
                 return None
             reply = parse_reply(call.structured or {}, offered)
             run.trace.append({"model": model, "prompt": prompt, "reply": call.structured,
-                              "usage": dataclasses.asdict(call.usage)})
+                              "usage": dataclasses.asdict(call.usage), "t0": call.t_start, "t1": call.t_end})
             if model == prompts.CHEAP and self._needs_strong(reply, run):
                 call.kept = False
                 if self.cfg.clearing and reply.notes.strip():
                     # The cheap model has read the results and written them down. The strong model is asked from
                     # those notes, not from the raw results again: reading them twice is what costs.
+                    handed = reply.notes
                     prompt = prompts.build_prompt(
                         self.cfg, prompts.MissionContext(ctx.objective, [], reply.notes,
                                                          ctx.dropped + len(ctx.entries)), caps)
+                    schema = prompts.schema_for(self.cfg, list(run.mission.tools), notes=False)
                 continue
+            reply.covered = handed if model == prompts.STRONG else None
             return reply
         return None
 
@@ -201,7 +206,7 @@ class Runner:
         text = raw[-1] if ok and raw else (res.output if isinstance(res.output, str) else json.dumps(res.output))
         run.tools.append(ToolRec(tool, args, t0, t1, ok, self.workload.tools[tool].read_only, model))
         run.trace.append({"tool": tool, "input": args, "ok": ok, "text": text[:600], "status": str(res.status),
-                          "failure_kind": res.failure_kind})
+                          "failure_kind": res.failure_kind, "t0": t0, "t1": t1})
         return prompts.Entry(tool, args, text, ok)
 
     async def run_mission(self, m: Mission) -> MissionRun:
@@ -217,7 +222,11 @@ class Runner:
                     if reply is None:
                         break
                     model = run.calls[-1].model
-                    if reply.notes.strip():
+                    if reply.covered is not None:  # asked from the cheap model's notes: the results are in them
+                        ctx.dropped += len(ctx.entries)
+                        ctx.entries.clear()
+                        ctx.notes = reply.covered
+                    elif reply.notes.strip():
                         if self.cfg.clearing:  # what the prompt held is now in the notes
                             ctx.dropped += len(ctx.entries)
                             ctx.entries.clear()
