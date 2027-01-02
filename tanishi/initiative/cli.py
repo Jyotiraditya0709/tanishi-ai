@@ -28,6 +28,10 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--interval", type=float, default=3600.0, help="seconds between scheduled passes")
     run.add_argument("--report-every", type=float, default=7 * DAY, help="seconds between reports")
     run.add_argument("--policy", required=True, help="policy JSON file")
+    pl = sub.add_parser("plist", help="print the LaunchAgent plist for a named Python (it is never loaded)")
+    pl.add_argument("--python", default=None, help="absolute path of the Python to run (default: this one)")
+    pl.add_argument("--home", default=None, help="the owner's home folder (default: this user's)")
+    pl.add_argument("--policy", default=None, help="policy file (default: <home>/.tanishi/initiative_policy.json)")
     rep = sub.add_parser("report", help="write the report for one window")
     rep.add_argument("--since", required=True, help="ISO 8601, inclusive")
     rep.add_argument("--until", required=True, help="ISO 8601, exclusive")
@@ -35,9 +39,28 @@ def _parser() -> argparse.ArgumentParser:
     return ap
 
 
+def make_plist(python: str, home: str, policy: str | None = None) -> str:
+    """The LaunchAgent plist: a named absolute Python, absolute paths, no key or token."""
+    import plistlib
+    if not Path(python).is_absolute() or Path(python).name == "env":
+        raise PolicyError(f"the Python must be an absolute path to an interpreter, got {python!r}")
+    policy = policy or f"{home}/.tanishi/initiative_policy.json"
+    data = {
+        "Label": "com.tanishi.initiative",
+        "ProgramArguments": [python, "-m", "tanishi.initiative", "run", "--policy", policy],
+        "RunAtLoad": True, "KeepAlive": True, "ThrottleInterval": 30,
+        "StandardOutPath": f"{home}/.tanishi/logs/initiative.out.log",
+        "StandardErrorPath": f"{home}/.tanishi/logs/initiative.err.log",
+    }
+    return plistlib.dumps(data).decode("utf-8")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
+        if args.cmd == "plist":
+            sys.stdout.write(make_plist(args.python or sys.executable, args.home or str(Path.home()), args.policy))
+            return 0
         if args.cmd == "report":
             since, until = parse(args.since), parse(args.until)
             if since is None or until is None or until < since:

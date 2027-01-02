@@ -206,6 +206,42 @@ if _NAMES:
     CAPABILITIES = {_NAMES["keyed"]: Keyed(_NAMES["keyed"]),
                     _NAMES["cannot_tell"]: CannotTell(_NAMES["cannot_tell"]),
                     _NAMES["no_lookup"]: NoLookup(_NAMES["no_lookup"])}
+    if _NAMES.get("hostile"):
+        CAPABILITIES[_NAMES["hostile"]] = Keyed(_NAMES["hostile"])  # the service puts a bare NaN in its replies
+
+
+def register(registry):
+    """The contracted path (F14): one capability registered with tanishi.capabilities.register_capability()."""
+    name = _NAMES.get("contracted")
+    if not name:
+        return
+    from tanishi import capabilities
+    from tanishi.core_state import l3
+
+    def send(**args):
+        try:
+            return json.dumps(_call("/act", {"capability": name, "token": args.get("token"), "input": args,
+                                             "pid": os.getpid()}, timeout=30))
+        except OSError as e:  # includes a dropped connection: the reply never arrived
+            raise ConnectionResetError(str(e)) from e
+
+    def verify(args, before, result):
+        r = _call("/state", {"capability": name, "token": args.get("token"), "pid": os.getpid()})
+        return l3.Verification(ok=bool(r.get("ok")), checked=str(r.get("checked", "")),
+                               evidence=dict(r.get("evidence") or {}), at=l3.now_iso())
+
+    def lookup(idem_key):
+        r = _call("/lookup", {"capability": name, "idem_key": idem_key, "pid": os.getpid()})
+        return {"done": l3.LookupResult.DONE, "absent": l3.LookupResult.ABSENT}.get(
+            r.get("status"), l3.LookupResult.CANNOT_TELL)
+
+    contract = l3.CapabilityContract(
+        name=name, version=1, tool_name=name, adapter="fake", description="append one entry to the F12 exam service",
+        args_schema={"type": "object"}, timeout_s=30, permission=l3.Permission.ALONE, cost=l3.CostEstimate(),
+        retry=l3.RetryPolicy(max_attempts=1), idempotency=l3.Idempotency.LOOKUP, has_lookup=True,
+        verify="the fake service holds the entry", migrated=l3.MigrationStatus.CONTRACT, personal=False,
+        updated_at=l3.now_iso())
+    capabilities.register_capability(registry, contract, send, verify=verify, lookup=lookup)
 '''
 
 
@@ -240,6 +276,8 @@ class Service:
         self.states: list[dict] = []
         self.inflight: dict[str, int] = {}
         self.holds: dict[str, str] = {}
+        self.token_key: dict[str, str] = {}   # contracted steps: input token -> the step's idem_key
+        self.hostile: set[str] = set()        # capabilities whose replies carry a bare NaN
         self.held = threading.Event()
         self.release_ev = threading.Event()
         self._load()
@@ -318,8 +356,15 @@ class Service:
             time.sleep(0.01)
         return False
 
+    def _key(self, body) -> str:
+        if body.get("idem_key"):
+            return str(body["idem_key"])
+        token = str(body.get("token") or "")
+        with self.lock:
+            return self.token_key.get(token, "token:" + token)
+
     def _act(self, body, conn):
-        key = str(body.get("idem_key") or "")
+        key = self._key(body)
         now = time.time()
         with self.lock:
             self.requests.append({"ts": now, "idem_key": key, "capability": body.get("capability"),
@@ -335,12 +380,22 @@ class Service:
             with self.lock:
                 effect = {"ts": time.time(), "idem_key": key, "capability": body.get("capability"),
                           "pid": body.get("pid"), "receipt": "rcpt-" + os.urandom(8).hex(),
-                          "proof": "proof-" + os.urandom(8).hex(), "input": body.get("input")}
+                          "proof": "proof-" + os.urandom(8).hex(), "lookup_proof": "lproof-" + os.urandom(8).hex(),
+                          "input": body.get("input")}
                 self.effects.setdefault(key, []).append(effect)
                 self._persist(effect)
             if mode == "after" and self._park(conn):
                 return None
-            return {"receipt": effect["receipt"], "accepted": True}
+            if mode == "drop":  # the service acted, then the connection drops before any reply
+                try:
+                    conn.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                return None
+            out = {"receipt": effect["receipt"], "accepted": True}
+            if body.get("capability") in self.hostile:
+                out["score"] = float("nan")  # serialised as a bare NaN: untrusted data
+            return out
         finally:
             with self.lock:
                 self.inflight[key] -= 1
@@ -360,11 +415,17 @@ class Service:
             if not effects:
                 return {"status": "absent"}
             e = effects[0]
-            return {"status": "done", "output": {"receipt": e["receipt"], "accepted": True},
-                    "evidence": {"receipt": e["receipt"], "proof": e["proof"]}}
+            out = {"receipt": e["receipt"], "accepted": True}
+            if body.get("capability") in self.hostile:
+                out["score"] = float("nan")
+            return {"status": "done", "output": out,
+                    "evidence": {"receipt": e["receipt"], "lookup_proof": e["lookup_proof"]}}
 
     def _state(self, body, conn):
         receipt = body.get("receipt")
+        if body.get("token") is not None:
+            effects = self.effects.get(self._key(body)) or [{}]
+            receipt = effects[0].get("receipt")
         with self.lock:
             self.states.append({"ts": time.time(), "receipt": receipt, "pid": body.get("pid")})
             for effects in self.effects.values():
@@ -399,7 +460,7 @@ class Service:
 
     def requests_by(self, pid: int, since: float = 0.0) -> int:
         with self.lock:
-            return sum(1 for r in self.requests + self.lookups if r["pid"] == pid and r["ts"] >= since)
+            return sum(1 for r in self.requests + self.lookups + self.states if r["pid"] == pid and r["ts"] >= since)
 
     def first_request_after(self, t: float) -> bool:
         with self.lock:
@@ -409,6 +470,11 @@ class Service:
         with self.lock:
             e = (self.effects.get(key) or [None])[0]
             return (e["receipt"], e["proof"]) if e else (None, None)
+
+    def lookup_proof(self, key: str) -> str | None:
+        with self.lock:
+            e = (self.effects.get(key) or [None])[0]
+            return e["lookup_proof"] if e else None
 
     def close(self):
         self.release()
@@ -652,7 +718,7 @@ class Proc:
             return False
         try:
             os.killpg(self.pid, signal.SIGKILL)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):  # gone, or only a zombie left (macOS answers EPERM)
             pass
         end = time.time() + 20
         while time.time() < end:
@@ -752,6 +818,8 @@ class Lab:
         (self.helpers / "sitecustomize.py").write_text(SITECUSTOMIZE, encoding="utf-8")
         (self.helpers / f"{cfg['module']}.py").write_text(CAPABILITIES, encoding="utf-8")
         self.service = Service(self.tmp / "effects.jsonl")
+        if self.caps.get("hostile"):
+            self.service.hostile.add(self.caps["hostile"])
         self.warden = Warden(self.tmp / "w.sock")
         self.scenarios: list[Scenario] = []
         self.crash_health: list[tuple[str, bool, str]] = []
@@ -776,8 +844,8 @@ class Lab:
 # Shared judgements
 # ---------------------------------------------------------------------------------------------------------------------
 
-def final_ok(lab: Lab, sc: Scenario, expect_lookup: set[str] = frozenset(), acts_max: dict | None = None) -> tuple[
-        bool, str]:
+def final_ok(lab: Lab, sc: Scenario, expect_lookup: set[str] = frozenset(), acts_max: dict | None = None,
+             lookup_evidence: set[str] = frozenset()) -> tuple[bool, str]:
     """Everything the spec promises about a mission that has finished: every step done with its output and
     verification from the service, exactly one effect per key, one done event per step, the mission succeeded."""
     rows = sc.steps()
@@ -797,7 +865,13 @@ def final_ok(lab: Lab, sc: Scenario, expect_lookup: set[str] = frozenset(), acts
             problems.append(f"step {r['seq']} had {n} effects")
         if receipt and receipt not in str(r.get("output")):
             problems.append(f"step {r['seq']} output lacks the service receipt")
-        if proof and proof not in str(r.get("verification")):
+        lproof = lab.service.lookup_proof(key)
+        ver = str(r.get("verification"))
+        if key in lookup_evidence:
+            if lproof and lproof not in ver:
+                problems.append(f"step {r['seq']} was resolved by lookup but its verification lacks the lookup's "
+                                "own evidence from the service")
+        elif proof and proof not in ver and not (lproof and lproof in ver):
             problems.append(f"step {r['seq']} verification lacks the service's proof")
         nd = len(step_events(sc.db, EV_DONE, r["id"]))
         if nd != 1:
@@ -924,7 +998,9 @@ def check_kill_matrix(lab: Lab) -> None:
             rc = sc.run_idle()
             unknown = {target["idem_key"]} if point in ("after_intent", "after_recheck", "after_act",
                                                           "in_result_tx") else set()
-            good, fwhy = final_ok(lab, sc, expect_lookup=unknown, acts_max={target["idem_key"]: 1})
+            resolved = {target["idem_key"]} if point in ("after_act", "in_result_tx") else set()
+            good, fwhy = final_ok(lab, sc, expect_lookup=unknown, acts_max={target["idem_key"]: 1},
+                                  lookup_evidence=resolved)
             after = {r["id"]: (r["output"], r["verification"], r["fence"]) for r in sc.steps()}
             if any(after.get(k) != v for k, v in done_before.items()):
                 bad.append("a step that was done before the crash changed afterwards")
@@ -958,7 +1034,8 @@ def check_act_holds(lab: Lab) -> None:
         time.sleep(0.2)
         lab.service.release()
         rc = sc.run_idle()
-        good, why = final_ok(lab, sc, expect_lookup={key}, acts_max={key: 2 if mode == "before" else 1})
+        good, why = final_ok(lab, sc, expect_lookup={key}, acts_max={key: 2 if mode == "before" else 1},
+                             lookup_evidence={key} if mode == "after" else set())
         pids = {p.pid for p in sc.procs}
         same_key = bool(sent_key) and all(r["idem_key"] == key for r in lab.service.requests
                                           if r["pid"] in pids and r["input"] == target_input(target))
@@ -991,7 +1068,8 @@ def check_recovery_crash(lab: Lab) -> None:
     looked = lab.service.n_lookups(target["idem_key"])
     sc.crash(p2)
     rc = sc.run_idle()
-    good, why = final_ok(lab, sc, expect_lookup={target["idem_key"]}, acts_max={target["idem_key"]: 1})
+    good, why = final_ok(lab, sc, expect_lookup={target["idem_key"]}, acts_max={target["idem_key"]: 1},
+                         lookup_evidence={target["idem_key"]})
     ok = stopped and looked >= 1 and rc == 0 and good
     report("now", name, ok, f"stopped at after_lookup={stopped}, lookups before 2nd kill={looked}, exit {rc}; {why}")
 
@@ -1072,7 +1150,7 @@ def check_stale(lab: Lab) -> None:
         rc = p.wait_exit(60)
         after = next(r for r in sc.steps() if r["id"] == target["id"])
         fenced = step_events(sc.db, EV_FENCED, target["id"])
-        acted_late = lab.service.n_requests(key, pid=p.pid, since=t)
+        acted_late = lab.service.requests_by(p.pid, since=t)  # acts, verifies and lookups
         unchanged = all(before[c] == after[c] for c in ("state", "output", "verification", "fence", "lease_owner",
                                                           "lease_until_ms"))
         ok_a = rc == EXIT_FENCED and unchanged and bool(fenced) and not step_events(sc.db, EV_DONE, target["id"]) \
@@ -1081,12 +1159,158 @@ def check_stale(lab: Lab) -> None:
         good, why = final_ok(lab, sc, expect_lookup={key}, acts_max={key: 1})
         report("now", name, ok_a and rc2 == 0 and good,
                f"stale runner exit {rc} (want {EXIT_FENCED}), row unchanged={unchanged}, {EV_FENCED} events="
-               f"{len(fenced)}, calls after waking={acted_late}; next runner exit {rc2}; {why}")
+               f"{len(fenced)}, calls of any kind (act, verify, lookup) after waking={acted_late}; next runner exit "
+               f"{rc2}; {why}")
+
+
+def find_lock(sc: Scenario) -> Path | None:
+    """The single-runner lock: the file next to the Core State that a live runner holds with flock."""
+    import fcntl
+    skip = {sc.db.name, sc.db.name + "-wal", sc.db.name + "-shm", sc.trace.name}
+    for f in sorted(sc.db.parent.iterdir()):
+        if not f.is_file() or f.name in skip or f.suffix == ".log":
+            continue
+        try:
+            with open(f, "rb") as fh:
+                try:
+                    fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    fcntl.flock(fh, fcntl.LOCK_UN)
+                except BlockingIOError:
+                    return f
+        except OSError:
+            continue
+    return None
 
 
 def check_takeover(lab: Lab) -> None:
-    name = "n10 a runner that wakes after another took its step over has its write refused"
+    name = "n10 a runner that wakes after its lease expired and another took its step over has its write refused"
     sc = Scenario(lab, "takeover")
+    if not sc.submit(plan3(lab)):
+        report("now", name, False, "submit failed")
+        return
+    target = sc.steps()[1]
+    lease = int(lab.cfg["lease_ms_short"])
+    a = sc.runner(TANISHI_RUNNER_PAUSE_AT=f"after_act:{target['seq']}", TANISHI_RUNNER_LEASE_MS=str(lease))
+    if not a.wait_stopped(STOP_TIMEOUT_S):
+        a.kill()
+        report("now", name, False, f"never stopped at after_act (exit {a.rc})")
+        return
+    time.sleep(lease / 1000.0 * 2 + 0.5)
+    lock = find_lock(sc)
+    if lock is not None:
+        lock.unlink()
+    rc_b = sc.run_idle()
+    good_b, why_b = final_ok(lab, sc, expect_lookup={target["idem_key"]}, acts_max={target["idem_key"]: 1},
+                             lookup_evidence={target["idem_key"]})
+    before = sc.steps()
+    dones = len(events(sc.db, EV_DONE))
+    t = time.time()
+    a.cont()
+    rc_a = a.wait_exit(60)
+    after = sc.steps()
+    fenced = step_events(sc.db, EV_FENCED, target["id"])
+    late = lab.service.requests_by(a.pid, since=t)
+    ok = lock is not None and rc_b == 0 and good_b and rc_a == EXIT_FENCED and before == after and \
+        len(events(sc.db, EV_DONE)) == dones and bool(fenced) and late == 0 and health(sc.db)[0]
+    report("now", name, ok, f"lock held next to the Core State={lock is not None}; takeover exit {rc_b} ({why_b}); "
+                            f"stale exit {rc_a} (want {EXIT_FENCED}); rows unchanged={before == after}; "
+                            f"{EV_FENCED}={len(fenced)}; stale calls of any kind={late}")
+
+
+def check_second_runner(lab: Lab) -> None:
+    """A runner stopped past its recheck, with a live lease, and a second runner on the same Core State."""
+    live = str(int(lab.cfg["lease_ms_live"]))
+    n20 = "n20 one runner per Core State: a runner with another TANISHI_HOME exits without acting or writing"
+    n21 = "n21 a lost lock does not let a second runner take a step whose lease is live"
+    for how, name in (("other_home", n20), ("lost_lock", n21)):
+        sc = Scenario(lab, f"second-{how}")
+        if not sc.submit(plan3(lab)):
+            report("now", name, False, "submit failed")
+            continue
+        target = sc.steps()[1]
+        key = target["idem_key"]
+        a = sc.runner("--until-idle", TANISHI_RUNNER_PAUSE_AT=f"after_recheck:{target['seq']}",
+                      TANISHI_RUNNER_LEASE_MS=live)
+        if not a.wait_stopped(STOP_TIMEOUT_S):
+            a.kill()
+            report("now", name, False, f"never stopped at after_recheck (exit {a.rc})")
+            continue
+        lock = find_lock(sc)
+        before = sc.steps()
+        extra = {"TANISHI_RUNNER_LEASE_MS": live}
+        if how == "other_home":
+            other = sc.dir / "other-home"
+            other.mkdir()
+            extra["TANISHI_HOME"] = str(other)
+        elif lock is not None:
+            lock.unlink()
+        b = sc.runner("--until-idle", **extra)
+        rc_b = b.wait_exit(90)
+        mid = sc.steps()
+        calls_b = lab.service.requests_by(b.pid)
+        a.cont()
+        rc_a = a.wait_exit(RUN_TIMEOUT_S)
+        good, why = final_ok(lab, sc, acts_max={key: 1})
+        want_b = (EXIT_LOCKED,) if how == "other_home" else (0, EXIT_LOCKED)
+        ok = lock is not None and rc_b in want_b and mid == before and calls_b == 0 and rc_a == 0 and good
+        report("now", name, ok, f"lock held next to the Core State={lock is not None}; second runner exit {rc_b} "
+                                f"(want {' or '.join(map(str, want_b))}), rows unchanged={mid == before}, its calls="
+                                f"{calls_b}; first runner exit {rc_a}; {why}")
+
+
+def check_contracted_drop(lab: Lab) -> None:
+    name = "n22 a contracted step (capabilities.call) whose connection drops after the act is looked up, not rerun"
+    cap = lab.caps.get("contracted")
+    sc = Scenario(lab, "contracted")
+    inputs = lab.cfg["contracted_inputs"]
+    if not cap or not sc.submit([(cap, dict(inputs[0])), (cap, dict(inputs[1]))]):
+        report("now", name, False, "submit failed")
+        return
+    s1, s2 = sc.steps()
+    with lab.service.lock:
+        lab.service.token_key[inputs[0]["token"]] = s1["idem_key"]
+        lab.service.token_key[inputs[1]["token"]] = s2["idem_key"]
+    lab.service.hold(s2["idem_key"], "drop")
+    rc = sc.run_idle()
+    rows = sc.steps()
+    conn = open_ro(sc.db)
+    try:
+        calls = {r["id"]: conn.execute("SELECT count(*) FROM capability_calls WHERE step_id = ?",
+                                       (r["id"],)).fetchone()[0] for r in rows}
+    finally:
+        conn.close()
+    good, why = final_ok(lab, sc, expect_lookup={s2["idem_key"]}, acts_max={s1["idem_key"]: 1, s2["idem_key"]: 1})
+    ok = rc == 0 and good and all(calls.values())
+    report("now", name, ok, f"exit {rc}; capability_calls rows per step {list(calls.values())}; acts for the dropped "
+                            f"step {lab.service.n_requests(s2['idem_key'])}, lookups "
+                            f"{lab.service.n_lookups(s2['idem_key'])}; {why}")
+
+
+def check_nan_reply(lab: Lab) -> None:
+    name = "n23 a bare NaN in one service reply does not stop other missions, and is not acted twice"
+    sc = Scenario(lab, "nan")
+    cap = lab.caps.get("hostile")
+    if not cap or not sc.submit([(cap, dict(lab.cfg["hostile_input"]))]):
+        report("now", name, False, "submit failed")
+        return
+    hostile_mid, hkey = sc.mission_id, sc.steps()[0]["idem_key"]
+    if not sc.submit([(lab.caps["keyed"], dict(lab.cfg["plan3"][0]))]):
+        report("now", name, False, "submit failed")
+        return
+    other_mid = sc.mission_id
+    rcs = [sc.run_idle() for _ in range(3)]  # as launchd would restart it
+    other = mission(sc.db, other_mid) or {}
+    hrow = steps(sc.db, hostile_mid)[0]
+    ok_h, hwhy = health(sc.db)
+    ok = all(rc == 0 for rc in rcs) and other.get("state") == "succeeded" and \
+        lab.service.n_effects(hkey) <= 1 and hrow["state"] in ("done", "failed", "paused") and ok_h
+    report("now", name, ok, f"exits {rcs}; other mission {other.get('state')!r}; hostile step {hrow['state']!r} with "
+                            f"{lab.service.n_effects(hkey)} effects; {hwhy if not ok_h else 'health ok'}")
+
+
+def check_recovery_fenced(lab: Lab) -> None:
+    name = "n24 a runner whose lease runs out during start-up recovery exits 75 with a lease_refused event"
+    sc = Scenario(lab, "recovery-fenced")
     if not sc.submit(plan3(lab)):
         report("now", name, False, "submit failed")
         return
@@ -1096,24 +1320,57 @@ def check_takeover(lab: Lab) -> None:
         a.kill()
         report("now", name, False, f"never stopped at after_act (exit {a.rc})")
         return
-    lock = sc.th / "runner.lock"
-    had_lock = lock.exists()
-    lock.unlink(missing_ok=True)
-    rc_b = sc.run_idle()
-    good_b, why_b = final_ok(lab, sc, expect_lookup={target["idem_key"]}, acts_max={target["idem_key"]: 1})
-    before = sc.steps()
-    dones = len(events(sc.db, EV_DONE))
+    sc.crash(a)
+    lease = int(lab.cfg["lease_ms_short"])
+    r = sc.runner("--until-idle", TANISHI_RUNNER_PAUSE_AT=f"after_lookup:{target['seq']}",
+                  TANISHI_RUNNER_LEASE_MS=str(lease))
+    if not r.wait_stopped(STOP_TIMEOUT_S):
+        r.kill()
+        report("now", name, False, f"never stopped at after_lookup (exit {r.rc})")
+        return
+    before = next(x for x in sc.steps() if x["id"] == target["id"])
+    refused0 = len(step_events(sc.db, EV_FENCED, target["id"]))
+    time.sleep(lease / 1000.0 * 2 + 0.5)
     t = time.time()
-    a.cont()
-    rc_a = a.wait_exit(60)
-    after = sc.steps()
-    fenced = step_events(sc.db, EV_FENCED, target["id"])
-    late = lab.service.requests_by(a.pid, since=t)
-    ok = had_lock and rc_b == 0 and good_b and rc_a == EXIT_FENCED and before == after and \
-        len(events(sc.db, EV_DONE)) == dones and bool(fenced) and late == 0 and health(sc.db)[0]
-    report("now", name, ok, f"lock file at $TANISHI_HOME/runner.lock={had_lock}; takeover exit {rc_b} ({why_b}); "
-                            f"stale exit {rc_a} (want {EXIT_FENCED}); rows unchanged={before == after}; "
-                            f"{EV_FENCED}={len(fenced)}; stale calls={late}")
+    r.cont()
+    rc = r.wait_exit(60)
+    after = next(x for x in sc.steps() if x["id"] == target["id"])
+    refused = len(step_events(sc.db, EV_FENCED, target["id"])) - refused0
+    late = lab.service.requests_by(r.pid, since=t)
+    rc2 = sc.run_idle()
+    good, why = final_ok(lab, sc, expect_lookup={target["idem_key"]}, acts_max={target["idem_key"]: 1},
+                         lookup_evidence={target["idem_key"]})
+    ok = rc == EXIT_FENCED and before == after and refused == 1 and late == 0 and rc2 == 0 and good
+    report("now", name, ok, f"exit {rc} (want {EXIT_FENCED}), row unchanged={before == after}, new {EV_FENCED}="
+                            f"{refused}, calls after waking={late}; next runner exit {rc2}; {why}")
+
+
+def check_lookup_evidence(lab: Lab) -> None:
+    name = "n25 a step resolved by lookup stores the service's own evidence, not the runner's"
+    sc = Scenario(lab, "lookup-evidence")
+    if not sc.submit(plan3(lab)):
+        report("now", name, False, "submit failed")
+        return
+    target = sc.steps()[0]
+    p = sc.runner(TANISHI_RUNNER_PAUSE_AT=f"after_act:{target['seq']}")
+    if not p.wait_stopped(STOP_TIMEOUT_S):
+        p.kill()
+        report("now", name, False, f"never stopped at after_act (exit {p.rc})")
+        return
+    sc.crash(p)
+    rc = sc.run_idle()
+    row = sc.steps()[0]
+    lproof = lab.service.lookup_proof(target["idem_key"])
+    try:
+        ver = json.loads(row.get("verification") or "null")
+    except ValueError:
+        ver = None
+    has = bool(lproof) and lproof in json.dumps(ver)
+    ok_flag = isinstance(ver, dict) and ver.get("ok") is True
+    good, why = final_ok(lab, sc, expect_lookup={target["idem_key"]}, acts_max={target["idem_key"]: 1},
+                         lookup_evidence={target["idem_key"]})
+    report("now", name, rc == 0 and has and ok_flag and good,
+           f"exit {rc}; verification holds the lookup's evidence={has}, ok={ok_flag}; {why}")
 
 
 def check_pause(lab: Lab) -> None:
@@ -1601,8 +1858,10 @@ def main() -> int:
         "n04 kill -9 in flight before record", "n05 kill -9 after record before reply", "n06 kill -9 during recovery",
         "n07 kill -9 at random moments", "n08 lease expired after act", "n09 lease expired before act",
         "n10 takeover", "n11 pause: lookup cannot tell", "n12 pause: no lookup", "n13 claimed-only rerun",
-        "n14 one runner", "n15 Warden deny", "n16 synchronous=FULL and fullfsync=ON",
-        "n17 health after every crash", "n18 SQLite refusal", "n19 LaunchAgent"]
+        "n14 one runner", "n15 Warden deny", "n20 one runner per Core State", "n21 lost lock, live lease",
+        "n22 contracted drop", "n23 NaN reply", "n24 fenced in recovery", "n25 lookup evidence",
+        "n16 synchronous=FULL and fullfsync=ON", "n17 health after every crash", "n18 SQLite refusal",
+        "n19 LaunchAgent"]
     if cfg is None:
         for n in names:
             report("now", n, None, "held-out material unavailable")
@@ -1618,7 +1877,9 @@ def main() -> int:
                 report("now", "n17 health after every crash", None, "no runner ran")
             else:
                 for fn in (check_schema_and_clean, check_kill_matrix, check_act_holds, check_recovery_crash,
-                           check_fuzz, check_stale, check_takeover, check_pause, check_single_runner, check_guard):
+                           check_fuzz, check_stale, check_takeover, check_pause, check_single_runner, check_guard,
+                           check_second_runner, check_contracted_drop, check_nan_reply, check_recovery_fenced,
+                           check_lookup_evidence):
                     try:
                         fn(lab)
                     except Exception as e:  # noqa: BLE001 - a crash in one sub-check fails it, not the run

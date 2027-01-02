@@ -20,15 +20,20 @@ import hashlib
 import inspect
 import json
 import logging
+import math
 import os
 import signal
 import sqlite3
 import time
 import uuid
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from tanishi.core_state import db, l3
+from tanishi.missions import budget, policy
+from tanishi.missions.heartbeat import HeartbeatWorker, effective_timeout
+from tanishi.missions.report import RESOURCE_WORDS, build_report, step_graph
 from tanishi.missions.safety import require_safe_sqlite
 from tanishi.missions.store import connect, dumps, event, tx
 
@@ -68,6 +73,7 @@ class Step:
     brain: str | None
     model: str | None = None
     personal: bool = True
+    policy: policy.Policy = dataclasses.field(default_factory=policy.Policy)
 
 
 @dataclass
@@ -111,6 +117,25 @@ def adapter_tool(name: str, adapter: Any, description: str = ""):
                           input_schema={"type": "object"}, handler=handler, timeout_override=0)
 
 
+def _noting_raises(handler: Any, call: Call) -> Any:
+    """The handler, but an exception it raises is noted on `call` before the registry turns it into a failure."""
+    if inspect.iscoroutinefunction(handler):
+        async def noted(**kw: Any) -> Any:
+            try:
+                return await handler(**kw)
+            except Exception as exc:
+                call.raised = exc
+                raise
+    else:
+        def noted(**kw: Any) -> Any:
+            try:
+                return handler(**kw)
+            except Exception as exc:
+                call.raised = exc
+                raise
+    return noted
+
+
 def lookup_dict(adapter: Any, idem_key: str) -> dict[str, Any]:
     """The adapter's lookup as a dict with a status, or cannot_tell when there is none or it fails."""
     fn = getattr(adapter, "lookup", None)
@@ -123,7 +148,7 @@ def lookup_dict(adapter: Any, idem_key: str) -> dict[str, Any]:
         if isinstance(res, l3.LookupResult):
             return {"status": res.value}
         if isinstance(res, dict) and res.get("status") in ("done", "absent", "cannot_tell"):
-            return res
+            return safe_json(res)
     except Exception as exc:  # noqa: BLE001
         logger.warning("lookup failed: %s", type(exc).__name__)
     return {"status": "cannot_tell"}
@@ -131,14 +156,14 @@ def lookup_dict(adapter: Any, idem_key: str) -> dict[str, Any]:
 
 def _verification(v: Any, ts: str) -> l3.Verification:
     if isinstance(v, l3.Verification):
-        return v
+        return dataclasses.replace(v, evidence=safe_json(v.evidence), checked=str(v.checked)[:MAX_TEXT])
     if not isinstance(v, dict):
         raise TypeError("verify must return a dict")
-    evidence = dict(v.get("evidence") or {})
+    evidence = safe_json(dict(v.get("evidence") or {}))
     extra = {k: val for k, val in v.items() if k not in ("ok", "checked", "evidence", "at")}
     if extra:
         evidence["verify_extra"] = extra
-    return l3.Verification(ok=bool(v.get("ok")), checked=str(v.get("checked", "")), evidence=evidence,
+    return l3.Verification(ok=bool(v.get("ok")), checked=str(v.get("checked", ""))[:MAX_TEXT], evidence=evidence,
                            at=str(v.get("at") or ts))
 
 
@@ -156,12 +181,15 @@ class Runner:
                                        else os.environ.get("TANISHI_RUNNER_PAUSE_AT"))
         self.max_wall_s, self.max_acts, self.until_idle, self.db_path = max_wall_s, max_acts, until_idle, db_path
         self.owner = uuid.uuid4().hex
+        self.prev_owner: str | None = None
         self.conn: sqlite3.Connection | None = None
         self._lock: Any = None
+        self._lock2: Any = None
         self._stop = False
         self._was_durable = db._durable
         self._loop: asyncio.AbstractEventLoop | None = None
         self.sqlite_version = ""
+        self._beat: HeartbeatWorker | None = None
         for name, adapter in self.adapters.items():
             if name not in self.registry.tools:
                 self.registry.register(adapter_tool(name, adapter))
@@ -186,38 +214,57 @@ class Runner:
             with tx(self.conn):
                 event(self.conn, "runner_started",
                       {"runner": self.owner, "sqlite_version": self.sqlite_version, "pid": os.getpid()})
+            budget.release_stale(self.conn)
             self._recover()
+        except Fenced:
+            raise  # run() writes lease_refused on this connection, then closes
         except BaseException:
             self.close()
             raise
 
     def close(self) -> None:
+        if self._beat is not None:
+            self._beat.close()
+            self._beat = None
         if self.conn is not None:
             try:
                 self.conn.close()
             except sqlite3.Error:
                 pass
             self.conn = None
-        if self._lock is not None:
-            try:
-                self._lock.close()
-            except OSError:
-                pass
-            self._lock = None
+        for name in ("_lock", "_lock2"):
+            if getattr(self, name) is not None:
+                try:
+                    getattr(self, name).close()
+                except OSError:
+                    pass
+                setattr(self, name, None)
         if self._loop is not None:
             self._loop.close()
             self._loop = None
         db.set_durable(self._was_durable)
 
+    def lock_path(self) -> Path:
+        """$TANISHI_HOME/runner.lock (F12.md section 3.2). It is not what protects a step: a runner with another home
+        or a lost lock file meets the lease and the fence, and recovery leaves any live lease of someone else alone."""
+        return db.tanishi_home() / "runner.lock"
+
     def _take_lock(self) -> None:
-        home = db.tanishi_home()
-        home.mkdir(mode=0o700, parents=True, exist_ok=True)
-        f = open(home / "runner.lock", "a")  # noqa: SIM115 - held open for the life of the process
+        path = self.lock_path()
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        f = open(path, "a+")  # noqa: SIM115 - held open for the life of the process
         try:
             fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             f.close()
             raise RunnerLocked("another runner holds the lock") from None
+        f.seek(0)
+        self.prev_owner = f.read().strip() or None  # the runner that held this very file last: now provably gone
+        f.seek(0)
+        f.truncate()
+        f.write(self.owner)
+        f.flush()
+        os.fsync(f.fileno())
         self._lock = f
 
     def run(self) -> int:
@@ -226,6 +273,12 @@ class Runner:
             self.start()
         except RunnerLocked:
             return EXIT_LOCKED
+        except Fenced as fenced:
+            try:
+                self._refused(fenced.step)
+            finally:
+                self.close()
+            return EXIT_FENCED
         assert self.conn is not None
         deadline = None if self.max_wall_s is None else time.monotonic() + self.max_wall_s
         code = EXIT_OK
@@ -238,7 +291,15 @@ class Runner:
                         break
                     time.sleep(1.0)
                     continue
-                self._execute(step)
+                try:
+                    self._execute(step)
+                except Fenced:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - one bad step or mission must never stop the others
+                    self._quarantine(step, exc)
+                finally:
+                    if self._beat is not None:
+                        self._beat.clear()
                 self._settle(step.mission_id)
         except Fenced as fenced:
             self._refused(fenced.step)
@@ -293,7 +354,11 @@ class Runner:
     _COLS = "id, mission_id, seq, node_id, capability, input, idem_key, fence, attempt, brain, model, personal"
 
     def _step(self, row: sqlite3.Row) -> Step:
-        return Step(id=row["id"], mission_id=row["mission_id"], seq=row["seq"], node_id=row["node_id"],
+        pol = policy.Policy()
+        if row["node_id"]:
+            node = self.conn.execute("SELECT commitment FROM plan_nodes WHERE goal_id=?", (row["node_id"],)).fetchone()
+            pol = policy.parse(node["commitment"] if node else None)
+        return Step(policy=pol, id=row["id"], mission_id=row["mission_id"], seq=row["seq"], node_id=row["node_id"],
                     capability=row["capability"], input=json.loads(row["input"]), idem_key=row["idem_key"],
                     fence=row["fence"], attempt=row["attempt"], brain=row["brain"], model=row["model"],
                     personal=bool(row["personal"]))
@@ -336,11 +401,14 @@ class Runner:
                        ) -> None:
         ts = l3.now_iso()
         finished = ts if to in ("succeeded", "failed", "cancelled") else None
+        if to in ("paused", "failed", "cancelled"):  # the honest stop: what was done, what not, and why
+            report = build_report(self.conn, mission_id)
         self.conn.execute(
             "UPDATE missions SET state=?, pause_code=?, pause_reason=?, updated_at=?, "
             "started_at=CASE WHEN ? THEN COALESCE(started_at, ?) ELSE started_at END, "
-            "finished_at=COALESCE(?, finished_at), report=COALESCE(?, report) WHERE id=?",
-            (to, pause_code, reason, ts, int(started), ts, finished,
+            "finished_at=COALESCE(?, finished_at), "
+            "report=CASE WHEN ? THEN NULL ELSE COALESCE(?, report) END WHERE id=?",
+            (to, pause_code, reason, ts, int(started), ts, finished, int(to in ("running", "succeeded")),
              None if report is None else dumps(dataclasses.asdict(report)), mission_id))
         event(self.conn, "mission_state", {"mission_id": mission_id, "from": frm, "to": to,
                                            "pause_code": pause_code, "reason": reason}, mission_id)
@@ -348,8 +416,11 @@ class Runner:
     def _recover(self) -> None:
         """Start-up recovery: the lock proves the old runner is gone, so its leases are void."""
         now = l3.wall_ms()
+        # The lock proves only that the runner that held THIS lock file is gone. A live lease of anyone else (a lost
+        # lock file, another machine's copy) is left alone until it expires: the fence protects it until then.
         with tx(self.conn):
-            self.conn.execute("UPDATE mission_steps SET lease_until_ms=0 WHERE state IN ('claimed','intent','unknown')")
+            self.conn.execute("UPDATE mission_steps SET lease_until_ms=0 WHERE state IN ('claimed','intent','unknown') "
+                              "AND (lease_until_ms <= ? OR lease_owner = ?)", (now, self.prev_owner or ""))
         while True:
             with tx(self.conn):
                 rows = self.conn.execute(
@@ -364,7 +435,12 @@ class Runner:
                 step = self._step(rows[0])
                 event(self.conn, "step_unknown", self._payload(step), step.mission_id)
             now = l3.wall_ms()
-            self._resolve(step)
+            try:
+                self._resolve(step)
+            except Fenced:
+                raise
+            except Exception as exc:  # noqa: BLE001 - one step that cannot be resolved must not stop the others
+                self._quarantine(step, exc)
 
     # ------------------------------------------------------------------ one step
 
@@ -372,6 +448,15 @@ class Runner:
         self._point("after_claim", step)
         if step.capability not in self.registry.tools:
             self._fail(step, ("claimed",), "no_contract", f"no capability named {step.capability} is registered")
+            return
+        tool = self.registry.tools[step.capability]
+        self._watch(step)
+        if (getattr(tool, "requires_approval", False) and not self._contracted(step.capability)
+                and not step.policy.approved):
+            self._pause_for_approval(step, ("claimed",))
+            return
+        hold = self._reserve(step)
+        if hold is None:
             return
         with tx(self.conn):
             self._guard(step, "state='intent', heartbeat_ms=:now", ("claimed",))
@@ -381,6 +466,7 @@ class Runner:
             self._guard(step, "lease_until_ms=:now + :ttl, heartbeat_ms=:now", ("intent",))
         self._point("after_recheck", step)
         kind, data = self._act(step)
+        self._close_hold(step, hold, kind, data)
         self._point("after_act", step)
         if kind == "ok":
             self._finish_ok(step, *data)
@@ -390,12 +476,15 @@ class Runner:
                 m = self.conn.execute("SELECT state FROM missions WHERE id=?", (step.mission_id,)).fetchone()
                 if m["state"] in ("pending", "running"):
                     self._mission_state(step.mission_id, m["state"], "paused", pause_code="plan_limit", reason=data)
+        elif kind == "needs_approval":
+            self._pause_for_approval(step, ("intent",))
         elif kind == "verify_failed":
             self._fail(step, ("intent",), "verify_failed", f"verification failed: {data}"[:300])
         elif kind == "denied":
             self._fail(step, ("intent",), "warden_denied", data)
         elif kind in ("not_sent", "clean"):
-            if step.attempt < self.max_acts:
+            limit = step.policy.retries + 1 if step.policy.retries is not None else self.max_acts
+            if step.attempt - step.policy.base < limit:
                 with tx(self.conn):
                     self._guard(step, "state='ready', lease_owner=NULL, lease_until_ms=0", ("intent",))
             else:
@@ -403,6 +492,79 @@ class Runner:
         else:  # unknown outcome
             self._to_unknown(step)
             self._resolve(step)
+
+    # ------------------------------------------------------------------ heartbeat, approval, budget (F13)
+
+    def _watch(self, step: Step) -> None:
+        """Keep the step's heartbeat fresh while it runs, and record the timeout the watchdog must use."""
+        timeout = effective_timeout(self.registry, step.capability, step.policy)
+        if step.node_id and step.policy.timeout_s != timeout:
+            with tx(self.conn):
+                row = self.conn.execute("SELECT commitment FROM plan_nodes WHERE goal_id=?", (step.node_id,)).fetchone()
+                pol = policy.parse(row["commitment"] if row else None)
+                pol.timeout_s = timeout
+                self.conn.execute("UPDATE plan_nodes SET commitment=? WHERE goal_id=?", (pol.dump(), step.node_id))
+            step.policy.timeout_s = timeout
+        if self._beat is None:
+            self._beat = HeartbeatWorker(self.db_path, self.lease_ms)
+        self._beat.watch(step.id, step.fence, timeout)
+
+    def _pause_for_approval(self, step: Step, states: tuple[str, ...]) -> None:
+        """The step waits for the owner: not called, not failed, not dead-lettered. The mission pauses when nothing
+        else can move (see _settle)."""
+        with tx(self.conn):
+            self._guard(step, "state='paused', attempt=attempt-1, error=:err, lease_owner=NULL, lease_until_ms=0",
+                        states, err=dumps({"kind": "needs_approval", "message": "waiting for the owner's approval"}))
+            event(self.conn, "step_paused", self._payload(step, reason="waiting for the owner's approval",
+                                                          attempt=step.attempt - 1), step.mission_id)
+
+    def _reserve(self, step: Step) -> dict[str, int] | None | dict:
+        """Reserve this attempt before anything is sent. Returns the hold ({} when the mission has no caps), or None
+        when a cap refused it: the step is then dead-lettered without a call."""
+        has_caps = self.conn.execute("SELECT 1 FROM budgets WHERE mission_id=? LIMIT 1", (step.mission_id,)).fetchone()
+        if not has_caps:
+            return {}
+        est = step.policy.estimate
+        try:
+            return budget.reserve(step.mission_id, tokens=est.get("tokens", 0), usd=est.get("usd", 0.0),
+                                  seconds=est.get("seconds", 0.0), brain_calls=est.get("brain_calls", 0),
+                                  attempts=1, step_id=step.id, conn=self.conn)
+        except budget.BudgetExceeded as exc:
+            words = RESOURCE_WORDS.get(exc.resource, exc.resource)
+            earlier = f"; it was called {step.attempt - 1} time(s) before" if step.attempt > 1 else ""
+            self._drop_for_budget(step, f"not run: the {words} cap would be exceeded ({exc}){earlier}"[:400])
+            return None
+
+    def _drop_for_budget(self, step: Step, reason: str) -> None:
+        """A cap refused this attempt, so the tool is not called. The step is dropped (no dead letter: it did not
+        fail), the steps that need it follow, and the mission pauses with pause_code 'budget' when nothing else runs."""
+        ts = l3.now_iso()
+        with tx(self.conn):
+            self._guard(step, "state='dropped', attempt=attempt-1, error=:err, lease_owner=NULL, lease_until_ms=0, "
+                        "finished_at=:ts", ("claimed",), err=dumps({"kind": "budget", "message": reason}))
+            if step.node_id:
+                self.conn.execute("UPDATE plan_nodes SET state='dropped', drop_reason=?, updated_at=? WHERE goal_id=?",
+                                  (reason, ts, step.node_id))
+            event(self.conn, "step_dropped", {"step_id": step.id, "mission_id": step.mission_id, "seq": step.seq,
+                                              "capability": step.capability, "reason": reason}, step.mission_id)
+
+    def _close_hold(self, step: Step, hold: dict[str, int], kind: str, data: Any) -> None:
+        """After the attempt: charge what it used. A call that never reached the tool is given back."""
+        if not hold:
+            return
+        if kind in ("denied", "plan_limit", "needs_approval"):
+            budget.release(hold, conn=self.conn)
+            return
+        est = step.policy.estimate
+        used = {"tokens": est.get("tokens", 0), "usd": est.get("usd", 0.0), "seconds": est.get("seconds", 0.0),
+                "brain_calls": est.get("brain_calls", 0)}
+        usage = data[0].get("usage") if kind == "ok" and isinstance(data, tuple) and isinstance(data[0], dict) else None
+        if isinstance(usage, dict):  # a tool that reports what it used is charged that, not the estimate
+            for key in ("tokens", "usd", "seconds"):
+                v = usage.get(key)
+                if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0:
+                    used[key] = v
+        budget.settle(hold, attempts=None, conn=self.conn, **used)
 
     def _contracted(self, name: str) -> bool:
         """Does `name` have an F14 capability contract in this registry?"""
@@ -421,8 +583,20 @@ class Runner:
                 return self._act_contract(step)
             if self.require_contract and step.capability not in self.adapters:
                 return "denied", f"{step.capability} has no capability contract, so it cannot run inside a mission"
-            result = self._loop.run_until_complete(
-                self.registry.execute(step.capability, step.input, actor=l3_actor(), session_id=step.mission_id))
+            previous = getattr(self.registry, "_approval_callback", None)
+            if step.policy.approved:  # the owner said yes to this step
+                self.registry._approval_callback = lambda _name, _input: True
+            tool = self.registry.tools[step.capability]
+            original = tool.handler
+            if step.capability not in self.adapters:
+                tool.handler = _noting_raises(original, call)  # told apart: a returned failure vs an exception
+            try:
+                result = self._loop.run_until_complete(
+                    self.registry.execute(step.capability, step.input, actor=l3_actor(), session_id=step.mission_id))
+            finally:
+                tool.handler = original
+                if step.policy.approved:
+                    self.registry._approval_callback = previous
         except Exception as exc:  # noqa: BLE001 - the registry itself failed mid-call: nothing is known
             logger.warning("registry failed during a step: %s", type(exc).__name__)
             return "unknown", str(exc)[:200]
@@ -431,22 +605,61 @@ class Runner:
         if result.success:
             return "ok", (_as_dict(result.output), None)
         if result.failure_kind == "refused":
+            if "requires approval" in result.error and not step.policy.approved:
+                return "needs_approval", result.error[:300]
             return "denied", result.error[:300]
         if call.not_sent:
             return "not_sent", "connection refused: nothing was sent"
-        if call.raised is None and result.failure_kind in CLEAN_FAILURES:
+        # A tool that returns ToolFailure says plainly it could not do the job, whatever kind it names: a clean
+        # failure, retried. An exception or a timeout leaves the outcome unknown, and is looked up (F12).
+        if call.raised is None and result.failure_kind != "timeout":
             return "clean", result.error[:300]
         return "unknown", result.error[:300]
+
+    def _entry_of(self, name: str) -> Any:
+        contracts = getattr(self.registry, "contracts", None) or {}
+        if name in contracts:
+            return contracts[name]
+        return next((e for e in contracts.values() if e.contract.name == name), None)
 
     def _act_contract(self, step: Step) -> tuple[str, Any]:
         """A contracted capability runs through capabilities.call() inside mission_scope (F14): observe, act through
         ToolRegistry.execute() and the Warden, verify, record. call() never retries an unknown outcome: we look it up."""
         from tanishi.capabilities import call, mission_scope
 
-        with mission_scope(step.mission_id):
-            res = self._loop.run_until_complete(call(
-                self.registry, step.capability, step.input, mission_id=step.mission_id, step_id=step.id,
-                idem_key=step.idem_key, brain=step.brain, model=step.model, personal=step.personal))
+        call_ctx = _CURRENT.get()
+        entry = self._entry_of(step.capability)
+        inner = entry.adapter if entry is not None else None
+        if inner is not None:
+            # F14 turns a raised exception into the same failed/other result as a returned ToolFailure. Record at the
+            # adapter boundary which one it was (D50): raised is an unknown outcome, returned is a known failure.
+            def note(exc: BaseException) -> None:
+                if call_ctx is not None:
+                    call_ctx.raised = exc
+
+            if inspect.iscoroutinefunction(inner):
+                async def watched(**kw: Any) -> Any:
+                    try:
+                        return await inner(**kw)
+                    except Exception as exc:
+                        note(exc)
+                        raise
+            else:
+                def watched(**kw: Any) -> Any:  # type: ignore[misc]
+                    try:
+                        return inner(**kw)
+                    except Exception as exc:
+                        note(exc)
+                        raise
+            entry.adapter = watched
+        try:
+            with mission_scope(step.mission_id):
+                res = self._loop.run_until_complete(call(
+                    self.registry, step.capability, step.input, mission_id=step.mission_id, step_id=step.id,
+                    idem_key=step.idem_key, brain=step.brain, model=step.model, personal=step.personal))
+        finally:
+            if inner is not None:
+                entry.adapter = inner
         status, kind = str(res.status), res.failure_kind or ""
         msg = str(res.output)[:300] if res.output is not None else kind
         if status == "ok":
@@ -457,11 +670,24 @@ class Runner:
             return ("clean", msg) if kind == "invalid_args" else ("denied", msg)
         if status == "unknown":
             return "unknown", msg
-        if res.verification is not None and not res.verification.ok:
-            return "verify_failed", res.verification.checked
-        return "clean", msg
+        v = res.verification
+        if v is not None and not v.ok:
+            # observe raised: nothing was sent. Any other failed verification comes after the act.
+            return ("clean", msg) if v.checked.startswith("observe step raised") else ("verify_failed", v.checked)
+        if (call_ctx is not None and call_ctx.raised is not None) or kind == "timeout":
+            return "unknown", msg  # it raised, timed out or lost the connection after the act was dispatched
+        return "clean", msg  # the tool itself returned a failure (D50): known, retried under the retry policy
+
+    def _recheck(self, step: Step, states: tuple[str, ...]) -> None:
+        """Read-only fence check: a stale runner must not even inspect the service before its write is refused."""
+        marks = ",".join(f"'{x}'" for x in states)
+        row = self.conn.execute(f"SELECT 1 FROM mission_steps WHERE id=? AND fence=? AND state IN ({marks}) "
+                                "AND lease_until_ms > ?", (step.id, step.fence, l3.wall_ms())).fetchone()
+        if row is None:
+            raise Fenced(step)
 
     def _finish_ok(self, step: Step, output: dict[str, Any], verified: l3.Verification | None = None) -> None:
+        self._recheck(step, ("intent", "unknown"))
         adapter = self.adapters.get(step.capability)
         try:
             fn = getattr(adapter, "verify", None)
@@ -498,13 +724,13 @@ class Runner:
                 self._loop = asyncio.new_event_loop()
             res = {"status": self._loop.run_until_complete(lookup(self.registry, step.capability, step.idem_key)).value}
             if res["status"] == "done":
-                res |= {"output": {"recovered_by_lookup": True}, "evidence": {"lookup": "done", "idem_key": step.idem_key}}
+                res |= {"output": {"lookup": "done"}, "evidence": {"lookup": "done"}}  # all the service returned
         else:
             res = lookup_dict(self.adapters.get(step.capability), step.idem_key)
         status = res["status"]
         self._point("after_lookup", step)
         if status == "done":
-            output = res.get("output") if isinstance(res.get("output"), dict) else {"value": res.get("output")}
+            output = safe_json(res.get("output")) if isinstance(res.get("output"), dict) else {"value": safe_json(res.get("output"))}
             ver = l3.Verification(ok=True, checked="lookup by idempotency key",
                                   evidence=dict(res.get("evidence") or {}), at=l3.now_iso())
             self._commit_done(step, output, ver, ("unknown", "intent"), resolved="done")
@@ -539,18 +765,43 @@ class Runner:
             self._point("in_result_tx", step)
         self._point("after_result", step)
 
-    def _fail(self, step: Step, states: tuple[str, ...], code: str, reason: str) -> None:
+    def _fail(self, step: Step, states: tuple[str, ...], code: str, reason: str, *, undo_attempt: bool = False) -> None:
+        """The step failed for good: a dead letter with the reason, and the mission goes on where its plan allows.
+        `undo_attempt`: the claim did not lead to a call (a cap refused it), so it is not an attempt."""
         ts = l3.now_iso()
+        calls = step.attempt - 1 if undo_attempt else step.attempt
         with tx(self.conn):
-            self._guard(step, "state='failed', error=:err, lease_owner=NULL, lease_until_ms=0, finished_at=:ts",
+            self._guard(step, "state='failed', error=:err, lease_owner=NULL, lease_until_ms=0, finished_at=:ts"
+                        + (", attempt=attempt-1" if undo_attempt else ""),
                         states, err=dumps({"kind": code, "message": reason}))
             if step.node_id:
                 self.conn.execute("UPDATE plan_nodes SET state='failed', updated_at=? WHERE goal_id=?", (ts, step.node_id))
-            dead = l3.insert(self.conn, l3.DeadLetter(
-                mission_id=step.mission_id, step_id=step.id, capability=step.capability, reason_code=code,
-                reason=reason, attempts=step.attempt, created_at=ts, last_error={"kind": code, "message": reason}))
-            event(self.conn, "step_failed", self._payload(step, reason_code=code, reason=reason), step.mission_id)
+            # one dead letter per step: a step the owner retried and that fails again reopens its row
+            self.conn.execute(
+                "INSERT INTO dead_letters(mission_id, step_id, capability, reason_code, reason, attempts, last_error, "
+                "created_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(step_id) DO UPDATE SET reason_code=excluded.reason_code,"
+                " reason=excluded.reason, attempts=excluded.attempts, last_error=excluded.last_error, "
+                "created_at=excluded.created_at, resolved_at=NULL, resolution=NULL",
+                (step.mission_id, step.id, step.capability, code, reason, calls,
+                 dumps({"kind": code, "message": reason}), ts))
+            dead = l3.DeadLetter.from_row(self.conn.execute("SELECT * FROM dead_letters WHERE step_id=?",
+                                                            (step.id,)).fetchone())
+            event(self.conn, "step_failed", self._payload(step, reason_code=code, reason=reason, attempt=calls),
+                  step.mission_id)
             event(self.conn, "dead_letter", dead.to_payload(), step.mission_id)
+
+    def _quarantine(self, step: Step, exc: BaseException) -> None:
+        """Something unexpected broke this step. Its outcome may be unknown, so it and its mission pause for the owner."""
+        reason = f"the runner hit {type(exc).__name__} while handling step {step.seq}; the step is paused"
+        logger.warning(reason)
+        if self.conn.in_transaction:
+            self.conn.execute("ROLLBACK")
+        with tx(self.conn):
+            self._guard(step, "state='paused', lease_owner=NULL, lease_until_ms=0", ("claimed", "intent", "unknown"))
+            event(self.conn, "step_paused", self._payload(step, reason=reason), step.mission_id)
+            m = self.conn.execute("SELECT state FROM missions WHERE id=?", (step.mission_id,)).fetchone()
+            if m["state"] in ("pending", "running"):
+                self._mission_state(step.mission_id, m["state"], "paused", pause_code="other", reason=reason)
 
     # ------------------------------------------------------------------ mission state
 
@@ -559,7 +810,8 @@ class Runner:
             self._settle(r["id"])
 
     def _settle(self, mission_id: str) -> None:
-        """Drop steps that can never run, then end the mission when nothing can move."""
+        """Drop steps that can never run, then stop the mission when nothing can move: it succeeds, pauses for the
+        owner (a step waits for approval or cannot be looked up) or fails. Every stop writes its report."""
         with tx(self.conn):
             m = self.conn.execute("SELECT state FROM missions WHERE id=?", (mission_id,)).fetchone()
             if m is None or m["state"] not in ("pending", "running"):
@@ -576,21 +828,38 @@ class Runner:
                     event(self.conn, "step_dropped", {"step_id": r["id"], "mission_id": mission_id, "seq": r["seq"],
                                                       "capability": r["capability"],
                                                       "reason": "a step it needs failed"}, mission_id)
-            rows = self.conn.execute("SELECT seq, capability, state FROM mission_steps WHERE mission_id=? ORDER BY seq",
-                                     (mission_id,)).fetchall()
-            states = [r["state"] for r in rows]
-            if any(s in ("ready", "claimed", "intent", "unknown") for s in states) or not states:
+            graph = step_graph(self.conn, mission_id)
+            states = [st for st, _deps in graph.values()]
+            if not states or any(s in ("claimed", "intent", "unknown") for s in states):
+                return
+            if self._movable(graph):
                 return
             if "paused" in states:
-                return
-            if "failed" in states:
-                did = [f"step {r['seq']} {r['capability']}" for r in rows if r["state"] == "done"]
-                not_done = [f"step {r['seq']} {r['capability']} ({r['state']})" for r in rows if r["state"] != "done"]
-                self._mission_state(mission_id, m["state"], "failed", reason="a step failed and nothing else can run",
-                                    report=l3.MissionReport(did=did, not_done=not_done,
-                                                            why="a step failed after its attempts; see its dead letter"))
-            else:
+                self._mission_state(mission_id, m["state"], "paused", pause_code="owner_needed",
+                                    reason="a step waits for the owner: see the report")
+            elif "failed" in states:
+                self._mission_state(mission_id, m["state"], "failed", reason="a step failed and nothing else can run")
+            elif self.conn.execute("SELECT 1 FROM mission_steps WHERE mission_id=? AND state='dropped' "
+                                   "AND error LIKE '%\"kind\":\"budget\"%'", (mission_id,)).fetchone():
+                self._mission_state(mission_id, m["state"], "paused", pause_code="budget",
+                                    reason="a cap stopped a step: see the report")
+            elif all(s in ("done", "dropped") for s in states):
                 self._mission_state(mission_id, m["state"], "succeeded")
+
+    @staticmethod
+    def _movable(graph: dict[int, tuple[str, list[int]]]) -> bool:
+        """Can any ready step still run: every step it waits for is done, dropped or itself able to run."""
+        memo: dict[int, bool] = {}
+
+        def ok(sid: int) -> bool:
+            if sid not in memo:
+                memo[sid] = False
+                st, deps = graph[sid]
+                memo[sid] = st == "ready" and all(graph[d][0] in ("done", "dropped") or (graph[d][0] == "ready" and ok(d))
+                                                  for d in deps)
+            return memo[sid]
+
+        return any(ok(sid) for sid, (st, _deps) in graph.items() if st == "ready")
 
     _BLOCKED = """
     SELECT s.id, s.seq, s.capability FROM mission_steps s WHERE s.mission_id = ? AND s.state = 'ready' AND (
@@ -604,11 +873,35 @@ class Runner:
         return self.conn.execute(self._BLOCKED, (mission_id,)).fetchall()
 
 
+MAX_TEXT = 20_000
+
+
+def safe_json(value: Any, depth: int = 0) -> Any:
+    """`value` as plain JSON that dumps with allow_nan=False: NaN and inf become strings, bytes become a digest,
+    strings are clipped, unknown types become their type name. Untrusted tool output can never fail a commit."""
+    if depth > 20:
+        return "[nested too deep]"
+    if value is None or isinstance(value, (bool, int)):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else repr(value)
+    if isinstance(value, str):
+        return value if len(value) <= MAX_TEXT else value[:MAX_TEXT] + f"... [{len(value) - MAX_TEXT} more chars]"
+    if isinstance(value, (bytes, bytearray)):
+        return {"bytes": len(value), "sha256": hashlib.sha256(bytes(value)).hexdigest()}
+    if isinstance(value, dict):
+        return {str(k)[:200]: safe_json(v, depth + 1) for k, v in list(value.items())[:500]}
+    if isinstance(value, (list, tuple)):
+        return [safe_json(v, depth + 1) for v in list(value)[:500]]
+    return f"[{type(value).__name__}]"
+
+
 def _as_dict(text: Any) -> dict[str, Any]:
     try:
         out = json.loads(text) if isinstance(text, str) else text
     except ValueError:
         out = {"text": text}
+    out = safe_json(out)
     return out if isinstance(out, dict) else {"value": out}
 
 
