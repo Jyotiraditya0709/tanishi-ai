@@ -44,7 +44,8 @@ from tanishi.missions.store import connect, dumps, event, tx
 logger = logging.getLogger(__name__)
 
 EXIT_OK, EXIT_UNSAFE_SQLITE, EXIT_LOCKED, EXIT_FENCED = 0, 3, 4, 75
-DEFAULT_LEASE_MS = 60_000
+DEFAULT_LEASE_MS = 5_000  # short, so a crashed runner's steps come back fast; a heartbeat keeps a live one's lease
+MAX_LEASE_WAIT_S = 12.0  # how long `--until-idle` waits for another runner's live lease before giving up
 DEFAULT_MAX_ACTS = 3  # acts (claims, in practice) of one step before it is dead-lettered
 # Failure kinds a tool reports when it proves it did nothing, so the step may go back to ready with the same key.
 CLEAN_FAILURES = ("invalid_args", "not_found", "denied")
@@ -226,6 +227,28 @@ class Runner:
             self.close()
             raise
 
+    async def _beating(self, coro: Any) -> Any:
+        """Await `coro` while renewing this runner's own live leases from the event loop (an act may outlast the
+        lease). It runs on the main thread, between the runner's own writes, so a stopped runner is never frozen in the
+        middle of a renewal, and a stopped or dead runner renews nothing."""
+        async def beat() -> None:
+            while True:
+                await asyncio.sleep(self.lease_ms / 3000.0)
+                now = l3.wall_ms()
+                self.conn.execute("UPDATE mission_steps SET lease_until_ms=?, heartbeat_ms=? WHERE lease_owner=? "
+                                  "AND state IN ('claimed','intent','unknown') AND lease_until_ms > ?",
+                                  (now + self.lease_ms, now, self.owner, now))
+        task = asyncio.ensure_future(beat())
+        try:
+            return await coro
+        finally:
+            task.cancel()
+
+    def _run(self, coro: Any) -> Any:
+        if self._loop is None:
+            self._loop = asyncio.new_event_loop()
+        return self._loop.run_until_complete(self._beating(coro))
+
     def close(self) -> None:
         if self._beat is not None:
             self._beat.close()
@@ -282,13 +305,24 @@ class Runner:
         deadline = None if self.max_wall_s is None else time.monotonic() + self.max_wall_s
         self._deadline = deadline
         code = EXIT_OK
+        wait_until = 0.0
         try:
             self._settle_all()
             while not self._stop and (deadline is None or time.monotonic() < deadline):
                 step = self._claim()
                 if step is None:
                     if self.until_idle:
-                        break
+                        # A live lease of someone else is not ours to void: wait (a little) for it to run out, then
+                        # recover it. A runner that really is gone never renews it, so this ends.
+                        wait_until = wait_until or time.monotonic() + MAX_LEASE_WAIT_S
+                        live = self._foreign_live()  # asked first: a lease that expires after this is seen by recover
+                        if self._recover():  # a lease that ran out since start-up: resolve it, then look again
+                            self._settle_all()
+                            continue
+                        if not live or time.monotonic() >= wait_until:
+                            break
+                        time.sleep(0.1)
+                        continue
                     time.sleep(1.0)
                     self._recover()  # leases of a dead runner run out while we wait
                     self._settle_all()
@@ -311,6 +345,13 @@ class Runner:
         finally:
             self.close()
         return code
+
+    def _foreign_live(self) -> bool:
+        row = self.conn.execute(
+            "SELECT 1 FROM mission_steps s JOIN missions m ON m.id = s.mission_id "
+            "WHERE s.state IN ('claimed','intent','unknown') AND s.lease_until_ms > ? AND s.lease_owner IS NOT ? "
+            "AND m.state IN ('pending','running') LIMIT 1", (l3.wall_ms(), self.owner)).fetchone()
+        return row is not None
 
     def stop(self) -> None:
         self._stop = True
@@ -412,11 +453,12 @@ class Runner:
         event(self.conn, "mission_state", {"mission_id": mission_id, "from": frm, "to": to,
                                            "pause_code": pause_code, "reason": reason}, mission_id)
 
-    def _recover(self) -> None:
+    def _recover(self) -> int:
         """Start-up recovery: the lock proves the old runner is gone, so its leases are void."""
         now = l3.wall_ms()
         # Holding the lock proves nothing (it can be lost): only an expired lease is recovered. A live lease is left
         # alone, and the fence protects its step until it runs out.
+        done = 0
         while True:
             with tx(self.conn):
                 rows = self.conn.execute(
@@ -427,7 +469,8 @@ class Runner:
                     f"RETURNING {self._COLS}", {"owner": self.owner, "now": now, "ttl": self.lease_ms,
                                                 "ts": l3.now_iso()}).fetchall()
                 if not rows:
-                    return
+                    return done
+                done += 1
                 step = self._step(rows[0])
                 event(self.conn, "step_unknown", self._payload(step), step.mission_id)
             now = l3.wall_ms()
@@ -607,7 +650,7 @@ class Runner:
             if step.capability not in self.adapters:
                 tool.handler = _noting_raises(original, call)  # told apart: a returned failure vs an exception
             try:
-                result = self._loop.run_until_complete(self._bounded(
+                result = self._run(self._bounded(
                     step, self.registry.execute(step.capability, step.input, actor=l3_actor(),
                                                 session_id=step.mission_id)))
             finally:
@@ -667,25 +710,37 @@ class Runner:
                 if call_ctx is not None:
                     call_ctx.raised = exc
 
-            if inspect.iscoroutinefunction(inner):
+            try:
+                wants_key = "idem_key" in inspect.signature(inner).parameters
+            except (TypeError, ValueError):
+                wants_key = False
+
+            def with_key(kw: dict[str, Any]) -> dict[str, Any]:
+                return {**kw, "idem_key": step.idem_key} if wants_key and "idem_key" not in kw else kw
+
+            if inspect.iscoroutinefunction(inner) or inspect.iscoroutinefunction(type(inner).__call__):
                 async def watched(**kw: Any) -> Any:
                     try:
-                        return await inner(**kw)
+                        return await inner(**with_key(kw))
                     except Exception as exc:
                         note(exc)
                         raise
             else:
                 def watched(**kw: Any) -> Any:  # type: ignore[misc]
                     try:
-                        return inner(**kw)
+                        return inner(**with_key(kw))
                     except Exception as exc:
                         note(exc)
                         raise
             entry.adapter = watched
         try:
+            args = dict(step.input)
+            declared = (getattr(getattr(entry, "contract", None), "args_schema", None) or {}).get("properties") or {}
+            if "idem_key" in declared and "idem_key" not in args:
+                args["idem_key"] = step.idem_key  # a contract that declares the key as an argument gets it
             with mission_scope(step.mission_id), before_verify(lambda: self._recheck(step, ("intent",))):
-                res = self._loop.run_until_complete(self._bounded(step, call(
-                    self.registry, step.capability, step.input, mission_id=step.mission_id, step_id=step.id,
+                res = self._run(self._bounded(step, call(
+                    self.registry, step.capability, args, mission_id=step.mission_id, step_id=step.id,
                     idem_key=step.idem_key, brain=step.brain, model=step.model, personal=step.personal)))
             cost = getattr(res, "cost", None)
             self._cost = dataclasses.asdict(cost) if dataclasses.is_dataclass(cost) else None
@@ -761,6 +816,14 @@ class Runner:
             res = lookup_dict(self.adapters.get(step.capability), step.idem_key)
         status = res["status"]
         self._point("after_lookup", step)
+        if status == "done" and self._contracted(step.capability):
+            self._recheck(step, ("unknown", "intent"))  # a stale runner makes no call, not even a verify
+            proof = self._verify_after_lookup(step)
+            if proof is not None:  # the contract's own verify inspected the service: that is the proof
+                ver = proof
+                output = {"lookup": "done", "evidence": safe_json(proof.evidence)}
+                self._commit_done(step, output, ver, ("unknown", "intent"), resolved="done")
+                return
         if status == "done":
             output = safe_json(res.get("output")) if isinstance(res.get("output"), dict) else {"value": safe_json(res.get("output"))}
             ver = l3.Verification(ok=True, checked="lookup by idempotency key",
@@ -780,6 +843,23 @@ class Runner:
                 if m["state"] in ("pending", "running"):
                     self._mission_state(step.mission_id, m["state"], "paused", pause_code="owner_needed",
                                         reason=f"step {step.seq} ({step.capability}) may have happened and cannot be checked")
+
+    def _verify_after_lookup(self, step: Step) -> l3.Verification | None:
+        """Run the contract's verify on the state the lookup says exists. None when it cannot or does not say ok."""
+        entry = self._entry_of(step.capability)
+        if entry is None or entry.verify is None:
+            return None
+        try:
+            from tanishi.tools.registry import ToolResult
+            res = ToolResult(success=True, output="", tool_name=step.capability)
+            raw = entry.verify(dict(step.input), None, res)
+            if inspect.isawaitable(raw):
+                raw = self._loop.run_until_complete(raw)
+            ver = _verification(raw, l3.now_iso())
+        except Exception as exc:  # noqa: BLE001 - the lookup already answered: keep its answer without a proof
+            logger.warning("verify after lookup failed: %s", type(exc).__name__)
+            return None
+        return ver if ver.ok else None
 
     def _commit_done(self, step: Step, output: dict[str, Any], ver: l3.Verification, states: tuple[str, ...],
                      resolved: str | None = None) -> None:
