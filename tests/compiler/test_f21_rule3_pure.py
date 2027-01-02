@@ -12,7 +12,13 @@ import pytest
 from tanishi.arena.task import load_task
 from tanishi.compiler import learn
 from tanishi.core_state import l3
-from tests.compiler.f21_rule3_kit import home, mission, write_task  # noqa: F401
+from tests.compiler.f21_rule3_kit import make_home, mission, write_task
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    return make_home(tmp_path, monkeypatch)
+
 
 
 def test_constants():

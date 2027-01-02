@@ -8,7 +8,13 @@ import pytest
 
 from tanishi.compiler import learn
 from tanishi.core_state import l3
-from tests.compiler.f21_rule3_kit import events_of, home, mission, write_baseline  # noqa: F401
+from tests.compiler.f21_rule3_kit import events_of, make_home, mission, write_baseline
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    return make_home(tmp_path, monkeypatch)
+
 
 
 def skills():
