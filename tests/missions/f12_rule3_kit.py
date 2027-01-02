@@ -3,7 +3,9 @@
 
 Nothing here starts a process, sleeps or touches the real ~/.tanishi.
 """
+import importlib.util
 import sqlite3
+import sys
 import typing
 
 
@@ -194,3 +196,38 @@ class FakeTime:
         self.now += seconds
         if self.on_sleep:
             self.on_sleep(len(self.sleeps))
+
+
+# ---------------------------------------------------------------- import-time lines
+
+def fresh_copy(module):
+    """Execute a private copy of `module`'s source now, inside the calling test.
+
+    A def line, a decorator, a keyword-only marker, a default value or a module constant runs once, when the module is
+    first imported (at collection, outside any test). Running the source again here puts those lines inside the test
+    that checks them, so a test that reads the copy sees what a change to them would do.
+    """
+    name = module.__name__ + "_r3fresh"
+    spec = importlib.util.spec_from_file_location(name, module.__file__)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    try:
+        spec.loader.exec_module(mod)
+    except BaseException:
+        sys.modules.pop(name, None)
+        raise
+    return mod
+
+
+@pytest.fixture
+def fresh():
+    made = []
+
+    def make(module):
+        mod = fresh_copy(module)
+        made.append(mod)
+        return mod
+
+    yield make
+    for mod in made:
+        sys.modules.pop(mod.__name__, None)

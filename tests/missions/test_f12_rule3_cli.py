@@ -3,6 +3,7 @@
 Names: tanishi.runner, tanishi.runner.plist, tanishi.runner.__main__.
 Every path written is under tmp_path; HOME and TANISHI_HOME point there; no process is started but one `python -c`.
 """
+# ruff: noqa: F811
 import importlib
 import io
 import json
@@ -15,7 +16,7 @@ import types
 from pathlib import Path
 
 import pytest
-from f12_rule3_kit import resolve_all
+from f12_rule3_kit import fresh, resolve_all  # noqa: F401
 
 from tanishi.core_state import db
 
@@ -35,8 +36,8 @@ def _home(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("module", [plist, cli, runner_pkg])
-def test_annotations_resolve(module):
-    resolve_all(module)
+def test_annotations_resolve(module, fresh):
+    resolve_all(fresh(module))
 
 
 # ================================================================ plist
@@ -428,3 +429,17 @@ def test_cmd_run_refuses_an_unsafe_sqlite_before_doing_anything(monkeypatch, cap
 
 def test_the_environment_is_not_leaked_into_the_cli_tests():
     assert os.environ["TANISHI_HOME"].endswith("th")
+
+
+def test_the_modules_run_their_own_top_level_code_the_same_way_again(fresh):
+    copy = fresh(plist)
+    assert copy.LABEL == "com.tanishi.runner" and copy.FORBIDDEN_DIRS == ("Documents", "Desktop", "Downloads")
+    assert copy.CANDIDATES == ("/opt/homebrew/bin/python3.12", "/opt/homebrew/bin/python3", "/usr/local/bin/python3",
+                               "/usr/bin/python3")
+    assert copy._s("<a>") == "<string>&lt;a&gt;</string>"
+    main_copy = fresh(cli)
+    assert main_copy.main([]) == 2 and main_copy.main(["bogus"]) == 2
+    assert main_copy.cmd_plist() == 0
+    import inspect
+    assert inspect.signature(main_copy.main).parameters["argv"].default is None
+    assert inspect.signature(main_copy.cmd_install).parameters["dest"].kind is inspect.Parameter.POSITIONAL_OR_KEYWORD

@@ -14,7 +14,7 @@ import sqlite3
 import typing
 
 import pytest
-from f12_rule3_kit import FakeBeat, FakeReg, resolve_all, world  # noqa: F401
+from f12_rule3_kit import FakeBeat, FakeReg, fresh, resolve_all, world  # noqa: F401
 
 from tanishi.core_state import db, l3
 from tanishi.missions import budget
@@ -23,42 +23,48 @@ from tanishi.tools.registry import ToolFailure
 runner = importlib.import_module("tanishi.missions.runner")
 
 
+@pytest.fixture
+def rn(fresh):
+    """A copy of tanishi.missions.runner executed inside the test: its def lines, defaults and constants run here."""
+    return fresh(runner)
+
+
 # ================================================================ names, defaults, annotations
 
 
-def test_constants():
-    assert (runner.EXIT_OK, runner.EXIT_UNSAFE_SQLITE, runner.EXIT_LOCKED, runner.EXIT_FENCED) == (0, 3, 4, 75)
-    assert runner.DEFAULT_LEASE_MS == 5000 and runner.MAX_LEASE_WAIT_S == 12.0 and runner.DEFAULT_MAX_ACTS == 3
-    assert runner.CLEAN_FAILURES == ("invalid_args", "not_found", "denied")
-    assert runner.POINTS == ("after_claim", "after_intent", "after_recheck", "after_act", "in_result_tx",
+def test_constants(rn):
+    assert (rn.EXIT_OK, rn.EXIT_UNSAFE_SQLITE, rn.EXIT_LOCKED, rn.EXIT_FENCED) == (0, 3, 4, 75)
+    assert rn.DEFAULT_LEASE_MS == 5000 and rn.MAX_LEASE_WAIT_S == 12.0 and rn.DEFAULT_MAX_ACTS == 3
+    assert rn.CLEAN_FAILURES == ("invalid_args", "not_found", "denied")
+    assert rn.POINTS == ("after_claim", "after_intent", "after_recheck", "after_act", "in_result_tx",
                              "after_result", "after_lookup")
-    assert runner.MAX_TEXT == 20_000
-    assert runner.l3_actor() == "tanishi"
-    assert runner.Runner._COLS == ("id, mission_id, seq, node_id, capability, input, idem_key, fence, attempt, brain, "
+    assert rn.MAX_TEXT == 20_000
+    assert rn.l3_actor() == "tanishi"
+    assert rn.Runner._COLS == ("id, mission_id, seq, node_id, capability, input, idem_key, fence, attempt, brain, "
                                    "model, personal")
 
 
-def test_every_annotation_resolves_and_the_unions_are_unions():
-    resolve_all(runner)
-    h = typing.get_type_hints(runner.Runner.__init__)
+def test_every_annotation_resolves_and_the_unions_are_unions(rn):
+    resolve_all(rn)
+    h = typing.get_type_hints(rn.Runner.__init__)
     assert h["adapters"] == typing.Optional[dict[str, typing.Any]]
     assert h["lease_ms"] == typing.Optional[int] and h["pause_at"] == typing.Optional[str]
     assert h["max_wall_s"] == typing.Optional[float] and h["db_path"] == typing.Optional[str]
-    assert typing.get_type_hints(runner.Runner._claim)["return"] == typing.Optional[runner.Step]
-    assert typing.get_type_hints(runner.Runner._parse_pause)["text"] == typing.Optional[str]
-    assert typing.get_type_hints(runner.Runner._mission_state)["report"] == typing.Optional[l3.MissionReport]
-    assert typing.get_type_hints(runner.Runner._mission_state)["pause_code"] == typing.Optional[str]
-    assert typing.get_type_hints(runner.Runner._mission_state)["reason"] == typing.Optional[str]
-    assert typing.get_type_hints(runner.Runner._finish_ok)["verified"] == typing.Optional[l3.Verification]
-    assert typing.get_type_hints(runner.Runner._verify_after_lookup)["return"] == typing.Optional[l3.Verification]
-    assert typing.get_type_hints(runner.Runner._commit_done)["resolved"] == typing.Optional[str]
-    assert typing.get_type_hints(runner.current_call)["return"] == typing.Optional[runner.Call]
-    assert typing.get_type_hints(runner.run_until_idle)["adapters"] == typing.Optional[dict[str, typing.Any]]
-    assert typing.get_type_hints(runner.run_until_idle)["db_path"] == typing.Optional[str]
-    assert typing.get_type_hints(runner.Step)["node_id"] == typing.Optional[str]
-    ret = typing.get_type_hints(runner.Runner._reserve)["return"]
+    assert typing.get_type_hints(rn.Runner._claim)["return"] == typing.Optional[rn.Step]
+    assert typing.get_type_hints(rn.Runner._parse_pause)["text"] == typing.Optional[str]
+    assert typing.get_type_hints(rn.Runner._mission_state)["report"] == typing.Optional[l3.MissionReport]
+    assert typing.get_type_hints(rn.Runner._mission_state)["pause_code"] == typing.Optional[str]
+    assert typing.get_type_hints(rn.Runner._mission_state)["reason"] == typing.Optional[str]
+    assert typing.get_type_hints(rn.Runner._finish_ok)["verified"] == typing.Optional[l3.Verification]
+    assert typing.get_type_hints(rn.Runner._verify_after_lookup)["return"] == typing.Optional[l3.Verification]
+    assert typing.get_type_hints(rn.Runner._commit_done)["resolved"] == typing.Optional[str]
+    assert typing.get_type_hints(rn.current_call)["return"] == typing.Optional[rn.Call]
+    assert typing.get_type_hints(rn.run_until_idle)["adapters"] == typing.Optional[dict[str, typing.Any]]
+    assert typing.get_type_hints(rn.run_until_idle)["db_path"] == typing.Optional[str]
+    assert typing.get_type_hints(rn.Step)["node_id"] == typing.Optional[str]
+    ret = typing.get_type_hints(rn.Runner._reserve)["return"]
     assert type(None) in typing.get_args(ret) and dict in typing.get_args(ret) or dict[str, int] in typing.get_args(ret)
-    ctx = typing.get_type_hints(runner)["_CURRENT"]
+    ctx = typing.get_type_hints(rn)["_CURRENT"]
     assert type(None) in typing.get_args(typing.get_args(ctx)[0])
 
 
@@ -66,58 +72,58 @@ def _kinds(fn):
     return {n: p.kind for n, p in inspect.signature(fn).parameters.items()}
 
 
-def test_signatures_keep_their_keyword_only_markers_and_defaults():
+def test_signatures_keep_their_keyword_only_markers_and_defaults(rn):
     K, P = inspect.Parameter.KEYWORD_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD
-    init = inspect.signature(runner.Runner.__init__).parameters
+    init = inspect.signature(rn.Runner.__init__).parameters
     assert init["registry"].kind is P
     assert all(init[n].kind is K for n in ("adapters", "lease_ms", "pause_at", "max_wall_s", "max_acts", "until_idle",
                                            "db_path", "require_contract"))
     assert (init["adapters"].default, init["lease_ms"].default, init["pause_at"].default, init["max_wall_s"].default,
             init["max_acts"].default, init["until_idle"].default, init["db_path"].default,
             init["require_contract"].default) == (None, None, None, None, 3, True, None, False)
-    ms = inspect.signature(runner.Runner._mission_state).parameters
+    ms = inspect.signature(rn.Runner._mission_state).parameters
     assert [ms[n].kind for n in ("mission_id", "frm", "to")] == [P, P, P]
     assert all(ms[n].kind is K for n in ("pause_code", "reason", "started", "report"))
     assert (ms["pause_code"].default, ms["reason"].default, ms["started"].default, ms["report"].default) == (
         None, None, False, None)
-    fail = inspect.signature(runner.Runner._fail).parameters
+    fail = inspect.signature(rn.Runner._fail).parameters
     assert fail["reason"].kind is P and fail["undo_attempt"].kind is K and fail["undo_attempt"].default is False
-    ch = inspect.signature(runner.Runner._close_hold).parameters
+    ch = inspect.signature(rn.Runner._close_hold).parameters
     assert ch["took_s"].default == 0.0 and type(ch["took_s"].default) is float
-    cd = inspect.signature(runner.Runner._commit_done).parameters
+    cd = inspect.signature(rn.Runner._commit_done).parameters
     assert cd["resolved"].default is None
-    fo = inspect.signature(runner.Runner._finish_ok).parameters
+    fo = inspect.signature(rn.Runner._finish_ok).parameters
     assert fo["verified"].default is None
-    sj = inspect.signature(runner.safe_json).parameters
+    sj = inspect.signature(rn.safe_json).parameters
     assert sj["depth"].default == 0 and type(sj["depth"].default) is int
-    rui = inspect.signature(runner.run_until_idle).parameters
+    rui = inspect.signature(rn.run_until_idle).parameters
     assert rui["registry"].kind is P
     assert all(rui[n].kind is K for n in ("max_wall_s", "adapters", "db_path", "require_contract"))
     assert (rui["max_wall_s"].default, rui["adapters"].default, rui["db_path"].default,
             rui["require_contract"].default) == (120.0, None, None, False)
-    assert isinstance(inspect.getattr_static(runner.Runner, "_parse_pause"), staticmethod)
-    assert isinstance(inspect.getattr_static(runner.Runner, "_movable"), staticmethod)
+    assert isinstance(inspect.getattr_static(rn.Runner, "_parse_pause"), staticmethod)
+    assert isinstance(inspect.getattr_static(rn.Runner, "_movable"), staticmethod)
 
 
-def test_the_small_records():
-    step = runner.Step(id=1, mission_id="m", seq=0, node_id=None, capability="c", input={}, idem_key="k", fence=2,
+def test_the_small_records(rn):
+    step = rn.Step(id=1, mission_id="m", seq=0, node_id=None, capability="c", input={}, idem_key="k", fence=2,
                        attempt=3, brain=None)
-    assert dataclasses.is_dataclass(runner.Step) and dataclasses.is_dataclass(runner.Call)
+    assert dataclasses.is_dataclass(rn.Step) and dataclasses.is_dataclass(rn.Call)
     assert step.model is None and step.personal is True
-    assert step.policy.approved is False and step.policy is not runner.Step(
+    assert step.policy.approved is False and step.policy is not rn.Step(
         id=2, mission_id="m", seq=0, node_id=None, capability="c", input={}, idem_key="k", fence=0, attempt=0,
         brain=None).policy
-    call = runner.Call(idem_key="k")
+    call = rn.Call(idem_key="k")
     assert (call.idem_key, call.raised, call.not_sent) == ("k", None, False)
-    err = runner.Fenced(step)
+    err = rn.Fenced(step)
     assert str(err) == "step 1 fenced at fence 2" and err.step is step and isinstance(err, Exception)
-    assert issubclass(runner.RunnerLocked, RuntimeError)
-    assert runner.current_call() is None
-    token = runner._CURRENT.set(call)
+    assert issubclass(rn.RunnerLocked, RuntimeError)
+    assert rn.current_call() is None
+    token = rn._CURRENT.set(call)
     try:
-        assert runner.current_call() is call
+        assert rn.current_call() is call
     finally:
-        runner._CURRENT.reset(token)
+        rn._CURRENT.reset(token)
 
 
 # ================================================================ adapter_tool, _noting_raises, lookup_dict

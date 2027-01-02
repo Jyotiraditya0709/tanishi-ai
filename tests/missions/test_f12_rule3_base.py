@@ -5,7 +5,7 @@ tanishi.core_state.events, tanishi.capabilities, tanishi.capabilities.core, tani
 
 No process, no sleep: a temp Core State file, a connection that lies about its PRAGMAs, and plain calls.
 """
-# ruff: noqa: UP045  (the annotations under test are written Optional[...] here to compare with the source)
+# ruff: noqa: UP045, F811  (the annotations under test are written Optional[...] here to compare with the source)
 import importlib
 import importlib.util
 import inspect
@@ -15,7 +15,7 @@ import sqlite3
 import typing
 
 import pytest
-from f12_rule3_kit import Pragmas, resolve_all
+from f12_rule3_kit import Pragmas, fresh, resolve_all  # noqa: F401
 
 from tanishi.core_state import db, events, l3
 
@@ -24,6 +24,7 @@ store = importlib.import_module("tanishi.missions.store")
 create = importlib.import_module("tanishi.missions.create")
 caps_core = importlib.import_module("tanishi.capabilities.core")
 missions_pkg = importlib.import_module("tanishi.missions")
+_create, _store, _events, _caps_core, _db = create, store, events, caps_core, db
 
 
 @pytest.fixture(autouse=True)
@@ -47,12 +48,13 @@ def _rows(sql, *a):
 
 
 @pytest.mark.parametrize("module", [safety, store, create, db, events, caps_core, missions_pkg])
-def test_every_annotation_in_the_module_resolves(module):
-    hints = resolve_all(module)
+def test_every_annotation_in_the_module_resolves(module, fresh):
+    hints = resolve_all(fresh(module))
     assert hints["<module>"] is not None
 
 
-def test_a_few_annotations_are_the_unions_written():
+def test_a_few_annotations_are_the_unions_written(fresh):
+    create, store, events, caps_core = (fresh(m) for m in (_create, _store, _events, _caps_core))
     assert typing.get_type_hints(create.create_mission)["conn"] == typing.Optional[sqlite3.Connection]
     assert typing.get_type_hints(create.create_mission)["deadline_at"] == typing.Optional[str]
     assert typing.get_type_hints(create.create_mission)["done_check"] == typing.Optional[l3.DoneCheck]
@@ -66,7 +68,8 @@ def test_a_few_annotations_are_the_unions_written():
     assert type(None) in typing.get_args(typing.get_args(hook)[0])
 
 
-def test_keyword_only_markers_and_defaults_are_kept():
+def test_keyword_only_markers_and_defaults_are_kept(fresh):
+    create, store, db = (fresh(m) for m in (_create, _store, _db))
     p = inspect.signature(create.create_mission).parameters
     assert [n for n, v in p.items() if v.kind is inspect.Parameter.KEYWORD_ONLY] == [
         "caps", "origin", "owner", "done_check", "proposal_id", "deadline_at", "conn"]
@@ -93,9 +96,11 @@ def test_which_sqlite_is_fixed(version, fixed):
     assert safety.sqlite_is_fixed(version) is fixed
 
 
-def test_the_constants_are_exactly_the_published_ones():
-    assert safety.MIN_FIXED == (3, 51, 3)
-    assert safety.BACKPORTED == frozenset({(3, 44, 6), (3, 50, 7)})
+def test_the_constants_are_exactly_the_published_ones(fresh):
+    copy = fresh(safety)
+    assert copy.MIN_FIXED == (3, 51, 3)
+    assert copy.BACKPORTED == frozenset({(3, 44, 6), (3, 50, 7)})
+    assert copy.sqlite_is_fixed((3, 51, 3)) and not copy.sqlite_is_fixed((3, 51, 2)) and copy.sqlite_is_fixed((3, 50, 7))
 
 
 def test_version_tuple_uses_the_first_three_of_the_module_info(monkeypatch):
@@ -711,3 +716,30 @@ def test_before_verify_resets_and_does_not_swallow_an_exception():
     assert caps_core._before_verify.name == "tanishi_before_verify"
     assert inspect.isgeneratorfunction(inspect.unwrap(caps_core.before_verify))
     assert hasattr(caps_core.before_verify(hook), "__enter__")
+
+
+def test_a_fresh_copy_of_the_hook_module_behaves_like_the_original(fresh):
+    core = fresh(caps_core)
+    assert core._before_verify.get() is None and core._before_verify.name == "tanishi_before_verify"
+
+    def hook():
+        return None
+
+    with core.before_verify(hook):
+        assert core._before_verify.get() is hook
+    assert core._before_verify.get() is None
+    assert hasattr(core.before_verify(hook), "__enter__") and hasattr(core.mission_scope("m"), "__enter__")
+
+
+def test_a_fresh_copy_of_the_store_and_create_modules(fresh, tmp_path):
+    fresh_store = fresh(store)
+    assert fresh_store.ACTOR == "l3.f12"
+    conn = fresh_store.connect(str(tmp_path / "f.db"))
+    try:
+        assert conn.isolation_level is None and conn.execute("PRAGMA fullfsync").fetchone()[0] == 1
+    finally:
+        conn.close()
+    fresh_create = fresh(create)
+    assert fresh_create.CAP_RESOURCES == ("seconds", "tokens", "usd", "attempts")
+    assert fresh_create.OPTIONAL_CAPS == ("brain_calls",)
+    assert fresh_create._check_caps(CAPS)["usd"] == 1.0
