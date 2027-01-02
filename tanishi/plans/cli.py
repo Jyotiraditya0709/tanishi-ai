@@ -14,7 +14,11 @@ USAGE_ERROR = 2
 
 
 def _parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="python -m tanishi.plans", description="Objectives become plans.")
+    p = argparse.ArgumentParser(
+        prog="python -m tanishi.plans", description="Objectives become plans.",
+        epilog="Objective file keys: title, detail, deadline, commitment, parent_goal_id, origin, personal. An objective is "
+               "personal (planned by a local model only) unless the file says \"personal\": false, or its origin is "
+               "heldout. Only a non-personal objective may go to the Claude plan brain (TANISHI_PLAN_BRAIN=claude).")
     sub = p.add_subparsers(dest="command", required=True)
     pur = sub.add_parser("pursue", help="store an objective, plan it and run it until it ends")
     pur.add_argument("--objective", required=True, metavar="FILE", help="the objective, a JSON file")
@@ -63,7 +67,9 @@ def _inform(objective_id: str, text: str) -> int:
     if obj["state"] in ("succeeded", "failed", "cancelled"):
         print(f"objective {objective_id} has ended ({obj['state']})", file=sys.stderr)
         return 1
-    events.emit("plan_information", {"mission_id": objective_id, "text": text}, actor=store.ACTOR, session_id=objective_id)
+    ref = store.save_information(objective_id, text)  # the owner's words stay in a private file, never in an event
+    events.emit("plan_information", {"mission_id": objective_id, "ref": ref, "chars": len(text)},
+                actor=store.ACTOR, session_id=objective_id)
     events.emit("intervention", {"kind": "message", "channel": "cli", "mission_id": objective_id,
                                  "detail": "information given to a running objective"},
                 actor=store.ACTOR, session_id=objective_id)

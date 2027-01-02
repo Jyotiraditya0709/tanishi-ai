@@ -124,7 +124,7 @@ class PlanRunner(Runner):
         except ValueError:  # not the main thread
             pass
         try:
-            self.planner = self.planner or brains.select(bool(spec.get("personal", False)))
+            self.planner = self.planner or brains.select(store.personal_default(spec))
             mid = store.create_objective(self.conn, spec)
             print(json.dumps({"objective_id": mid, "mission_id": mid}), flush=True)
             return self._work(mid)
@@ -172,8 +172,10 @@ class PlanRunner(Runner):
         assert obj is not None
         self.obj = obj
         self.catalog = catalog(self.registry, personal_ok=self.planner.name != l3.CLAUDE_PLAN)
+        self.readonly = {n for n, e in self.registry.contracts.items() if e.contract.idempotency == l3.Idempotency.PURE}
         self.keys, self.projects = store.load_keys(self.conn, mid)
         self.handled = store.handled_refs(self.conn, mid)
+        self.replans = len(self.handled)  # the cap holds across resumes
         if not self.keys:
             code = self._first_plan(mid)
             if code is not None:
@@ -215,7 +217,8 @@ class PlanRunner(Runner):
                 problems = [f"the previous answer could not be used: {exc}"]
                 continue
             problems = validate.problems(reply, mode="plan", catalog={c["name"] for c in self.catalog},
-                                         deadline=self.obj["deadline"])
+                                         deadline=self.obj["deadline"],
+                                         readonly=self.readonly)
             if not problems:
                 self.keys, self.projects = store.write_plan(self.conn, mid, reply, self.planner.name)
                 return None
@@ -231,6 +234,7 @@ class PlanRunner(Runner):
             self._pump()
             if self._paused:
                 return EXIT_PAUSED
+            self._apply_pending_drops(mid)
             trigger = self._next_trigger(mid) if self.replans < MAX_REPLANS else None
             if trigger is not None:
                 self._replan(mid, *trigger)
@@ -258,6 +262,12 @@ class PlanRunner(Runner):
                                     "every task is done or dropped and the objective is not met")
 
     # ------------------------------------------------------------------ triggers and replanning
+
+    def _apply_pending_drops(self, mid: str) -> None:
+        """A drop asked for while its task ran happens once the task is no longer running."""
+        for node, reason in store.pending_drops(self.conn, mid).items():
+            if node not in self.inflight:
+                store.drop_now(self.conn, mid, node, reason)
 
     def _next_trigger(self, mid: str) -> tuple[dict[str, Any], str] | None:
         for eid, text in store.information(self.conn, mid):
@@ -288,7 +298,8 @@ class PlanRunner(Runner):
                 continue
             problems = validate.problems(
                 reply, mode="replan", catalog={c["name"] for c in self.catalog}, deadline=self.obj["deadline"],
-                known_deps=store.known_deps(self.conn, self.keys), known_projects=set(self.projects))
+                known_deps=store.known_deps(self.conn, self.keys), known_projects=set(self.projects),
+                readonly=self.readonly)
             if problems:
                 continue
             done = store.apply_replan(self.conn, mid, reply, keys=self.keys, projects=self.projects,
@@ -316,7 +327,7 @@ class PlanRunner(Runner):
     SELECT s.id FROM plan_nodes n JOIN mission_steps s ON s.node_id = n.goal_id
      WHERE n.mission_id = ? AND n.kind = 'task' AND n.state = 'planned' AND s.state IN ('ready', 'claimed')
        AND NOT EXISTS (SELECT 1 FROM plan_deps d JOIN plan_nodes p ON p.goal_id = d.depends_on
-                        WHERE d.node_id = n.goal_id AND p.state NOT IN ('done', 'dropped'))
+                        WHERE d.node_id = n.goal_id AND p.state <> 'done')
      ORDER BY s.seq"""
 
     def _ready(self, mid: str) -> list[int]:
@@ -380,7 +391,9 @@ class PlanRunner(Runner):
             return False, {"status": str(res.status), "failure_kind": res.failure_kind}
         out = _as_dict(res.output)
         expect = spec.get("expect") or {}
-        wrong = {k: out.get(k) for k, v in expect.items() if out.get(k) != v}
+        if not expect:
+            return False, {"status": "ok", "unexpected": "the done-check expects nothing"}
+        wrong = {k: out.get(k, "<missing>") for k, v in expect.items() if k not in out or out[k] != v}
         return not wrong, {"status": "ok", "unexpected": wrong} if wrong else {"status": "ok"}
 
     async def _act_and_check(self, step: Step, spec: dict[str, Any]) -> Outcome:
