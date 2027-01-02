@@ -197,3 +197,23 @@ def test_history_refuses_a_branch_that_deleted_a_receipt_it_forked_with(repo):
     a3 = json.dumps({"entry": "FX1", "attempt": 3})
     hist = verify_mod._history(repo, store, base, head2, loose, a3.encode(), json.loads(a3), "FX1")
     assert [name for name, _raw, _p in hist][-1] == str(loose) and len(hist) == 3
+
+
+def test_code_after_candidate_decisions_without_git(tmp_path, monkeypatch):
+    changes = {"c1": [b"rehearsal/t1/config.json"], "c2": [b"rehearsal/t1/config.json"],
+               "c3": [b"rehearsal/t1/transcript.jsonl"], "c4": [b"rehearsal/t1/config.json", b"app.py"],
+               "c5": [b"rehearsal/t2/config.json"], "c6": [b"rehearsal/t1/receipts/a.json"]}
+    monkeypatch.setattr(verify_mod, "commits_between", lambda root, a, b: list(changes))
+    monkeypatch.setattr(verify_mod, "paths_changed_by", lambda root, c: list(changes[c]))
+    (tmp_path / SIB).mkdir(parents=True)
+    (tmp_path / SIB / "r.json").write_text(json.dumps({"candidate": {"commit": "c1"}}))  # c1 is the turn's own
+    problems = verify_mod._code_after_candidate(tmp_path, "base", "head", SIB)
+    assert [p.split()[1] for p in problems] == ["c2", "c4", "c5"]
+    assert problems[0].endswith(f"changes {TURN}/config.json; an accepted receipt covers only its candidate's code, "
+                                "so only receipts may follow it (and, for a rehearsal, its own turn's record)")
+    assert " changes app.py, rehearsal/t1/config.json;" in problems[1]
+    assert " changes rehearsal/t2/config.json;" in problems[2]
+    # no rehearsal folder: config.json is no different from any other file, nothing is special about c1
+    plain = verify_mod._code_after_candidate(tmp_path, "base", "head", None)
+    assert [p.split()[1] for p in plain] == ["c1", "c2", "c3", "c4", "c5", "c6"]
+    assert "(and, for a rehearsal" not in plain[0]
