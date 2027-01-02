@@ -99,9 +99,6 @@ def create_mission(objective: str, steps: list[dict[str, Any]], *, caps: dict[st
     if not isinstance(objective, str) or not objective.strip():
         raise ValueError("objective must be a non-empty string")
     plan, graph = _normalise(steps)
-    if caps is None and any(k in x for x in steps for k in ("name", "retries", "estimate", "timeout_s")):
-        # a plan written with F13's keys states its limits; leaving them out is a mistake, not a choice
-        raise TypeError("caps are required: a mission needs caps on seconds, tokens, usd and attempts")
     cap_values = _check_caps(caps) if caps is not None else dict(DEFAULT_CAPS)  # D55: every mission has caps
     origin_v, owner_v = l3.MissionOrigin(origin), l3.Owner(owner)
     mission_id = uuid.uuid4().hex

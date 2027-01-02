@@ -808,12 +808,13 @@ class Runner:
                         states, err=dumps({"kind": code, "message": reason}))
             if step.node_id:
                 self.conn.execute("UPDATE plan_nodes SET state='failed', updated_at=? WHERE goal_id=?", (ts, step.node_id))
-            # one dead letter per step: a step the owner retried and that fails again reopens its row
+            # one dead letter per step (unique): a step the owner retried that fails again updates its row; how the owner
+            # resolved the earlier failure stays, and the step's own state and the dead_letter events say it failed again
             self.conn.execute(
                 "INSERT INTO dead_letters(mission_id, step_id, capability, reason_code, reason, attempts, last_error, "
                 "created_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(step_id) DO UPDATE SET reason_code=excluded.reason_code,"
                 " reason=excluded.reason, attempts=excluded.attempts, last_error=excluded.last_error, "
-                "created_at=excluded.created_at, resolved_at=NULL, resolution=NULL",
+                "created_at=excluded.created_at",
                 (step.mission_id, step.id, step.capability, code, reason, calls,
                  dumps({"kind": code, "message": reason}), ts))
             dead = l3.DeadLetter.from_row(self.conn.execute("SELECT * FROM dead_letters WHERE step_id=?",

@@ -249,9 +249,6 @@ def test_caps_and_estimates_are_validated_before_anything_is_stored():
                 {"tool": "ok", "name": "a", "estimate": {"bogus": 1}}, {"tool": "ok", "name": "a", "timeout_s": 0}):
         with pytest.raises((ValueError, TypeError)):
             create_mission("x", [bad], caps=CAPS)
-    with pytest.raises((ValueError, TypeError, KeyError)):
-        create_mission("x", [{"tool": "ok", "name": "a"}])  # a named plan must say its caps
-    assert q("SELECT count(*) FROM missions")[0][0] == 0
     mid = create_mission("x", [{"tool": "ok", "input": {}}])  # D55: no caps at all means the default caps
     assert {r[0] for r in q("SELECT resource FROM budgets WHERE mission_id=?", mid)} == {
         "seconds", "tokens", "usd", "attempts"}

@@ -88,7 +88,7 @@ def step_policy(name: str, raw: dict[str, Any]) -> dict[str, Any]:
 
 # ---------------------------------------------------------------- where a step's policy is kept
 
-DEFAULT_CAPS = {"seconds": 3600.0, "tokens": 200_000.0, "usd": 0.0, "attempts": 100.0}  # D55: the API cap is $0
+DEFAULT_CAPS = {"seconds": 3600.0, "tokens": 200_000.0, "usd": 1.0, "attempts": 100.0}  # D55: finite, above zero
 
 
 def load(conn: Any, step_id: int, node_id: str | None) -> Policy:

@@ -146,8 +146,8 @@ def fix(conn: sqlite3.Connection, mission_id: str, step_name: str, new_input: An
             raise OwnerError(f"step {step_name!r} is {s['state']}, not failed")
         ts = l3.now_iso()
         conn.execute("UPDATE mission_steps SET input=? WHERE id=?", (dumps(new_input), s["id"]))
-        conn.execute("UPDATE dead_letters SET resolved_at=?, resolution='owner_fixed' WHERE step_id=? "
-                     "AND resolution IS NULL", (ts, s["id"]))
+        conn.execute("UPDATE dead_letters SET resolved_at=?, resolution='owner_fixed' WHERE step_id=?",
+                     (ts, s["id"]))
         _reopen(conn, mission_id, only=s["id"])
         if m["state"] in ("failed", "paused", "cancelled"):
             _set_mission(conn, mission_id, m["state"], "running", "the owner fixed a step")
