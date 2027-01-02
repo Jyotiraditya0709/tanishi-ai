@@ -134,6 +134,7 @@ class Ctx:
         return self.page
 
     async def close(self):
+        await asyncio.sleep(0)  # a real close waits on the browser: a cancel meant for the caller lands here
         self.closed = True
         if self.close_error:
             raise self.close_error
@@ -149,6 +150,7 @@ class PW:
         return self.ctx
 
     async def stop(self):
+        await asyncio.sleep(0)
         self.stopped = True
         if self.stop_error:
             raise self.stop_error
@@ -1132,3 +1134,146 @@ def test_exit_closes_every_live_session_and_survives_one_that_will_not(monkeypat
     monkeypatch.setattr(session, "_LIVE", [S("a", bad=True), S("b"), S("c")])
     session._close_all()
     assert closed == ["a", "b", "c"]
+
+
+# ---------------------------------------------------------------------------------------------- the last boundaries
+
+def test_only_our_profiles_older_than_a_day_are_pruned_to_the_second(tmp_path, monkeypatch):
+    now = 2_000_000_000.0
+    monkeypatch.setattr(session, "time", types.SimpleNamespace(time=lambda: now, monotonic=time.monotonic))
+    ages = {"profile-a": 86_400.5, "profile-b": 86_400.0, "profile-c": 86_399.5}
+    for name, age in ages.items():
+        d = tmp_path / name
+        d.mkdir()
+        os.utime(d, (now - age, now - age))
+    BrowserSession._prune(tmp_path)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["profile-b", "profile-c"]
+
+
+def test_pruning_skips_a_profile_that_cannot_be_read_and_goes_on(tmp_path):
+    class Bad:
+        def is_dir(self):
+            raise OSError("vanished")
+
+    class Base:
+        def glob(self, pattern):
+            assert pattern == "profile-*"
+            return [Bad()]
+
+    BrowserSession._prune(Base())
+
+
+def test_a_dialog_that_cannot_be_dismissed_is_ignored():
+    class D:
+        async def dismiss(self):
+            raise RuntimeError("already gone")
+
+    run(BrowserSession._dismiss(D()))
+
+
+def test_the_launch_waits_five_seconds_for_the_thread_and_the_first_page_is_the_one_used(playwright, tmp_path,
+                                                                                        monkeypatch, clock):
+    monkeypatch.setattr(session, "cloud_block_reason", lambda config=None: "")
+    monkeypatch.setenv("TANISHI_HOME", str(tmp_path))
+    first, second = Page(), Page()
+    playwright.ctx.pages = [first, second]
+    s = BrowserSession([ORIGIN])
+    run_ = []
+
+    class Ready:
+        def __init__(self):
+            self.real = threading.Event()
+
+        def set(self):
+            self.real.set()
+
+        def wait(self, timeout=None):
+            run_.append(timeout)
+            return self.real.wait(5)
+
+    s._ready = Ready()
+    s._start_thread()
+    assert run_ == [5]
+    s.close()
+
+    async def go():
+        await s._ensure()
+        assert s._page is first
+        await s._teardown()
+
+    run(go())
+
+
+def _live_session():
+    s = BrowserSession([ORIGIN])
+    s._start_thread()
+    return s
+
+
+def test_close_gives_the_teardown_twelve_seconds_and_the_thread_three_to_stop(clock):
+    s = _live_session()
+    seen = {}
+    real_submit, real_thread = asyncio.run_coroutine_threadsafe, s._thread
+
+    class Fut:
+        def __init__(self, f):
+            self.f = f
+
+        def result(self, timeout=None):
+            seen["result"] = timeout
+            return self.f.result(5)
+
+    class Thr:
+        def is_alive(self):
+            return real_thread.is_alive()
+
+        def join(self, timeout=None):
+            seen["join"] = timeout
+            real_thread.join(5)
+
+    orig = asyncio.run_coroutine_threadsafe
+    asyncio.run_coroutine_threadsafe = lambda c, loop: Fut(real_submit(c, loop))
+    s._thread = Thr()
+    try:
+        s.close()
+    finally:
+        asyncio.run_coroutine_threadsafe = orig
+    assert seen == {"result": 12, "join": 3} and s._thread is None and s._loop is None
+    assert not real_thread.is_alive()
+
+
+def test_a_teardown_that_fails_does_not_stop_close_from_stopping_the_thread(clock):
+    s = _live_session()
+    thread = s._thread
+
+    async def boom():
+        raise RuntimeError("teardown failed")
+
+    s._teardown = boom
+    s.close()
+    assert not thread.is_alive() and s._thread is None and s not in session._LIVE
+
+
+def test_close_does_nothing_when_the_loop_or_the_thread_is_missing_or_dead(clock):
+    s = BrowserSession([ORIGIN])
+    alive = types.SimpleNamespace(is_alive=lambda: True, join=lambda t: pytest.fail("joined"))
+    dead = types.SimpleNamespace(is_alive=lambda: False, join=lambda t: pytest.fail("joined"))
+    loop = asyncio.new_event_loop()
+    try:
+        for lp, th in ((None, alive), (loop, None), (loop, dead), (None, None), (None, dead)):
+            s._loop, s._thread = lp, th
+            s.close()
+            assert s._loop is lp and s._thread is th  # untouched: there was nothing to stop
+    finally:
+        loop.close()
+        s._loop = s._thread = None
+
+
+def test_an_old_profile_is_removed_even_if_some_of_it_cannot_be_deleted(tmp_path, monkeypatch):
+    old = tmp_path / "profile-old"
+    old.mkdir()
+    os.utime(old, (time.time() - 3 * 86_400,) * 2)
+    calls = []
+    monkeypatch.setattr(session.shutil, "rmtree", lambda p, **kw: calls.append((p, kw)))
+    BrowserSession._prune(tmp_path)
+    assert calls == [(old, {"ignore_errors": True})]
