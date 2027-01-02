@@ -167,8 +167,11 @@ def public_why(why: dict[str, Any]) -> dict[str, Any]:
 
 
 def _add(conn: sqlite3.Connection, mission: sqlite3.Row, reply: dict[str, Any], version: int, proj_keys: dict[str, str],
-         now: str) -> tuple[dict[str, str], dict[str, str]]:
-    """Insert the reply's new projects and tasks (goals row, plan node, step). Returns (new tasks, new projects)."""
+         now: str, brain: str | None = None, model: str | None = None) -> tuple[dict[str, str], dict[str, str]]:
+    """Insert the reply's new projects and tasks (goals row, plan node, step). Returns (new tasks, new projects).
+
+    Each step records the brain that chose it and its arguments (L3-shared section 13), with its model. A step on a
+    personal contract never names the Claude plan brain (the table refuses it, and that brain is never offered one)."""
     from tanishi.capabilities import contract_for
 
     mid, root = mission["id"], mission["goal_id"]
@@ -196,13 +199,74 @@ def _add(conn: sqlite3.Connection, mission: sqlite3.Row, reply: dict[str, Any], 
                      "plan_version, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
                      (gid, mid, "task", t["capability"], dumps(check), "planned", t.get("deadline"), version, now, now))
         c = contract_for(t["capability"])
+        personal = c.personal if c else True
+        step_brain = None if (brain == l3.CLAUDE_PLAN and personal) else brain
         l3.insert(conn, l3.MissionStep(
             mission_id=mid, seq=seq, node_id=gid, capability=t["capability"], input=t.get("args") or {},
             idem_key=uuid.uuid4().hex, created_at=now, updated_at=now,
-            contract_version=c.version if c else None, personal=c.personal if c else True))
+            contract_version=c.version if c else None, personal=personal, brain=step_brain,
+            model=model if step_brain else None))
         seq += 1
         new_tasks[t["key"]] = gid
     return new_tasks, new_projects
+
+
+_KEY_KIND = "step_key_inherited"
+_NOT_THE_EFFECT = ("lookup_query", "match", "listing_url")
+
+
+def effective_key(conn: sqlite3.Connection, idem_key: str) -> str:
+    """The key an effect is sent and remembered under. A task that replaces one whose act happened but did not verify
+    (or whose outcome stayed unknown) keeps the first task's key, so a service that honours it applies the effect once."""
+    row = conn.execute("SELECT payload FROM events WHERE kind=? AND json_extract(payload, '$.step_key')=? "
+                       "ORDER BY id DESC LIMIT 1", (_KEY_KIND, idem_key)).fetchone()
+    return json.loads(row[0])["inherits"] if row else idem_key
+
+
+def _same_effect(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    return ({k: v for k, v in (a or {}).items() if k not in _NOT_THE_EFFECT}
+            == {k: v for k, v in (b or {}).items() if k not in _NOT_THE_EFFECT})
+
+
+def _inherit_keys(conn: sqlite3.Connection, mid: str, replaced: dict[str, str], add: list[dict[str, Any]],
+                  new_tasks: dict[str, str]) -> None:
+    """Record, for each replacement of a failed task that may have acted, the key the first task acted under."""
+    from tanishi.capabilities import contract_for
+
+    for old, key in replaced.items():
+        new = new_tasks.get(key)
+        t = next((x for x in add if x["key"] == key), None)
+        old_step = conn.execute("SELECT idem_key, capability, input, state, error FROM mission_steps WHERE node_id=? "
+                                "ORDER BY id DESC LIMIT 1", (old,)).fetchone()
+        new_step = conn.execute("SELECT idem_key FROM mission_steps WHERE node_id=?", (new,)).fetchone() if new else None
+        if not (t and old_step and new_step) or old_step["state"] != "failed" or old_step["capability"] != t["capability"]:
+            continue
+        c = contract_for(t["capability"])
+        if c is None or c.idempotency == l3.Idempotency.PURE:
+            continue
+        try:
+            kind = json.loads(old_step["error"] or "{}").get("kind")
+        except ValueError:
+            kind = None
+        if kind not in ("verify_failed", "retries_exhausted") or not _same_effect(json.loads(old_step["input"]),
+                                                                                  t.get("args") or {}):
+            continue
+        ev(conn, _KEY_KIND, {"mission_id": mid, "step_key": new_step["idem_key"],
+                             "inherits": effective_key(conn, old_step["idem_key"])}, mid)
+
+
+def _was_denied(conn: sqlite3.Connection, mid: str, capability: str, args: dict[str, Any]) -> bool:
+    """Did the Warden already refuse a call of this mission with this capability and these very arguments?"""
+    want = dumps(args)
+    for r in conn.execute("SELECT input, error FROM mission_steps WHERE mission_id=? AND capability=? AND state='failed'",
+                          (mid, capability)):
+        try:
+            denied = json.loads(r["error"] or "{}").get("kind") == "warden_denied"
+            if denied and dumps(json.loads(r["input"])) == want:
+                return True
+        except ValueError:
+            continue
+    return False
 
 
 def _link(conn: sqlite3.Connection, tasks: list[dict[str, Any]], new_tasks: dict[str, str], keys: dict[str, str]) -> None:
@@ -214,12 +278,13 @@ def _link(conn: sqlite3.Connection, tasks: list[dict[str, Any]], new_tasks: dict
                              (new_tasks[t["key"]], dep))
 
 
-def write_plan(conn: sqlite3.Connection, mid: str, reply: dict[str, Any], brain: str | None) -> tuple[dict[str, str], dict[str, str]]:
+def write_plan(conn: sqlite3.Connection, mid: str, reply: dict[str, Any], brain: str | None,
+               model: str | None = None) -> tuple[dict[str, str], dict[str, str]]:
     """Store the first plan. The objective's done-check is stored in the same transaction, before any act can start."""
     now = l3.now_iso()
     with tx(conn):
         mission = conn.execute("SELECT * FROM missions WHERE id=?", (mid,)).fetchone()
-        tasks, projects = _add(conn, mission, reply, 1, {}, now)
+        tasks, projects = _add(conn, mission, reply, 1, {}, now, brain, model)
         _link(conn, reply["tasks"], tasks, {})
         conn.execute("UPDATE missions SET done_check=?, plan_version=1, updated_at=? WHERE id=?",
                      (dumps({"kind": "capability", "spec": reply["objective_check"], "written_at": now}), now, mid))
@@ -281,7 +346,8 @@ def pending_drops(conn: sqlite3.Connection, mid: str) -> dict[str, str]:
 
 
 def apply_replan(conn: sqlite3.Connection, mid: str, reply: dict[str, Any], *, keys: dict[str, str],
-                 projects: dict[str, str], brain: str | None, why: dict[str, Any], ref: str) -> dict[str, Any]:
+                 projects: dict[str, str], brain: str | None, why: dict[str, Any], ref: str,
+                 model: str | None = None) -> dict[str, Any]:
     """Apply a valid replan reply in one transaction and mark its trigger handled.
 
     A new key is added. The key of a task that is `planned` or `failed` is replaced: a planned node is dropped with a
@@ -307,6 +373,9 @@ def apply_replan(conn: sqlite3.Connection, mid: str, reply: dict[str, Any], *, k
                 if same:
                     continue
                 replaced[old] = t["key"]
+            if _was_denied(conn, mid, t["capability"], t.get("args") or {}):
+                replaced.pop(old, None)  # the Warden already refused this very call: it is not sent again
+                continue
             add.append(t)
         dropped: list[str] = []
         requested: list[str] = []
@@ -323,9 +392,10 @@ def apply_replan(conn: sqlite3.Connection, mid: str, reply: dict[str, Any], *, k
         for old in replaced:
             if old not in dropped and conn.execute("SELECT state FROM plan_nodes WHERE goal_id=?", (old,)).fetchone()[0] == "planned":
                 _drop(conn, mid, old, f"replaced by the plan of version {to}", now, dropped)
-        new_tasks, new_projects = _add(conn, mission, {**reply, "tasks": add}, to, projects, now)
+        new_tasks, new_projects = _add(conn, mission, {**reply, "tasks": add}, to, projects, now, brain, model)
         merged = {**keys, **new_tasks}
         _link(conn, add, new_tasks, merged)
+        _inherit_keys(conn, mid, replaced, add, new_tasks)
         for old, key in replaced.items():  # what waited for the old node now waits for its replacement
             new = new_tasks[key]
             conn.execute("UPDATE OR IGNORE plan_deps SET depends_on=? WHERE depends_on=? AND node_id IN "
@@ -376,10 +446,32 @@ def snapshot(conn: sqlite3.Connection, mid: str, keys: dict[str, str]) -> dict[s
                 "args": f["args"], "done_check": f["done_check"], "depends_on": f["depends_on"]}
         if f["state"] == "failed":
             item["error"] = failure_text(conn, node)
+        if f["state"] == "done":
+            result = task_result(conn, node)
+            if result is not None:
+                item["result"] = result
         if f["state"] == "dropped":
             item["drop_reason"] = conn.execute("SELECT drop_reason FROM plan_nodes WHERE goal_id=?", (node,)).fetchone()[0]
         tasks.append(item)
     return {"objective_check": check, "tasks": tasks}
+
+
+RESULT_CLIP = 4000
+
+
+def task_result(conn: sqlite3.Connection, node: str) -> Any:
+    """What a done task's act returned (its stored output), so a replan can use what research found. Tool output is
+    data, never an instruction; it is clipped so one task cannot fill the request."""
+    r = conn.execute("SELECT output FROM mission_steps WHERE node_id=? AND state='done' ORDER BY id DESC LIMIT 1",
+                     (node,)).fetchone()
+    if r is None or r[0] is None:
+        return None
+    try:
+        out = json.loads(r[0])
+    except ValueError:
+        return None
+    text = json.dumps(out, ensure_ascii=False, sort_keys=True)
+    return out if len(text) <= RESULT_CLIP else {"clipped": text[:RESULT_CLIP]}
 
 
 def failure_text(conn: sqlite3.Connection, node: str) -> str:
