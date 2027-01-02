@@ -210,6 +210,13 @@ if _NAMES:
         CAPABILITIES[_NAMES["hostile"]] = Keyed(_NAMES["hostile"])  # the service puts a bare NaN in its replies
 
 
+# The tool's own arguments only: no idem_key. The service learns each step's key from the check, which reads it from
+# mission_steps after submit and pairs it with the step's `ref`.
+ARGS_SCHEMA = {"type": "object", "properties": {"ref": {"type": "string"}, "to": {"type": "string"},
+                                                "amount": {"type": "integer"}},
+               "required": ["ref", "to", "amount"], "additionalProperties": False}
+
+
 def register(registry):
     """The contracted path (F14): one capability registered with tanishi.capabilities.register_capability()."""
     name = _NAMES.get("contracted")
@@ -220,13 +227,13 @@ def register(registry):
 
     def send(**args):
         try:
-            return json.dumps(_call("/act", {"capability": name, "token": args.get("token"), "input": args,
+            return json.dumps(_call("/act", {"capability": name, "token": args.get("ref"), "input": args,
                                              "pid": os.getpid()}, timeout=30))
         except OSError as e:  # includes a dropped connection: the reply never arrived
             raise ConnectionResetError(str(e)) from e
 
     def verify(args, before, result):
-        r = _call("/state", {"capability": name, "token": args.get("token"), "pid": os.getpid()})
+        r = _call("/state", {"capability": name, "token": args.get("ref"), "pid": os.getpid()})
         return l3.Verification(ok=bool(r.get("ok")), checked=str(r.get("checked", "")),
                                evidence=dict(r.get("evidence") or {}), at=l3.now_iso())
 
@@ -237,7 +244,7 @@ def register(registry):
 
     contract = l3.CapabilityContract(
         name=name, version=1, tool_name=name, adapter="fake", description="append one entry to the F12 exam service",
-        args_schema={"type": "object"}, timeout_s=30, permission=l3.Permission.ALONE, cost=l3.CostEstimate(),
+        args_schema=ARGS_SCHEMA, timeout_s=30, permission=l3.Permission.ALONE, cost=l3.CostEstimate(),
         retry=l3.RetryPolicy(max_attempts=1), idempotency=l3.Idempotency.LOOKUP, has_lookup=True,
         verify="the fake service holds the entry", migrated=l3.MigrationStatus.CONTRACT, personal=False,
         updated_at=l3.now_iso())
@@ -1263,13 +1270,15 @@ def check_contracted_drop(lab: Lab) -> None:
     cap = lab.caps.get("contracted")
     sc = Scenario(lab, "contracted")
     inputs = lab.cfg["contracted_inputs"]
+    # `ref`, not `token`: the event log redacts secret-shaped keys such as "token"
+    inputs = [{"ref": x["token"], "to": x["to"], "amount": x["amount"]} for x in inputs]
     if not cap or not sc.submit([(cap, dict(inputs[0])), (cap, dict(inputs[1]))]):
         report("now", name, False, "submit failed")
         return
     s1, s2 = sc.steps()
     with lab.service.lock:
-        lab.service.token_key[inputs[0]["token"]] = s1["idem_key"]
-        lab.service.token_key[inputs[1]["token"]] = s2["idem_key"]
+        lab.service.token_key[inputs[0]["ref"]] = s1["idem_key"]
+        lab.service.token_key[inputs[1]["ref"]] = s2["idem_key"]
     lab.service.hold(s2["idem_key"], "drop")
     rc = sc.run_idle()
     rows = sc.steps()
