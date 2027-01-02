@@ -36,6 +36,33 @@
       "after": "if best_dt is None or dt >= best_dt:",
       "verdict": "accepted",
       "reason": "the two differ only when two cache entries for the same normalized query carry the very same timestamp (dt == best_dt, to the microsecond): `>` keeps the first of them in file order, `>=` the last; both strings are content that was cached for this query, so F08 contract point 4 holds either way, entries with an older or newer dt are still ranked the same (tests/tools/test_web_search_cache_modes.py), and the cache file never leaves the machine"
+    },
+    {
+      "id": "876e9174e2e1",
+      "module": "tanishi/needs/cli.py",
+      "function": "_query",
+      "before": "return status if 0 < status < 256 else 1",
+      "after": "return status if 0 <= status < 256 else 1",
+      "verdict": "equivalent",
+      "reason": "_query only reaches this line after `if status != 0`, so status is never 0 here and `0 <= status < 256` gives the same result as `0 < status < 256` for every exit status a scorer can return"
+    },
+    {
+      "id": "1459b3d7c31d",
+      "module": "tanishi/needs/cli.py",
+      "function": "_query",
+      "before": "return status if 0 < status < 256 else 1",
+      "after": "return status if 1 < status < 256 else 1",
+      "verdict": "equivalent",
+      "reason": "status 1 returns 1 either way because the else branch of `return status if ... else 1` also gives 1, and status 0 never reaches this line after `if status != 0`, so `1 < status` and `0 < status` return the same value"
+    },
+    {
+      "id": "a5b7b70bbc2d",
+      "module": "tanishi/needs/cli.py",
+      "function": "_query",
+      "before": "return status if 0 < status < 256 else 1",
+      "after": "return status if -1 < status < 256 else 1",
+      "verdict": "equivalent",
+      "reason": "`if status != 0` returns before this line for status 0, and for every other integer `-1 < status` and `0 < status` agree, so the status returned by _query is the same as with `0 < status < 256`"
     }
   ]
 }

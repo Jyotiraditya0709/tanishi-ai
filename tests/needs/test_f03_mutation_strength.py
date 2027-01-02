@@ -7,6 +7,7 @@ it does, not by a child process.
 from __future__ import annotations
 
 import dataclasses
+import functools
 import hashlib
 import inspect
 import json
@@ -78,6 +79,35 @@ def _defined_here(mod):
             for member in vars(obj).values():
                 if inspect.isfunction(member):
                     yield member
+
+
+_KEYWORD_ONLY = {(gate.start_build, ("repo", "heldout", "base")), (gate.begin_query, ("repo", "heldout", "base", "purpose")),
+                 (heldout.manifest, ("single_link",))}
+
+
+@functools.cache
+def _the_code_is_well_formed() -> bool:
+    """Checks on the modules' own shape, run before every test of this file (so any test that runs the code meets
+    them): every annotation resolves, the value classes are frozen, keyword-only parameters are keyword-only."""
+    for mod in (cli, gate, heldout, records, tanishi.loop.runner):
+        for obj in _defined_here(mod):
+            typing.get_type_hints(obj)
+    for cls, args in ((heldout.Opened, (Path("."), "s", "c", 1)), (gate.Ticket, ("n", 1, 2, None)),
+                      (gate.HeldoutBinding, ("n", "h")), (records.Need, ("n", "t", ("c",), "now", 1, "h"))):
+        value = cls(*args)
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            setattr(value, dataclasses.fields(cls)[0].name, "other")
+    for fn, names in _KEYWORD_ONLY:
+        params = inspect.signature(fn).parameters
+        assert all(params[n].kind is inspect.Parameter.KEYWORD_ONLY for n in names), fn
+    assert inspect.signature(heldout._file_sha256).parameters["single_link"].default is False
+    assert inspect.signature(heldout.manifest).parameters["single_link"].default is False
+    return True
+
+
+@pytest.fixture(autouse=True)
+def _well_formed_code():
+    assert _the_code_is_well_formed()
 
 
 @pytest.mark.parametrize("mod", [cli, gate, heldout, records, tanishi.loop.runner])
@@ -1420,3 +1450,113 @@ def test_a_folder_next_to_a_worktree_is_clear_whatever_the_inode_numbers(world, 
 
     monkeypatch.setattr(heldout, "_identity", identity_low)
     assert heldout.worktree_conflict(world.repo, folder) is None
+
+
+# ---- fast tests that run each annotated function (no git, no child process)
+
+def test_the_gate_functions_refuse_an_unknown_need_by_keyword_and_a_positional_call_by_type():
+    for fn in (gate.start_build, gate.begin_query):
+        with pytest.raises(TypeError):
+            fn("need-none", "r", "h")
+        with pytest.raises(TypeError):
+            fn("need-none", "r", heldout="h")
+        with pytest.raises(gate.Refused, match="no need 'need-none' is recorded"):
+            fn("need-none", repo="r", heldout="h", base="main")
+
+
+def test_manifest_runs_on_an_empty_folder_and_takes_its_option_by_keyword(tmp_path):
+    assert heldout.manifest(tmp_path) == [] and heldout.manifest(tmp_path, single_link=True) == []
+    with pytest.raises(TypeError):
+        heldout.manifest(tmp_path, True)
+
+
+def test_a_repo_with_no_worktree_and_a_plain_folder_are_refused_fast(tmp_path, monkeypatch):
+    monkeypatch.setattr(heldout, "worktrees", lambda repo: [])
+    with pytest.raises(heldout.HeldoutError, match="reports no worktree"):
+        heldout.worktree_conflict(tmp_path, tmp_path)
+    assert heldout._identity(tmp_path) == (tmp_path.stat().st_dev, tmp_path.stat().st_ino)
+    with pytest.raises(heldout.HeldoutError):
+        heldout.open_heldout(tmp_path / "no-repo", "n", tmp_path)
+
+
+@pytest.fixture
+def fast_gate(tmp_path, monkeypatch):
+    """open_heldout with the git-reading parts stood in for, so the folder checks can be tested without git."""
+    monkeypatch.setattr(heldout, "resolve_base", lambda repo, base: "c" * 40)
+    monkeypatch.setattr(heldout, "worktree_conflict", lambda repo, folder: None)
+    held = make_heldout(tmp_path / "held")
+    sha = heldout.folder_hash(held)
+    monkeypatch.setattr(heldout, "committed_sha256", lambda repo, need, commit: sha)
+    return held, sha
+
+
+def test_open_heldout_returns_the_resolved_folder_the_hash_and_the_count_fast(tmp_path, fast_gate):
+    held, sha = fast_gate
+    link = tmp_path / "link"
+    link.symlink_to(held)
+    opened = heldout.open_heldout(tmp_path, "n", link)
+    assert opened == heldout.Opened(held.resolve(), sha, "c" * 40, 2)
+
+
+def test_open_heldout_refuses_a_folder_that_is_not_there_fast(tmp_path, fast_gate):
+    with pytest.raises(heldout.HeldoutError) as caught:
+        heldout.open_heldout(tmp_path, "n", tmp_path / "gone")
+    assert str(caught.value) == f"held-out folder {tmp_path / 'gone'} does not exist"
+
+
+def test_open_heldout_refuses_a_second_name_for_a_held_out_file_fast(tmp_path, fast_gate):
+    held, _ = fast_gate
+    os.link(held / "salt", tmp_path / "salt-too")
+    with pytest.raises(heldout.HeldoutError, match="hard links"):
+        heldout.open_heldout(tmp_path, "n", held)
+
+
+def test_open_heldout_refuses_an_empty_folder_and_a_changed_one_fast(tmp_path, fast_gate, monkeypatch):
+    held, _sha = fast_gate
+    (tmp_path / "empty").mkdir()
+    with pytest.raises(heldout.HeldoutError, match="holds no file"):
+        heldout.open_heldout(tmp_path, "n", tmp_path / "empty")
+    for committed in ("0" * 64, "f" * 64):
+        monkeypatch.setattr(heldout, "committed_sha256", lambda repo, need, commit, c=committed: c)
+        with pytest.raises(heldout.HeldoutError, match=f"not the {committed} committed on main \\(cccccccccccc\\)"):
+            heldout.open_heldout(tmp_path, "n", held)
+
+
+def test_the_loop_runner_checks_what_it_is_given_before_it_touches_git(tmp_path):
+    def f(*a, **k):
+        return 0
+
+    args = {"analyst": f, "proposer": f, "unit_tests": f, "regression": f, "scorer": f, "sealed": f,
+            "practice_tasks": ["p"], "frontier_tasks": ["f"], "seeds": [1, 2, 3, 4, 5], "confirm_seeds": [11, 12, 13, 14, 15]}
+    with pytest.raises(TypeError, match="need must be a tanishi.needs.gate.HeldoutBinding or None"):
+        tanishi.loop.runner.LoopRunner(repo=tmp_path, need="n", **args)
+    with pytest.raises(TypeError, match="workspace_factory must be callable or None"):
+        tanishi.loop.runner.LoopRunner(repo=tmp_path, workspace_factory=5, **args)
+    with pytest.raises(ValueError, match="is not a git repository with a commit"):
+        tanishi.loop.runner.LoopRunner(repo=tmp_path, need=gate.HeldoutBinding("n", "h"), **args)
+
+
+def test_the_entries_of_a_folder_are_read_without_following_links(tmp_path, monkeypatch):
+    (tmp_path / "f").write_text("x")
+    seen = []
+
+    class Entry:
+        name, path = "f", str(tmp_path / "f")
+
+        def is_symlink(self):
+            return False
+
+        def stat(self, follow_symlinks=True):
+            seen.append(follow_symlinks)
+            return os.stat(self.path)
+
+    class Scan:
+        def __enter__(self):
+            return iter([Entry()])
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(heldout.os, "scandir", lambda p: Scan())
+    assert [rel for rel, _ in heldout.manifest(tmp_path)] == ["f"]
+    assert seen == [False]
