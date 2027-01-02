@@ -65,3 +65,23 @@ def test_uncontracted_tool_is_refused_when_a_contract_is_required():
     c = db.open_db()
     assert c.execute("SELECT state FROM mission_steps WHERE mission_id=?", (mid,)).fetchone()[0] == "failed"
     assert capabilities is not None
+
+
+def test_an_adapter_that_names_idem_key_gets_the_steps_key():
+    reg, seen = ToolRegistry(), []
+
+    async def send(n, idem_key):
+        seen.append(idem_key)
+        return "sent"
+
+    def verify(args, before, res):
+        return l3.Verification(ok=True, checked="sent", evidence={}, at=l3.now_iso())
+    c = _contract()
+    c = l3.CapabilityContract(**{**{f: getattr(c, f) for f in c.columns()}, "name": "f12.send",
+                                 "tool_name": "f12_send",
+                                 "args_schema": {"type": "object", "properties": {"n": {"type": "integer"}}}})
+    capabilities.register_capability(reg, c, send, verify=verify)
+    mid = create_mission("x", [{"tool": "f12_send", "input": {"n": 1}}])
+    run_until_idle(reg, max_wall_s=20, require_contract=True)
+    key = db.open_db().execute("SELECT idem_key FROM mission_steps WHERE mission_id=?", (mid,)).fetchone()[0]
+    assert seen == [key]

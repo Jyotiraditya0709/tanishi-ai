@@ -533,17 +533,25 @@ class Runner:
                 if call_ctx is not None:
                     call_ctx.raised = exc
 
-            if inspect.iscoroutinefunction(inner):
+            try:
+                wants_key = "idem_key" in inspect.signature(inner).parameters
+            except (TypeError, ValueError):
+                wants_key = False
+
+            def with_key(kw: dict[str, Any]) -> dict[str, Any]:
+                return {**kw, "idem_key": step.idem_key} if wants_key and "idem_key" not in kw else kw
+
+            if inspect.iscoroutinefunction(inner) or inspect.iscoroutinefunction(type(inner).__call__):
                 async def watched(**kw: Any) -> Any:
                     try:
-                        return await inner(**kw)
+                        return await inner(**with_key(kw))
                     except Exception as exc:
                         note(exc)
                         raise
             else:
                 def watched(**kw: Any) -> Any:  # type: ignore[misc]
                     try:
-                        return inner(**kw)
+                        return inner(**with_key(kw))
                     except Exception as exc:
                         note(exc)
                         raise
