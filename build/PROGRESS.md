@@ -15,8 +15,11 @@ Rewritten, not appended. Last update: 2027-01-01, Level 3 setup (no agents ran; 
   F14 (27/27 now; 7 breaks fixed 05b020b; cross-check running), F15 (31/31, whole check passes; breaker running),
   F19 (26/26; breaker running), F20 (21/21 on r2, cross-check BUILT on 3cea932; L1 needs Ollama), F21 (19/19; 5 breaks being
   fixed), F23 (25/25; 8 breaks being fixed, D41), F26 harness (9/9; breaker running).
-- Cross-checks on the landing branch (fresh clone, verifier who built none of it): F14 BUILT (28/28 now, 00fd21b);
-  F20 BUILT (21/21 now, 3cea932); F21 BUILT (19/19 now + real-model later passed, 34ef921).
+- Cross-checks on the landing branch (fresh clones, verifiers who built none of it; formal verdicts repeat on main):
+  F14 BUILT (28/28 now, 00fd21b); F15 whole check exit 0 (31/31, 115e83f); F18 BUILT (72/72 on r2, a3baae6);
+  F19 BUILT (26/26, 478ba8e); F20 BUILT (21/21 on r2, 3cea932); F21 BUILT (19/19 + real-model later, 34ef921);
+  F25 BUILT (19/19 on r2, 62044b8); F26 BUILT (9/9, 478ba8e). F23: not verifiable while Docker is down (33/34 now need a
+  sandbox; 609188e).
 - Also built since: F12 (25/25 now; owner o1 launchd, o2 power-off), F18 (51/51 now), F22 harness (18/18 now).
 - Fixing breaks: F15 (6), F18 (5), F19 (7, fixed 3c2d3a7), F23 (8, fixed 98a69f2, a0 waits for F23 r2), F26 (10).
 - Now running: F12 breaker, F13 and F16 builders, F24 and F25 builders, F22 breaker, F18 r2 and F23 r2 examiners.
