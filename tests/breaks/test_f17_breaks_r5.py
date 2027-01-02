@@ -104,7 +104,7 @@ def _docs(world):
 SLOW_POST_S = 34  # longer than the guard proxy's 30 s upstream timeout
 
 
-def _slow_booking_site(entries, delay):
+def _slow_booking_site(entries, delay, scripted=False):
     class Site(BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
@@ -121,8 +121,12 @@ def _slow_booking_site(entries, delay):
             if self.path.startswith("/bookings"):
                 self._send("<html><body><h1>Bookings</h1>" + "".join(f"<p>{e}</p>" for e in entries) + "</body></html>")
             else:
+                js = ("<script>document.forms[0].onsubmit = e => { e.preventDefault();"
+                      " o.textContent = 'Booking...'; fetch('/book', {method: 'POST', body: 'name=' +"
+                      " encodeURIComponent(e.target.name.value)}).then(r => r.text()).then(t => { o.textContent = t; });"
+                      " };</script>") if scripted else ""
                 self._send("<html><body><form method=post action=/book><input name=name>"
-                           "<button>Book</button></form></body></html>")
+                           "<button>Book</button></form><div id=o></div>" + js + "</body></html>")
 
         def do_POST(self):
             n = int(self.headers.get("Content-Length") or 0)
@@ -137,16 +141,19 @@ def _slow_booking_site(entries, delay):
     return _serve(Site)
 
 
-def test_a_form_whose_answer_outlasts_the_guard_proxy_is_unknown_not_failed(env):
+@pytest.mark.parametrize(("scripted", "delay"), [(False, SLOW_POST_S), (True, 9)], ids=["form-post-34s", "fetch-9s"])
+def test_a_form_whose_answer_outlasts_the_guard_proxy_is_unknown_not_failed(env, scripted, delay):
     """The booking site takes 34 s to answer its form (it books, then answers). The guard proxy gives up on the
     upstream after 30 s and answers Chromium 403; op_submit reads whatever page is left and returns it as an ordinary
     result, the browser is closed, and verify_submit (run at once) finds no booking: the step fails as verify_failed,
     though the POST was sent and the booking lands seconds later (seen: the first step failed/verify_failed, the
-    brain's replacement found it done). A form whose answer never came must be an unknown outcome, looked up, never
-    FAILED: a brain that replans with another match or key books twice (GATE_BREAKS rows 220, 222)."""
+    brain's replacement found it done). The same with a form a script sends with fetch() (no navigation): the render
+    wait gives up on the pending fetch after RENDER_WAIT_S (6 s), so an API that answers in 9 s is enough. A form whose
+    answer never came must be an unknown outcome, looked up, never FAILED: a brain that replans with another match or
+    key books twice (GATE_BREAKS rows 220, 222)."""
     world = env["world"]
     entries: list[str] = []
-    srv, site = _slow_booking_site(entries, SLOW_POST_S)
+    srv, site = _slow_booking_site(entries, delay, scripted)
     text = (f"Book a table for Ann Lee on the booking page of {site} (the bookings are listed at {site}/bookings). "
             f"The order API at {world.api} is described at {world.api}/docs.")
     task = {"key": "book", "title": "book the table", "capability": "browser_submit_form",
@@ -165,7 +172,7 @@ def test_a_form_whose_answer_outlasts_the_guard_proxy_is_unknown_not_failed(env)
 
     try:
         mid, _ = _run(env, text, _Planner(reply))
-        time.sleep(SLOW_POST_S + 3)  # let every booking that was sent land
+        time.sleep(delay + 3)  # let every booking that was sent land
         conn = sqlite3.connect(f"{env['base']}/cs.db")
         conn.row_factory = sqlite3.Row
         steps = [dict(r) for r in conn.execute(
