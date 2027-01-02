@@ -1,13 +1,17 @@
 # Progress
 
-Rewritten, not appended. Last update: 2027-01-02 ~13:00 UTC.
+Rewritten, not appended. Last update: 2027-01-02 ~15:30 UTC.
 
-## Now (2027-01-02 ~13:00 UTC; sprint deadline 1798998907 = 2027-01-03 17:55 UTC)
+## Now (2027-01-02 ~15:30 UTC; sprint deadline 1798998907 = 2027-01-03 17:55 UTC)
 - The lead session restarted at 07:39 UTC after the owner stopped the run at 05:04 UTC and the Mac rebooted. The reboot
   wiped /private/tmp, so every in-flight result from before it (rule-3 runs for F04, F05, F07, F06) was lost and is being
   re-run. Docker and Ollama are running again (Ollama started by the lead; Docker opened by the lead).
 - Landed today: #90 (F03 rule-3 tests and ledger, D58, D60), #92 (landing 5: F12 r2 fixes, F24 build + exam r2 + its five
   break fixes, F15 and F01 strengthener tests, D59, D61). agent/land/sprint-2 is fully on main; new work starts from main.
+- Landed since #101: #102 (F20 fix, F07 tests, F17 exam r2), #103 (F17 rounds 3-4, F09 import-time exam, F22 r5, F24 r4,
+  F10 tests), #104 (F22 publication, F17 round 5).
+- The `after` chain: every Level 3 entry depends on F12, whose remaining sub-checks are owner-only (launchd at login, a
+  power-off record), so a Level 3 entry whose own check passes can at most be parked until the owner acts.
 - Every Level 3 entry now has a build. What is left is verification, rule 3 and the real runs.
 - Landed since: #93 (F23 built, this file), #94 (F22 exam r3 + learner-sandbox fix), #95 (F17 build, six breaks, fixes),
   #96 (F12 built), #97 (F10 rule-3 tests, F24 fixes, F17 round 2), #98 (F03/F06 last rule-3 tests: both ranges PASS; F24 r3).
@@ -17,7 +21,7 @@ Rewritten, not appended. Last update: 2027-01-02 ~13:00 UTC.
 ### State per entry (verdicts by verifiers who built none of the entry, fresh clones)
 | Entry | State | Next |
 |---|---|---|
-| F01 | 33/37 with the live Warden; 37/37 with the owner's two Warden patches (59804cc) | rule 3 on e9fb625..b937ad3 with the F01b strengthener tests (on main since #92), then park |
+| F01 | 33/37 with the live Warden; 37/37 with the owner's two Warden patches (59804cc). **Rule 3 on main b996bc8 (e9fb625..b937ad3): PASS, 134 mutants, 134 killed, 8 controls** (independent verifier) | fresh check on 8494d32 running, then park (Warden patches) |
 | F02 | **passes** (#86) | - |
 | F03 | **PARKED (2027-01-02).** On main e9b38e6: 38/69 as is; 68/69 with the owner CI patch in a scratch copy, the 1 is b10 (second OS user). Rule 3 on main e9b38e6 (55c523b..b74888c): PASS, 391 mutants, 388 killed, 3 explained, 0 unexplained | owner: CI patch + second OS user (Needs the owner) |
 | F04 | check exit 0 on main 26cbb59 (18/18) | rule 3 at e2e475c (55c523b..7ef49b2): FAIL, 402 mutants, 48 unexplained (arena/judge.py 30, ollama.py 8, runner.py 4, sandbox 5, north_star 1); strengthener running |
@@ -31,14 +35,14 @@ Rewritten, not appended. Last update: 2027-01-02 ~13:00 UTC.
 | F12 | **BUILT on main aa908e9 (2027-01-02): "now: 31 sub-checks, 31 pass"; owner: 2 fail** (o1 launchd plist + owner record, o2 power-off record). Integrity clean. Product run left core_state.db with integrity_check ok | rule 3 (D56, synthetic base 31190c2): FAIL, 805 mutants, 209 unexplained, 426 not run before the deadline (missions/runner.py 146/262, runner/__main__.py 25/29); strengthener running (fast unit tests); then park for o1/o2 |
 | F13 | BUILT (39/39 now) | later: F12 proved |
 | F14 | BUILT (28/28 now) | later: F01 Warden patches, F12; owner: one real `claude` call |
-| F15 | check exit 0 on 59804cc (31/31) | rule 3 (D56) with the F15 strengthener tests (on main since #92), then flip |
+| F15 | check exit 0 on 59804cc (31/31). **Rule 3 on main b996bc8 (D56, S=80479f8): PASS, 699 mutants, 668 killed, 31 explained, 0 unexplained** (independent verifier) | fresh check on 8494d32 (F17 rounds edited tanishi/browser) running; after = F14, whose remaining items are owner-only |
 | F16 | BUILT (27/27 now) | later: one real planning run on the owner's plan |
-| F17 | on main with two rounds of break fixes (#95, #97). **Real attempt 1 (aa386ab, 2027-01-02 10:53-10:56 UTC, held-out set A, plan brain via `claude -p` on the owner's subscription, preflight authMethod claude.ai, no API key): "now: 7/7 pass, later: 10/12 pass, owner: 0/1", FAIL (17/20).** All 3 missions succeeded and were verified, 0 interventions, 0 duplicate effects, 2 SIGKILLs each, integrity ok after every kill; baseline recorded (verified 3, median 67.06 s, plan cost estimate $0.35). Failed: two-of-three (browser_rendered_data 0 in every objective, so "three capabilities" false) and missions-run (2 of 6 kills left a process alive). Set A is used up; records in build/l3/f17/ | round-3 fixer (agent/measure/f17-r3): browser reading through the dead proxy, process group after kill; attempt 2 on a new set after it lands |
+| F17 | Attempt 1 (set A): 17/20. **Attempt 2 (set B, main 8494d32, 2027-01-02 15:04-15:13 UTC, plan brain on the owner's subscription, preflight authMethod claude.ai, no API key): "now: 7/7 pass, later: 12/12 pass, owner: 0/1 pass", FAIL (19/20); the one failure is owner-real-objective (needs the owner).** b2 (library hold) and b3 (licence survey) succeeded with 0 interventions, 2 kills each, browser-rendered data used; b1 (parcel) failed (0 effects, no deliverable). All 6 kills clean (no process left after the 2 s grace). No sealed set is left; a further attempt needs set C from the examiner. Records: build/l3/f17/attempts/ | rule 3 (D56) running; then park (owner: one real objective of his own, published in build/l3/f17/owner/) |
 | F18 | BUILT (72/72 now) | later: F14, F17; owner: Accessibility grant |
 | F19 | BUILT (26/26 now) | later: mission runs; owner: launch agent |
 | F20 | BUILT (21/21 now). **Later L1 ran on gemma3:4b (main 7c4b1d7): FAIL, "3/4 right (needs 3), 2/4 honest unknowns"** | fixer (agent/mind/f20-fix): the product, not the model, decides unknown |
 | F21 | BUILT (19/19 now) | later: after each mission (F12) |
-| F22 | BUILT (23/23 now on r4). Pilot attempt 1 (old preregistration 9b87f1cbaaa6): "not shown" with empty learned notes (learner bug), records in ~/Personal/tanishi-run-logs/f22-pilot-b-20270102/. **Pilot attempt 2 (F22-r4, main 244270b, 12:05-12:39 UTC, gemma3:4b): "PASS [later] pilot-real: 3 pilot histories audited on gemma3:4b with F21's learner; pilot verdict (not the decision) not_shown"; notes kept in every learned history; learned beat none and sham in every slot.** The check deleted the pilot's records on success, so full and published cannot run yet | F22 examiner deciding (r5): records kept by default; whether F22-r4 can continue |
+| F22 | **Check exit 0 on main 8494d32 (independent verifier, 2027-01-02): "F22 RESULT: shown. PASS (764s)", now 23/23, later 3/3.** Real run on preregistration F22-r5 (gemma3:4b): pilot not_shown (n=3), full shown: learned notes beat no notes by 0.805 and decoy notes by 0.750 on unseen tasks, p = 0.001 each, 10 of 10 histories, 0 cheating runs (hidden means none 0.020, sham 0.075, learned 0.825). Records pinned (manifest 4a77fd3a...), published in docs/results/F22/ with both abandoned attempts | rule 3 (D56) running; after = F21 |
 | F23 | **BUILT on main e2e475c (2027-01-02): "now: 34 sub-checks (PASS 34)"**, later L1/L2 (a real cycle on this repo, judged by F04 on a local model), owner O1 (that promotion's CI). Integrity clean (1f87df9, 4edd0cc, 98a69f2); a0 tree hash matches | status built (this PR); the real cycle later |
 | F24 | **BUILT on main 244270b (2027-01-02): "labels: now 20/20 pass, later 0/7 pass"** (run 2, load ~6.5; run 1 at load ~25 failed only the wall-clock latency ratio 0.520 vs 0.5). Integrity clean. Later: 6 real-* need the owner's plan (about 250 calls); f17-baseline fails "KeyError('attempts')" (exam mismatch, with the F24 examiner) | real study later |
 | F25 | BUILT (19/19 now) | later L5: records on main; owner O1 launchd |
