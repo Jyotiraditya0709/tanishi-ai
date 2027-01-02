@@ -230,6 +230,19 @@ def test_forget_copies_removes_read_only_trees_and_tolerates_the_missing(tmp_pat
     assert not dest.parent.exists()
 
 
+def test_forget_copies_opens_each_folder_for_its_owner_only(tmp_path, monkeypatch):
+    t = tmp_path / "t"
+    (t / "a" / "b").mkdir(parents=True)
+    (t / "a" / "b" / "f.txt").write_text("x")
+    dest = nt.private_copy(t)
+    calls = []
+    real = os.chmod
+    monkeypatch.setattr(nt.os, "chmod", lambda path, mode: (calls.append((path, mode)), real(path, mode))[1])
+    nt._forget_copies()
+    assert sorted(p for p, _ in calls) == sorted([str(dest), str(dest / "a"), str(dest / "a" / "b")])
+    assert {m for _, m in calls} == {0o700}
+
+
 def test_forget_copies_survives_a_failing_chmod(tmp_path, monkeypatch):
     t = tmp_path / "t"
     (t / "a").mkdir(parents=True)
