@@ -24,7 +24,6 @@ import math
 import os
 import signal
 import sqlite3
-import threading
 import time
 import uuid
 from dataclasses import dataclass
@@ -190,7 +189,6 @@ class Runner:
             with tx(self.conn):
                 event(self.conn, "runner_started",
                       {"runner": self.owner, "sqlite_version": self.sqlite_version, "pid": os.getpid()})
-            self._start_heartbeat()
             self._recover()
         except Fenced:
             raise  # run() writes lease_refused on this connection, then closes
@@ -198,35 +196,29 @@ class Runner:
             self.close()
             raise
 
-    def _start_heartbeat(self) -> None:
-        """Keep this runner's own live leases alive while it works (an act may outlast the lease). A runner that is
-        stopped or dead stops renewing, so its leases run out and the fence takes over."""
-        self._hb_stop = threading.Event()
+    async def _beating(self, coro: Any) -> Any:
+        """Await `coro` while renewing this runner's own live leases from the event loop (an act may outlast the
+        lease). It runs on the main thread, between the runner's own writes, so a stopped runner is never frozen in the
+        middle of a renewal, and a stopped or dead runner renews nothing."""
+        async def beat() -> None:
+            while True:
+                await asyncio.sleep(self.lease_ms / 3000.0)
+                now = l3.wall_ms()
+                self.conn.execute("UPDATE mission_steps SET lease_until_ms=?, heartbeat_ms=? WHERE lease_owner=? "
+                                  "AND state IN ('claimed','intent','unknown') AND lease_until_ms > ?",
+                                  (now + self.lease_ms, now, self.owner, now))
+        task = asyncio.ensure_future(beat())
+        try:
+            return await coro
+        finally:
+            task.cancel()
 
-        def beat() -> None:
-            conn = None
-            try:
-                conn = connect(self.db_path, migrate=False)
-                while not self._hb_stop.wait(self.lease_ms / 3000.0):
-                    now = l3.wall_ms()
-                    conn.execute("UPDATE mission_steps SET lease_until_ms=?, heartbeat_ms=? WHERE lease_owner=? "
-                                 "AND state IN ('claimed','intent','unknown') AND lease_until_ms > ?",
-                                 (now + self.lease_ms, now, self.owner, now))
-            except sqlite3.Error as exc:
-                logger.warning("heartbeat stopped: %s", type(exc).__name__)
-            finally:
-                if conn is not None:
-                    conn.close()
-
-        self._hb = threading.Thread(target=beat, name="mission-heartbeat", daemon=True)
-        self._hb.start()
+    def _run(self, coro: Any) -> Any:
+        if self._loop is None:
+            self._loop = asyncio.new_event_loop()
+        return self._loop.run_until_complete(self._beating(coro))
 
     def close(self) -> None:
-        hb_stop = getattr(self, "_hb_stop", None)
-        if hb_stop is not None:
-            hb_stop.set()
-            self._hb.join(timeout=5)
-            self._hb_stop = None
         if self.conn is not None:
             try:
                 self.conn.close()
@@ -288,11 +280,12 @@ class Runner:
                         # A live lease of someone else is not ours to void: wait (a little) for it to run out, then
                         # recover it. A runner that really is gone never renews it, so this ends.
                         wait_until = wait_until or time.monotonic() + MAX_LEASE_WAIT_S
+                        if self._recover():  # a lease that ran out since start-up: resolve it, then look again
+                            self._settle_all()
+                            continue
                         if not self._foreign_live() or time.monotonic() >= wait_until:
                             break
                         time.sleep(0.1)
-                        self._recover()
-                        self._settle_all()
                         continue
                     time.sleep(1.0)
                     self._recover()  # leases of a dead runner run out while we wait
@@ -417,11 +410,12 @@ class Runner:
         event(self.conn, "mission_state", {"mission_id": mission_id, "from": frm, "to": to,
                                            "pause_code": pause_code, "reason": reason}, mission_id)
 
-    def _recover(self) -> None:
+    def _recover(self) -> int:
         """Start-up recovery: the lock proves the old runner is gone, so its leases are void."""
         now = l3.wall_ms()
         # Holding the lock proves nothing (it can be lost): only an expired lease is recovered. A live lease is left
         # alone, and the fence protects its step until it runs out.
+        done = 0
         while True:
             with tx(self.conn):
                 rows = self.conn.execute(
@@ -432,7 +426,8 @@ class Runner:
                     f"RETURNING {self._COLS}", {"owner": self.owner, "now": now, "ttl": self.lease_ms,
                                                 "ts": l3.now_iso()}).fetchall()
                 if not rows:
-                    return
+                    return done
+                done += 1
                 step = self._step(rows[0])
                 event(self.conn, "step_unknown", self._payload(step), step.mission_id)
             now = l3.wall_ms()
@@ -498,7 +493,7 @@ class Runner:
                 return self._act_contract(step)
             if self.require_contract and step.capability not in self.adapters:
                 return "denied", f"{step.capability} has no capability contract, so it cannot run inside a mission"
-            result = self._loop.run_until_complete(
+            result = self._run(
                 self.registry.execute(step.capability, step.input, actor=l3_actor(), session_id=step.mission_id))
         except Fenced:
             raise
@@ -554,9 +549,13 @@ class Runner:
                         raise
             entry.adapter = watched
         try:
+            args = dict(step.input)
+            declared = (getattr(getattr(entry, "contract", None), "args_schema", None) or {}).get("properties") or {}
+            if "idem_key" in declared and "idem_key" not in args:
+                args["idem_key"] = step.idem_key  # a contract that declares the key as an argument gets it
             with mission_scope(step.mission_id), before_verify(lambda: self._recheck(step, ("intent",))):
-                res = self._loop.run_until_complete(call(
-                    self.registry, step.capability, step.input, mission_id=step.mission_id, step_id=step.id,
+                res = self._run(call(
+                    self.registry, step.capability, args, mission_id=step.mission_id, step_id=step.id,
                     idem_key=step.idem_key, brain=step.brain, model=step.model, personal=step.personal))
         finally:
             if inner is not None:
