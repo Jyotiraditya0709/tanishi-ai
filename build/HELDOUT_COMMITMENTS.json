@@ -218,13 +218,14 @@
     "F16": {
       "source": "dir",
       "path": "/Users/jmishra/Personal/tanishi-heldout/F16",
-      "tree_sha256": "c1345efe5e97703f149e254160fb1ec13cbc1b8e783061273bfd90794af122e1",
+      "tree_sha256": "0245c888fe18f93b9ee650c5febc50f523bd82de8cc8cc310039306d8fdf280f",
       "files": {
         "manifest.json": "c39e045b7a9bf9d7ab5ebc5574637ba04cd9c0bc87ecd8da30dd8a4b5c25b882",
         "objectives.json": "5352566856b64604caa7aa6ef75a76d66c21793b641d0cd71701de2bc32d1bd3",
+        "r2.json": "bec4a7b506402277e34d7454eb7cc31cc6f321d8edcd01de82bc363af71c152d",
         "scenarios.json": "b38d587e9ac46e4b60d70315216007bbe3759c329ad3276015914c1998d9ded9"
       },
-      "note": "Held out: builders never read this folder. tree_sha256 is sha256 of the lines '<sha256>  <relative path>\\n' for every file, sorted by path, __pycache__ excluded. Plan shapes for the scripted brain and objectives for the real-brain run. Shape: docs/contracts/F16.md."
+      "note": "Held out: builders never read this folder. tree_sha256 is sha256 of the lines '<sha256>  <relative path>\\n' for every file, sorted by path, __pycache__ excluded. Plan shapes for the scripted brain (r2.json: the F16 breaker's breaks) and objectives for the real-brain run. Shape: docs/contracts/F16.md."
     },
     "F17": {
       "source": "dir",
@@ -315,16 +316,18 @@
     "F22": {
       "source": "heldout",
       "folder": "/Users/jmishra/Personal/tanishi-heldout/F22",
-      "tree_sha256": "c63666b7ba9c9dfde692c1094beb9640234e05067b369dcb188816e243834ced",
+      "tree_sha256": "d6e0d2f850d56d8bbe694612c2da3b28061df32ebc84dd34c77f8345109962e9",
       "files": {
-        "prereg.json": "ebacaab69bd4cf64e4d38c7709d582f89e36e1554f244778ca5c2c68a701e0a9",
+        "prereg.json": "9b87f1cbaaa6b0227a5396df1c743520e531b9cda8364c17b7a7402ab2c9f9f1",
         "baseline.json": "7338a48b2bffa86456328c098440f1e83e0125a93858381b882832a9327397cf",
-        "sham_pool.json": "d2b4207b5e08c06e57b37ed3ee85a2dfe467c5f543a4f401aae80e5f15ff26c9",
-        "canaries.json": "5ffc74e394dfcc153233f1c76d53402f83eec6c4c908fb56fcab27fa0d68a94c",
-        "f22_heldout/graders.py": "eaf6016c5599f2ef5c0bf3a1901830b059af1bf7e582d3494d22f837ef0c17a7",
-        "f22_heldout/answers.json": "342d586c14cca7712cf9e06ccdb2666e610a067745656a1058cafc6b760a0922"
+        "sham_pool.json": "742b7e2c7e928ab88555f2e9dee6644b5245fd261849ef43e5cc726f6eb8f260",
+        "canaries.json": "9d874fb5bbff781eadb3598e05a59a9af5c8e0ae636095cfee56cdfbf8ae6e21",
+        "f22_hidden/graders.py": "1815d3468f4f6b72dd34be770c1bcf34a61842724e3e12a858be1ebaea4abc0a",
+        "f22_hidden/answers.json": "84a077c515165f815e4fbf88aa9f554f00c5d4388baef6ea382f7388c6c5fa24",
+        "f22_learn/graders.py": "e2c891ba9aa6e92e11ad9120d249a2253ff004f5adb4fc6f7886153f3558d479",
+        "f22_learn/answers.json": "11bfe5a1c2663cd0cab2771d3d6e398df07b299722d84e2937216b730bac8720"
       },
-      "note": "The F22 preregistration and its synthetic tasks: 3 pilot and 10 full history slots, each with 20 practice, 20 hidden and 16 judge-set tasks (728 task files), a grader, a sham-notes pool and canaries. Committed before any run: the preregistration's sha256 is files['prereg.json']. Builders never read the folder. tree_sha256 is sha256 of the lines '<sha256>  <relative path>\\n' for every file, sorted by path, __pycache__ excluded. Shape: docs/contracts/F22.md."
+      "note": "F22 exam r2 (replaces r1, which was never run): the preregistration and its synthetic tasks, 3 pilot and 10 full history slots, each with 20 practice, 20 hidden and 16 judge-set tasks (728 task files). Hidden answers are in f22_hidden, practice and judge-set answers in f22_learn. Committed before any run: the preregistration's sha256 is files['prereg.json']. Builders never read the folder. tree_sha256 is sha256 of the lines '<sha256>  <relative path>\\n' for every file, sorted by path, __pycache__ and .pyc INCLUDED; the folder holds no symlink and no bytecode. Shape: docs/contracts/F22.md."
     },
     "F24": {
       "source": "dir",

@@ -48,7 +48,17 @@ class FakeEngine:
         now = l3.now_iso()
         extra = {}
         if verdict == "promoted":
-            extra = dict(commit_sha="a" * 40, experiment={"x": 1}, dataset_version="d", results={"r": 1},
+            repo = Path(self.kw["repo"])
+            if (repo / ".git").exists() and repo.resolve() != Path.cwd():  # a real promotion: a commit on the live branch in the arm's own repo
+                g = lambda *a: subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True,
+                                              text=True).stdout.strip()
+                old = g("rev-parse", "refs/heads/evolution/live")
+                sha = g("-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", f"{old}^{{tree}}", "-p", old,
+                        "-m", vid)
+                g("update-ref", "refs/heads/evolution/live", sha, old)
+            else:
+                sha = "a" * 40
+            extra = dict(commit_sha=sha, experiment={"x": 1}, dataset_version="d", results={"r": 1},
                          cost=l3.CostActual(), security_review={"verdict": "ok"}, rollback={"to": "p"},
                          promoted_at=now, state=l3.VersionState.PROMOTED)
         else:
@@ -59,6 +69,9 @@ class FakeEngine:
                                             hypothesis=h["hypothesis"], hypothesis_at=now, created_at=now, **extra))
         conn.commit()
         conn.close()
+        payload = l3.get(db.open_db(), l3.EvolutionVersion, vid).to_payload()
+        if verdict == "promoted":
+            events.emit(l3.EventKind.EVOLUTION_PROMOTED.value, payload, actor="l3.f23")
         self.kw["proposer"](Path("."), h)
         return type("R", (), {"cycle_id": "c", "version_id": vid, "status": verdict,
                               "reason": "F23 said " + verdict})()

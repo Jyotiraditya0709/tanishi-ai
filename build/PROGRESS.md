@@ -15,8 +15,11 @@ Rewritten, not appended. Last update: 2027-01-01, Level 3 setup (no agents ran; 
   F14 (27/27 now; 7 breaks fixed 05b020b; cross-check running), F15 (31/31, whole check passes; breaker running),
   F19 (26/26; breaker running), F20 (21/21 on r2, cross-check BUILT on 3cea932; L1 needs Ollama), F21 (19/19; 5 breaks being
   fixed), F23 (25/25; 8 breaks being fixed, D41), F26 harness (9/9; breaker running).
-- Cross-checks on the landing branch (fresh clone, verifier who built none of it): F14 BUILT (28/28 now, 00fd21b);
-  F20 BUILT (21/21 now, 3cea932); F21 BUILT (19/19 now + real-model later passed, 34ef921).
+- Cross-checks on the landing branch (fresh clones, verifiers who built none of it; formal verdicts repeat on main):
+  F14 BUILT (28/28 now, 00fd21b); F15 whole check exit 0 (31/31, 115e83f); F18 BUILT (72/72 on r2, a3baae6);
+  F19 BUILT (26/26, 478ba8e); F20 BUILT (21/21 on r2, 3cea932); F21 BUILT (19/19 + real-model later, 34ef921);
+  F25 BUILT (19/19 on r2, 62044b8); F26 BUILT (9/9, 478ba8e). F23: not verifiable while Docker is down (33/34 now need a
+  sandbox; 609188e).
 - Also built since: F12 (25/25 now; owner o1 launchd, o2 power-off), F18 (51/51 now), F22 harness (18/18 now).
 - Fixing breaks: F15 (6), F18 (5), F19 (7, fixed 3c2d3a7), F23 (8, fixed 98a69f2, a0 waits for F23 r2), F26 (10).
 - Now running: F12 breaker, F13 and F16 builders, F24 and F25 builders, F22 breaker, F18 r2 and F23 r2 examiners.
@@ -41,18 +44,52 @@ Rewritten, not appended. Last update: 2027-01-01, Level 3 setup (no agents ran; 
 - Running (wave 4): F10 breaker, F11 builder, F07 cross-check, rule-3 tests for F01, F04, F05, F06; F09 sandbox builder and
   integrator.
 
+## Level 3 verdicts on main (2027-01-02 ~01:00-01:20 UTC, origin/main 59804cc, fresh clones, verifiers who built none)
+- F15 PROVED on main: `run.py F15` exit 0, "F15: PASS (31/31 sub-checks passed)". Rule 3 (D56) running before the flip.
+- BUILT (every `now` sub-check passes; what remains is `later` or `owner`):
+  F13 now 39/39 (later: F12 proved); F14 now 28/28 (later: F01 guard = owner Warden patches; F12 runner; owner: one real
+  `claude` call); F18 now 72/72 (later: F14 exits 0, F17 proved; owner: real TextEdit / System Settings with the owner's
+  Accessibility grant); F19 now 26/26 (later: after-proofs, mission-runs; owner: launch agent); F20 now 21/21 (later L1 on
+  gemma3:4b not run: no Ollama server); F21 now 19/19 + real-model later passed (later: after-each-mission needs F12);
+  F25 now 19/19, later L1-L4 passed (later L5: records on main; owner O1: launchd); F26 now 9/9 (later: the 7/30-day run;
+  owner: real objectives, unannounced kills).
+- Integrity clean for all of these (builders' non-merge commits touch no exam material or protected path).
+- Cross-checked BUILT on the landing branch, landing in #87: F16 now 27/27 (later: real brain), F22 now 20/20 (later:
+  pilot, full run, publication).
+
 ## Evidence on main (2027-01-02, fresh clones of origin/main c8f6368, verifiers who built none of these)
-- F02: `python build/checks/run.py F02` exit 0, "F02: 21 passed, 0 failed". Integrity clean (#46, #77). Real path yes.
-  Rule 3: running on main (41ff160..4192052).
-- F08: exit 0, "F08: 60/60 sub-checks passed". Integrity clean (#45, #75). Real path yes. Rule 3: running (4192052..5580055).
+- **F02 PASSES (flipped by #86, 2027-01-02).** `python build/checks/run.py F02` exit 0, "F02: 21 passed, 0 failed". Integrity
+  clean (#46, #77). Real path yes. Rule 3 on c8f6368: `build/checks/f09.py --changed 41ff160..4192052` exit 0, 217
+  mutants, 214 killed, 3 survivors all explained by the ledger, 0 unexplained, 3 controls held: "rule 3 PASS, 22 passed,
+  0 failed (919s)". Honest record: every attempt is in this file (round 1 on 55c523b, the 105-survivor correction, #77).
+- **F08 PASSES (flipped by #86).** exit 0, "F08: 60/60 sub-checks passed". Integrity clean (#45, #75). Real path yes.
+  Rule 3: `--changed 4192052..5580055` exit 0, 15 mutants, 14 killed, 1 survivor explained by the ledger, 0
+  unexplained, 2 controls held: "rule 3 PASS, 23 passed, 0 failed (167s)". Honest record: as F02.
 - F11: exit 0, "F11: PASS (real pages: 0 finding(s); controls: 66/66 hold)". Real path: no (claims check by design, D10);
   stays open until the end.
-- F06: exit 0, "F06: 60/60 sub-checks passed in 453s". Integrity clean (#53). Real path yes. Rule 3: queued.
+- F06: exit 0, "F06: 60/60 sub-checks passed in 453s". Integrity clean (#53). Real path yes. Rule 3 (D52, 55c523b..7221090):
+  FAIL, 622 mutants, 41 unexplained survivors in tanishi/publisher (_git 12, verify 8, publish 9, receipt 6, rerun 5,
+  __main__ 1). Strengthener running (agent/strengthen/f06).
 - F03: exit 1, 38 passed, 31 failed: b10 (held-out folder not owned by a second OS user) and d1-d10, d13-d22, e1-e5, e7,
   f1-f3, fc1 (the CI exam-guard owner patch is not applied to .github/). Queued: run with the owner patch applied in a
   scratch copy to confirm every failure is owner-only, then rule 3, then park.
-- F05: exit 1, 9/11: "exam: pytest did not finish within 210s" (alone and under load), so exam-state skipped. Not
-  owner-only. Queued: diagnosis.
+- F05: exit 1, 9/11: "exam: pytest did not finish within 210s" (load average 7-17), so exam-state skipped. Diagnosis
+  (agent/loop/f05-timeout, no code change): no regression; the pinned exam takes ~204 s of its 210 s cap here (two
+  Hypothesis tests ~87 s, per-step workspace fingerprint and sitewatch scans), so any load tips it over. A quieter run of
+  c8f6368 gave "F05: 11/11 sub-checks passed" (builder's run, not a verdict). The check is not changed: the formal
+  verification runs in a quiet window, after #85 brings F05's strengthener tests for rule 3.
+- F07 PROVED on main 59804cc: `run.py F07` "F07: 24 passed, 0 failed", hermetic, real CLI and API server started. Integrity
+  clean (#67; test edits are the lead's D26 follow-up 0258601). Rule 3 (D52: merge-base(55c523b, agent/assistant/f07)..head)
+  queued behind the four mutation runs now going.
+- F04 on main 59804cc: 13/18; a-model-executor, b-verify-gain, c-every-attempt-counted, d-real-accept, d-real-reject failed
+  with no verdict (the judge on its private gemma3:4b never answered in time; load average 35-70 then). Not yet a verdict
+  on the product: rerun in a quiet window.
+- F03: with the owner CI patch applied in a scratch clone only: "F03: 68 passed, 1 failed"; the one failure is b10
+  (second OS user), owner-only. Rule 3 (D52, 55c523b..b74888c): FAIL: baseline red on tests/loop/test_site_area.py (one
+  test, unmutated code), 229 unexplained survivors (needs/cli 92/92, heldout 61, records 51, gate 23, loop/runner 2).
+  Strengthener running (agent/strengthen/f03). Park after rule 3 passes.
+- D52 (2027-01-02): for an entry that landed inside a bundle, the rule-3 range is the PR's own diff:
+  merge-base(main at landing, PR head)..PR head. F06: 55c523b..7221090; F03: 55c523b..b74888c.
 
 ## Evidence so far (round 1, 2026-12-26, verifier who built none of these, fresh clone of origin/main at 55c523b)
 - F02: `python build/checks/run.py F02` exit 0, 21 passed, 0 failed.
@@ -220,6 +257,20 @@ Rewritten, not appended. Last update: 2027-01-01, Level 3 setup (no agents ran; 
   only its own), the F21 builder's own Arena test gets the sandbox skip guard, and the F05 strengthener's sitewatch test
   sleeps 50 ms before creating the root (Linux ctime lags time_ns by up to a tick). Setup only; no assertion changed.
   Known product gap: a change within one coarse clock tick of a watch starting can be missed on Linux.
+- D53 (F16): objectives are personal by default (L3-shared personal = 1); only one the owner explicitly marks non-personal
+  may go to the claude-plan brain. Owner text (inform, objective detail) is kept privately, never in events.
+- F25 known limit (accepted for the sprint): the two compared research processes are isolated by files (each arm's repos
+  and database are removed before the other starts), not by separate processes. Real isolation needs a subprocess per arm.
+- D54 (F13): a step's timeout applies to its act; past it the act is an unknown outcome (look up, else pause). Heartbeats
+  never keep a hung act alive past its timeout, and run_until_idle(max_wall_s) always returns.
+- D55 (F13): every mission has caps; one created without caps gets the policy's default caps, stored as budgets rows.
+- D56 (2027-01-02, amended): rule 3 for a Level 3 entry built on the moving landing branch uses a synthetic, local-only
+  base commit in the verifier's clone: the entry's head with the entry's own product paths restored to the builder's base.
+  `f09.py --changed <synthetic>..<entry head>` then mutates exactly the entry's product changes (F09_ONLY and --changed
+  cannot be combined).
+- Check correction (F12, 2027-01-02): n22's capability declared no arguments, so F14's call() refused every call as
+  invalid_args before the adapter ran; the examiner fixed the check and documented the contract row (bcdd5c8 on
+  agent/exam/f12-r2). Held-out material unchanged.
 
 ## Incidents
 - 2027-01-02: the F25 builder grepped lines from other entries' checks in build/checks/ (their TANISHI_GUARD=0 settings)

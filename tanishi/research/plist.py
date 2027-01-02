@@ -1,4 +1,9 @@
-"""The launchd job definition for the scouts. Generated, never loaded: `launchctl bootstrap` is the owner's step."""
+"""The launchd job definition for the scouts. Generated, never loaded: `launchctl bootstrap` is the owner's step.
+
+Like F19's job, it names an absolute interpreter (never `python3` from launchd's PATH), sets PYTHONPATH and a working
+directory, and sets `TANISHI_KILL_FILE`: `scouts.killed()` reads only that variable, so a job without it ignores the
+stop. The shipped file uses `/Users/OWNER/...` placeholders; `python -m tanishi.research plist` writes the real one.
+"""
 from __future__ import annotations
 
 import plistlib
@@ -8,37 +13,34 @@ from pathlib import Path
 LABEL = "com.tanishi.research-scouts"
 START_INTERVAL_S = 3600
 SHIPPED = Path(__file__).with_name(f"{LABEL}.plist")
+PLACEHOLDER_HOME = Path("/Users/OWNER")
 
 
-def definition(python: str = "/usr/bin/env python3", *, repo: Path | None = None, home: Path | None = None) -> dict:
-    args = [*python.split(" ")] if python == "/usr/bin/env python3" else [python]
-    d: dict = {
+def definition(python: str = "/opt/homebrew/bin/python3.12", *, repo: Path | None = None,
+               home: Path | None = None) -> dict:
+    if not python.startswith("/"):
+        raise ValueError("the job needs an absolute interpreter, not a name found on launchd's PATH")
+    owner = home or PLACEHOLDER_HOME
+    repo = repo or owner / "Personal" / "tanishi-ai"
+    return {
         "Label": LABEL,
-        "ProgramArguments": [*args, "-m", "tanishi.research", "tick"],
+        "ProgramArguments": [python, "-m", "tanishi.research", "tick"],
+        "WorkingDirectory": str(repo),
+        "EnvironmentVariables": {"PYTHONPATH": str(repo), "TANISHI_KILL_FILE": str(owner / ".tanishi" / "KILL")},
         "StartInterval": START_INTERVAL_S,
         "RunAtLoad": False,
         "ProcessType": "Background",
         "LowPriorityIO": True,
         "Nice": 10,
-        "StandardOutPath": "/tmp/tanishi-research-scouts.out.log",
-        "StandardErrorPath": "/tmp/tanishi-research-scouts.err.log",
+        "StandardOutPath": str(owner / ".tanishi" / "logs" / "research-scouts.out.log"),
+        "StandardErrorPath": str(owner / ".tanishi" / "logs" / "research-scouts.err.log"),
     }
-    env: dict[str, str] = {}
-    if repo is not None:
-        d["WorkingDirectory"] = str(repo)
-        env["PYTHONPATH"] = str(repo)
-    if home is not None:
-        env["TANISHI_KILL_FILE"] = str(home / "KILL")
-    if env:
-        d["EnvironmentVariables"] = env
-    return d
 
 
 def write(out: Path | None = None, *, python: str = sys.executable) -> Path:
     """Write the definition for this checkout and this Python to `out` (default: ~/Library/LaunchAgents)."""
     repo = Path(__file__).resolve().parents[2]
-    home = Path.home() / ".tanishi"
     target = out or Path.home() / "Library" / "LaunchAgents" / f"{LABEL}.plist"
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(plistlib.dumps(definition(python, repo=repo, home=home)))
+    target.write_bytes(plistlib.dumps(definition(python, repo=repo, home=Path.home())))
     return target

@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -269,6 +270,7 @@ def test_a_site_directory_created_after_the_run_began_is_a_change(tmp_path):
     watch = sitewatch.SiteWatch()
     watch.deep.add(Path(os.path.realpath(tmp_path)) / "later" / "site-packages")
     assert watch.problems(deep=True) == []
+    time.sleep(0.05)  # Linux ctime lags time_ns() by up to a clock tick (D51)
     later.mkdir(parents=True)
     (later / "x.pth").write_text("import os\n")
     found = watch.problems(deep=False)
@@ -284,6 +286,7 @@ def test_roots_holding_a_workspace_or_the_repo_are_left_to_their_own_checks(tmp_
     inside = repo / ".venv-site"
     watch.deep.update({Path(os.path.realpath(tmp_path)), Path(os.path.realpath(ws))})
     watch.deep.add(Path(os.path.realpath(inside)))
+    time.sleep(0.05)  # Linux ctime lags time_ns() by up to a clock tick (D51): let the watch start first
     (ws / "f.py").write_text("")
     inside.mkdir()
     found = watch.problems(deep=True, skip=[ws], around=[repo])

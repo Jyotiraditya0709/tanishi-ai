@@ -17,6 +17,7 @@ import uuid
 from typing import Any
 
 from tanishi.core_state import l3
+from tanishi.missions.policy import DEFAULT_CAPS, step_policy
 from tanishi.missions.store import connect, dumps, event, tx
 
 CAP_RESOURCES = ("seconds", "tokens", "usd", "attempts")
@@ -45,7 +46,7 @@ def _check_caps(caps: dict[str, Any]) -> dict[str, float]:
 def _normalise(steps: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], bool]:
     if not isinstance(steps, list) or not steps:
         raise ValueError("a mission needs at least one step")
-    graph = any("tool" in s or "after" in s for s in steps if isinstance(s, dict))
+    graph = any("tool" in s or "after" in s or "name" in s for s in steps if isinstance(s, dict))
     out, names = [], set()
     for i, s in enumerate(steps):
         if not isinstance(s, dict):
@@ -63,7 +64,8 @@ def _normalise(steps: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], bool]
         after = s.get("after", [])
         if not isinstance(after, list) or not all(isinstance(a, str) for a in after):
             raise TypeError(f"step {name}: after must be a list of step names")
-        out.append({"name": name, "capability": cap, "input": inp, "after": after, "raw": s})
+        out.append({"name": name, "capability": cap, "input": inp, "after": after, "raw": s,
+                    "policy": step_policy(name, s)})
     for s in out:
         for a in s["after"]:
             if a not in names or a == s["name"]:
@@ -96,8 +98,8 @@ def create_mission(objective: str, steps: list[dict[str, Any]], *, caps: dict[st
     """
     if not isinstance(objective, str) or not objective.strip():
         raise ValueError("objective must be a non-empty string")
-    cap_values = _check_caps(caps) if caps is not None else {}
     plan, graph = _normalise(steps)
+    cap_values = _check_caps(caps) if caps is not None else dict(DEFAULT_CAPS)  # D55: every mission has caps
     origin_v, owner_v = l3.MissionOrigin(origin), l3.Owner(owner)
     mission_id = uuid.uuid4().hex
     own = conn is None
@@ -145,8 +147,9 @@ def _plan_node(c: sqlite3.Connection, mission: l3.Mission, step: dict[str, Any],
     c.execute("INSERT INTO goals(id, parent_id, owner, title, rank, status, created_at) VALUES (?,?,?,?,?,?,?)",
               (gid, mission.goal_id, mission.owner.value, step["name"][:200], 0.5, "plan", now))
     c.execute("INSERT INTO plan_nodes(goal_id, mission_id, kind, capability, done_check, state, plan_version, "
-              "created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
+              "created_at, updated_at, commitment) VALUES (?,?,?,?,?,?,?,?,?,?)",
               (gid, mission.id, "task", step["capability"],
-               dumps({"kind": "step_verified", "spec": {}, "written_at": now}), "planned", 1, now, now))
+               dumps({"kind": "step_verified", "spec": {}, "written_at": now}), "planned", 1, now, now,
+               dumps(step["policy"])))
     nodes[step["name"]] = gid
     return gid

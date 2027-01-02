@@ -2,6 +2,13 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PYTHONPATH</key>
+		<string>/Users/OWNER/Personal/tanishi-ai</string>
+		<key>TANISHI_KILL_FILE</key>
+		<string>/Users/OWNER/.tanishi/KILL</string>
+	</dict>
 	<key>Label</key>
 	<string>com.tanishi.research-scouts</string>
 	<key>LowPriorityIO</key>
@@ -12,8 +19,7 @@
 	<string>Background</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>/usr/bin/env</string>
-		<string>python3</string>
+		<string>/opt/homebrew/bin/python3.12</string>
 		<string>-m</string>
 		<string>tanishi.research</string>
 		<string>tick</string>
@@ -21,10 +27,12 @@
 	<key>RunAtLoad</key>
 	<false/>
 	<key>StandardErrorPath</key>
-	<string>/tmp/tanishi-research-scouts.err.log</string>
+	<string>/Users/OWNER/.tanishi/logs/research-scouts.err.log</string>
 	<key>StandardOutPath</key>
-	<string>/tmp/tanishi-research-scouts.out.log</string>
+	<string>/Users/OWNER/.tanishi/logs/research-scouts.out.log</string>
 	<key>StartInterval</key>
 	<integer>3600</integer>
+	<key>WorkingDirectory</key>
+	<string>/Users/OWNER/Personal/tanishi-ai</string>
 </dict>
 </plist>

@@ -31,24 +31,39 @@ class EmergencyStop(RuntimeError):
     """The kill file appeared: no comparison was finished, so none is published."""
 
 
+class BadCost(ValueError):
+    """A collaborator reported a cost that is not a finite, non-negative number. Never treated as $0."""
+
+
+def parse_usd(cost: Any) -> float:
+    """The usd of a reported `cost`, read the way F23 reads it (`float()`, so "5.0" is 5), but strictly: a reply with
+    a cost that is not a finite, non-negative number is a refusal, never zero. `None` or an absent cost is 0."""
+    if isinstance(cost, Mapping):
+        cost = cost.get("usd", 0.0)
+    if cost is None:
+        return 0.0
+    if isinstance(cost, bool):
+        raise BadCost("a cost cannot be a boolean")
+    try:
+        usd = float(cost)
+    except (TypeError, ValueError) as e:
+        raise BadCost(f"a cost must be a number, got {type(cost).__name__}") from e
+    if not math.isfinite(usd) or usd < 0:
+        raise BadCost("a cost must be finite and not negative")
+    return usd
+
+
 class _Meter:
-    """The spend of one process: what its collaborators reported as `cost`, never less than zero."""
+    """The spend of one process: what its collaborators reported as `cost`."""
 
     def __init__(self) -> None:
         self.usd = 0.0
 
-    def add(self, cost: Any) -> None:
-        if isinstance(cost, Mapping):
-            cost = cost.get("usd", 0.0)
-        if isinstance(cost, bool) or not isinstance(cost, (int, float)) or not math.isfinite(cost) or cost < 0:
-            return
-        self.usd += float(cost)
-
     def wrap(self, fn: Callable) -> Callable:
         def metered(*args: Any, **kwargs: Any) -> Any:
             out = fn(*args, **kwargs)
-            if isinstance(out, Mapping):
-                self.add(out.get("cost"))
+            if isinstance(out, Mapping) and "cost" in out:
+                self.usd += parse_usd(out["cost"])  # a bad cost raises: F23 ends the cycle, the spend is not hidden
             return out
         return metered
 
@@ -63,16 +78,95 @@ def _check_process(p: Mapping[str, Any], role: str) -> str:
     return name
 
 
+def _git_clean(*args: str, cwd: Path | None = None) -> str:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    done = subprocess.run(["git", *args], capture_output=True, text=True, cwd=cwd, env=env, check=False)
+    if done.returncode != 0:
+        raise RuntimeError(f"git {args[0]} failed: {done.stderr.strip()[:300]}")
+    return done.stdout.strip()
+
+
 def _copy_repo(src: Path, dest: Path) -> None:
-    shutil.copytree(src, dest, symlinks=True)
+    """An independent repo: its own object store and its own refs, whatever the source is (a plain repo, a
+    worktree whose .git is a file, a submodule). No ref of the source ever moves. Every local branch is copied."""
+    _git_clean("clone", "--no-local", "--no-checkout", "--quiet", str(Path(src).resolve()), str(dest))
+    for line in _git_clean("for-each-ref", "refs/remotes/origin", "--format=%(refname:strip=3) %(objectname)",
+                           cwd=dest).splitlines():
+        name, _, sha = line.partition(" ")
+        if name and name != "HEAD":
+            _git_clean("update-ref", f"refs/heads/{name}", sha, cwd=dest)
+    _git_clean("remote", "remove", "origin", cwd=dest)
 
 
-def _run_arm(process: Mapping[str, Any], problems: list[dict], budget: dict, work: Path, label: str) -> dict:
-    """Run one process over every problem its budget reaches. Returns `{versions, spent_usd, order}`."""
+def _collect(arm_db: Path, repo: Path, live_branch: str) -> dict:
+    """Read an arm's archive and log into memory, with the promotions that can be re-derived. Nothing is trusted
+    from the rows alone."""
+    src = sqlite3.connect(arm_db)
+    src.row_factory = sqlite3.Row
+    try:
+        rows = src.execute("SELECT * FROM evolution_versions ORDER BY rowid").fetchall()
+        cols = [d[0] for d in src.execute("SELECT * FROM evolution_versions LIMIT 0").description]
+        plain = [dict(r) for r in rows]
+        promoted_events = {}
+        for (raw,) in src.execute("SELECT payload FROM events WHERE kind = 'evolution_promoted'"):
+            try:
+                p = json.loads(raw)
+                promoted_events[p["id"]] = p.get("commit_sha")
+            except (ValueError, KeyError, TypeError):
+                continue
+        verified: set[str] = set()
+        for r in plain:
+            if r["state"] != "promoted" or not r["commit_sha"] or promoted_events.get(r["id"]) != r["commit_sha"]:
+                continue
+            sha = r["commit_sha"]
+            has = subprocess.run(["git", "-C", str(repo), "cat-file", "-e", f"{sha}^{{commit}}"],
+                                 capture_output=True, check=False).returncode == 0
+            live = has and subprocess.run(
+                ["git", "-C", str(repo), "merge-base", "--is-ancestor", sha, f"refs/heads/{live_branch}"],
+                capture_output=True, check=False).returncode == 0
+            if live:
+                verified.add(r["id"])
+        return {"cols": cols, "rows": plain, "verified": verified}
+    finally:
+        src.close()
+
+
+def _import_rows(collected: dict) -> list[str]:
+    """Copy an arm's archive rows into the main Core State, with their events. A promoted row that could not be
+    re-derived is stored as rejected, with the reason, so the archive never says more than was shown."""
+    dst = db.open_db()
+    try:
+        db.migrate(dst)
+        cols = collected["cols"]
+        ids = []
+        for r in collected["rows"]:
+            if r["state"] == "promoted" and r["id"] not in collected["verified"]:
+                r = {**r, "state": "rejected", "promoted_at": None,
+                     "results": json.dumps({"reason": "a promotion that the arm's repo and log do not show"})}
+            dst.execute(f"INSERT INTO evolution_versions ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)})",
+                        tuple(r[c] for c in cols))
+            ids.append(r["id"])
+        dst.commit()
+        for vid in ids:
+            rec = l3.get(dst, l3.EvolutionVersion, vid)
+            events.emit(l3.EventKind.EVOLUTION_VERSION.value, rec.to_payload(), actor=scouts.ACTOR)
+            if rec.state is l3.VersionState.PROMOTED:
+                events.emit(l3.EventKind.EVOLUTION_PROMOTED.value, rec.to_payload(), actor=scouts.ACTOR)
+            elif rec.state is l3.VersionState.ROLLED_BACK:
+                events.emit(l3.EventKind.EVOLUTION_ROLLED_BACK.value, rec.to_payload(), actor=scouts.ACTOR)
+        return ids
+    finally:
+        dst.close()
+
+
+def _run_arm(process: Mapping[str, Any], problems: list[dict], budget: dict, arm_dir: Path) -> dict:
+    """Run one process over every problem its budget reaches, in `arm_dir` (its own repo copies and Core State, which
+    no other process can find because they are removed before the next arm starts). Returns what the archive and log
+    of each problem held, read into memory, and the spend."""
     from tanishi.evolution import EvolutionEngine
 
     meter = _Meter()
-    produced: list[str] = []
+    collected: list[dict] = []
     cycles, usd = int(budget["cycles"]), float(budget["usd"])
     for problem in problems:
         engine_kwargs = {k: v for k, v in problem.items() if k != "id"}
@@ -80,7 +174,7 @@ def _run_arm(process: Mapping[str, Any], problems: list[dict], budget: dict, wor
             raise EmergencyStop("the kill file exists")
         if meter.usd >= usd:
             break  # the budget is reached: this process starts nothing more
-        repo = work / label / str(problem["id"]) / "repo"
+        repo = arm_dir / str(problem["id"]) / "repo"
         repo.parent.mkdir(parents=True, exist_ok=True)
         _copy_repo(Path(engine_kwargs["repo"]), repo)
         engine_kwargs["repo"] = repo
@@ -106,34 +200,8 @@ def _run_arm(process: Mapping[str, Any], problems: list[dict], budget: dict, wor
             else:
                 os.environ["TANISHI_CORE_STATE_DB"] = main_db
         if arm_db.exists():
-            produced.extend(_import_archive(arm_db))
-    return {"versions": produced, "spent_usd": round(meter.usd, 10)}
-
-
-def _import_archive(arm_db: Path) -> list[str]:
-    """Copy an arm's archive rows into the main Core State database, with their events. Returns the version ids."""
-    src = sqlite3.connect(arm_db)
-    src.row_factory = sqlite3.Row
-    dst = db.open_db()
-    try:
-        db.migrate(dst)
-        rows = src.execute("SELECT * FROM evolution_versions ORDER BY rowid").fetchall()
-        cols = [d[0] for d in src.execute("SELECT * FROM evolution_versions LIMIT 0").description]
-        for r in rows:
-            dst.execute(f"INSERT INTO evolution_versions ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)})",
-                        tuple(r))
-        dst.commit()
-        for r in rows:
-            rec = l3.get(dst, l3.EvolutionVersion, r["id"])
-            events.emit(l3.EventKind.EVOLUTION_VERSION.value, rec.to_payload(), actor=scouts.ACTOR)
-            if rec.state is l3.VersionState.PROMOTED:
-                events.emit(l3.EventKind.EVOLUTION_PROMOTED.value, rec.to_payload(), actor=scouts.ACTOR)
-            elif rec.state is l3.VersionState.ROLLED_BACK:
-                events.emit(l3.EventKind.EVOLUTION_ROLLED_BACK.value, rec.to_payload(), actor=scouts.ACTOR)
-        return [r["id"] for r in rows]
-    finally:
-        src.close()
-        dst.close()
+            collected.append(_collect(arm_db, repo, engine_kwargs.get("live_branch", "evolution/live")))
+    return {"collected": collected, "spent_usd": round(meter.usd, 10)}
 
 
 def _accepted(versions: list[str]) -> int:
@@ -210,9 +278,15 @@ def compare_processes(*, comparison_id: str, incumbent: dict, challenger: dict, 
     try:
         arms: dict[str, dict] = {}
         for name, process in ((inc_name, incumbent), (cha_name, challenger)):
-            arms[name] = _run_arm(process, problems, {"cycles": cycles, "usd": usd}, work, name)
+            arm_dir = work / name
+            try:
+                arms[name] = _run_arm(process, problems, {"cycles": cycles, "usd": usd}, arm_dir)
+            finally:
+                shutil.rmtree(arm_dir, ignore_errors=True)  # the next process cannot find this one's work
     finally:
         shutil.rmtree(work, ignore_errors=True)
+    for arm in arms.values():
+        arm["versions"] = [vid for c in arm.pop("collected") for vid in _import_rows(c)]
     for arm in arms.values():
         arm["accepted_confirmed"] = _accepted(arm["versions"])
     inc_n, cha_n = arms[inc_name]["accepted_confirmed"], arms[cha_name]["accepted_confirmed"]
