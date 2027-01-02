@@ -586,6 +586,11 @@ class _WardenedOrigins(frozenset):
             return False
 
 
+UPSTREAM_TIMEOUT_S = 45  # a slow booking system may answer late; the form's capability allows 90 s in all
+POST_WAIT_S = 50  # how long op_submit waits for an answer to the request it sent
+GUARD_HEADER = "X-Tanishi-Guard"
+
+
 class _GuardProxy:
     """The browser's only way to the network: a loopback HTTP proxy that forwards a request only to an origin the
     objective names AND the Warden allows (asked each time), and never follows a redirect (the browser does, and its next
@@ -612,16 +617,31 @@ class _GuardProxy:
                 self.send_header("Content-Length", "0")
                 self.end_headers()
 
+            def _bad(self) -> None:
+                self.send_response(400)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def _upstream_failed(self) -> None:
+                # the request may have reached the site: the browser must not read this as "refused" or "not done"
+                self.send_response(504)
+                self.send_header(GUARD_HEADER, "upstream-error")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
             def _go(self) -> None:
                 url = self.path
                 try:
                     if not url.startswith("http://") or not origin_rules.is_allowed(url, allowed):
                         return self._deny()
+                    if len(self.headers.get_all("Content-Length") or []) > 1:
+                        return self._bad()  # two lengths: which one is the body? refuse at once
                     u = urllib.parse.urlsplit(url)
                     n = int(self.headers.get("Content-Length") or 0)
                     body = self.rfile.read(n) if n else None
-                    headers = {k: v for k, v in self.headers.items() if k.lower() not in outer.HOP}
-                    conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=30)
+                    headers = {k: v for k, v in self.headers.items() if k.lower() not in outer.HOP | {"host"}}
+                    headers["Host"] = u.netloc  # the origin that was checked, not what the client wrote
+                    conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=UPSTREAM_TIMEOUT_S)
                     conn.request(self.command, (u.path or "/") + (f"?{u.query}" if u.query else ""), body, headers)
                     r = conn.getresponse()
                     data = r.read()
@@ -635,7 +655,7 @@ class _GuardProxy:
                     conn.close()
                 except Exception:  # noqa: BLE001 - whatever went wrong, nothing else goes out
                     try:
-                        self._deny()
+                        self._upstream_failed()
                     except Exception:  # noqa: BLE001, S110
                         pass
 
@@ -689,6 +709,11 @@ class ReadingSession(BrowserSession):
             try:
                 return await coro_fn(*args)
             finally:
+                try:  # this session's cookie jar (one mission, its own origins only) outlives the browser
+                    if self._ctx is not None:
+                        self._jar = await asyncio.wait_for(self._ctx.cookies(), 5)
+                except Exception:  # noqa: BLE001, S110
+                    pass
                 await self._teardown()
 
     def _start_proxy(self) -> None:
@@ -718,6 +743,11 @@ class ReadingSession(BrowserSession):
                 else:
                     os.environ["NODE_OPTIONS"] = previous
         ctx = self._ctx
+        if launching and ctx is not None and getattr(self, "_jar", None):
+            try:
+                await ctx.add_cookies(self._jar)
+            except Exception:  # noqa: BLE001, S110
+                pass
         if ctx is not None and getattr(ctx, "_tanishi_pending_probe", None) is None:
             await ctx.add_init_script(_PENDING_PROBE)
             ctx._tanishi_pending_probe = True
@@ -817,6 +847,13 @@ class ReadingSession(BrowserSession):
         if form is None:
             raise Failed("No form field was given.", "invalid_args")
         before_url = page.url
+        sent: dict[Any, bool] = {}  # request -> still waiting for its answer
+        upstream_failed: list[str] = []
+        page.on("request", lambda r: sent.__setitem__(r, True) if r.method not in ("GET", "HEAD", "OPTIONS") else None)
+        page.on("requestfinished", lambda r: sent.__setitem__(r, False) if r in sent else None)
+        page.on("requestfailed", lambda r: sent.__setitem__(r, False) if r in sent else None)
+        page.on("response", lambda resp: upstream_failed.append(resp.url)
+                if resp.request in sent and resp.headers.get(GUARD_HEADER.lower()) == "upstream-error" else None)
         if submit:
             btn = form.get_by_role("button", name=submit)
             if await btn.count() == 0:
@@ -831,6 +868,12 @@ class ReadingSession(BrowserSession):
             await page.wait_for_load_state("load", timeout=10_000)
         except Exception:  # noqa: BLE001, S110 - a form that does not navigate
             pass
+        deadline = time.monotonic() + POST_WAIT_S
+        while any(sent.values()) and time.monotonic() < deadline:
+            await asyncio.sleep(0.25)
+        if any(sent.values()) or upstream_failed:
+            # the request left and its answer did not come: the outcome is unknown, not "not done"
+            raise TimeoutError("the form was sent and no answer came back")
         text = await self._settled_text()
         return {"url": page.url, "navigated": page.url != before_url, "title": await page.title(), "text": text}
 
@@ -842,7 +885,7 @@ def _entry_lines(text: str, match: list[str]) -> list[str]:
         return []
     out = []
     for line in (text or "").splitlines():
-        low = line.casefold()
+        low = line.casefold() + "\n" + urllib.parse.unquote_plus(line).casefold()  # a listing may show it percent-encoded
         if all(w in low for w in want):
             out.append(line.strip()[:300])
     return out
@@ -851,7 +894,7 @@ def _entry_lines(text: str, match: list[str]) -> list[str]:
 def _entry_lines_any(text: str, match: list[str]) -> list[str]:
     """Lines of a listing page that hold at least one of `match`: what a listing shows of an entry in its own words."""
     want = [str(m).strip().casefold() for m in match if str(m).strip()]
-    return [line.strip()[:300] for line in (text or "").splitlines() if want and any(w in line.casefold() for w in want)]
+    return [line.strip()[:300] for line in (text or "").splitlines() if want and any(w in line.casefold() + "\n" + urllib.parse.unquote_plus(line).casefold() for w in want)]
 
 
 MEMO_TEXT_MAX = 200_000
@@ -1139,7 +1182,7 @@ def contracts() -> list[tuple[l3.CapabilityContract, str]]:
                         "new entry on that page (default: the field values). A form does not deduplicate.",
             args_schema=_schema({"url": _S, "fields": obj, "listing_url": _S, "submit": _S,
                                  "match": {"type": "array", "items": _S}}, ["url", "fields", "listing_url"]),
-            timeout_s=60, permission=P.BUDGET, cost=l3.CostEstimate(seconds=10), retry=once,
+            timeout_s=90, permission=P.BUDGET, cost=l3.CostEstimate(seconds=10), retry=once,
             idempotency=I.LOOKUP, has_lookup=True,
             verify="The listing page shows the new entry, and fewer matching entries were there before the "
                    "submission.", **common), "playwright"),
