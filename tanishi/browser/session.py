@@ -141,6 +141,8 @@ class BrowserSession:
         async with self._lock:
             return await coro_fn(*args)
 
+    EXTRA_LAUNCH_ARGS: tuple[str, ...] = ()  # a subclass may add launch flags (F17's reading session does)
+
     # ------------------------------------------------------------ launch and close
 
     def _blocked(self) -> str:
@@ -176,7 +178,7 @@ class BrowserSession:
                   "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
                   "--webrtc-ip-handling-policy=disable_non_proxied_udp",
                   "--disable-features=WebRtcHideLocalIpsWithMdns,WebRTC-H264WithOpenH264FFmpeg",
-                  f"--host-resolver-rules={rules}"])
+                  f"--host-resolver-rules={rules}", *self.EXTRA_LAUNCH_ARGS])
         self._ctx.set_default_timeout(ACT_TIMEOUT_MS)
         self._ctx.set_default_navigation_timeout(NAV_TIMEOUT_MS)
         await self._ctx.add_init_script(_NO_WEBRTC)

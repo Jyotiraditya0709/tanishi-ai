@@ -212,15 +212,22 @@ def _add(conn: sqlite3.Connection, mission: sqlite3.Row, reply: dict[str, Any], 
 
 
 _KEY_KIND = "step_key_inherited"
-_NOT_THE_EFFECT = ("lookup_query", "match", "listing_url")
+_DENIED_KIND = "call_denied"
+_NOT_THE_EFFECT = ("lookup_query", "match", "listing_url", "submit")
 
 
 def effective_key(conn: sqlite3.Connection, idem_key: str) -> str:
-    """The key an effect is sent and remembered under. A task that replaces one whose act happened but did not verify
-    (or whose outcome stayed unknown) keeps the first task's key, so a service that honours it applies the effect once."""
+    """The key an effect is sent and remembered under. A task whose effect an earlier task of the mission may already
+    have applied keeps that first task's key, so a service that honours it applies the effect once and a lookup of it
+    finds what the first act did."""
     row = conn.execute("SELECT payload FROM events WHERE kind=? AND json_extract(payload, '$.step_key')=? "
                        "ORDER BY id DESC LIMIT 1", (_KEY_KIND, idem_key)).fetchone()
     return json.loads(row[0])["inherits"] if row else idem_key
+
+
+def inherits(conn: sqlite3.Connection, idem_key: str) -> bool:
+    """Does the step with this key carry the key of an earlier step (its effect may be applied already)?"""
+    return effective_key(conn, idem_key) != idem_key
 
 
 def _same_effect(a: dict[str, Any], b: dict[str, Any]) -> bool:
@@ -228,35 +235,56 @@ def _same_effect(a: dict[str, Any], b: dict[str, Any]) -> bool:
             == {k: v for k, v in (b or {}).items() if k not in _NOT_THE_EFFECT})
 
 
-def _inherit_keys(conn: sqlite3.Connection, mid: str, replaced: dict[str, str], add: list[dict[str, Any]],
-                  new_tasks: dict[str, str]) -> None:
-    """Record, for each replacement of a failed task that may have acted, the key the first task acted under."""
-    from tanishi.capabilities import contract_for
-
-    for old, key in replaced.items():
-        new = new_tasks.get(key)
-        t = next((x for x in add if x["key"] == key), None)
-        old_step = conn.execute("SELECT idem_key, capability, input, state, error FROM mission_steps WHERE node_id=? "
-                                "ORDER BY id DESC LIMIT 1", (old,)).fetchone()
-        new_step = conn.execute("SELECT idem_key FROM mission_steps WHERE node_id=?", (new,)).fetchone() if new else None
-        if not (t and old_step and new_step) or old_step["state"] != "failed" or old_step["capability"] != t["capability"]:
-            continue
-        c = contract_for(t["capability"])
-        if c is None or c.idempotency == l3.Idempotency.PURE:
-            continue
+def _may_have_acted(row: sqlite3.Row) -> bool:
+    """Could this earlier step have applied its effect? Everything but a step that never ran, or one the Warden or the
+    argument check refused before anything was sent."""
+    if row["state"] in ("ready", "dropped"):
+        return False
+    if row["state"] == "failed":
         try:
-            kind = json.loads(old_step["error"] or "{}").get("kind")
+            kind = json.loads(row["error"] or "{}").get("kind")
         except ValueError:
             kind = None
-        if kind not in ("verify_failed", "retries_exhausted") or not _same_effect(json.loads(old_step["input"]),
-                                                                                  t.get("args") or {}):
+        return kind != "warden_denied" and (row["attempt"] or 0) > 0
+    return True
+
+
+def _inherit_keys(conn: sqlite3.Connection, mid: str, add: list[dict[str, Any]], new_tasks: dict[str, str]) -> None:
+    """Exactly once is a property of the effect, not of the key the brain chose. For each new task that could change
+    something, find the earlier steps of this mission with the same capability, target and substance that may have acted
+    (done, failed after the act, unknown, in flight), whatever their key or state, and record that it carries the first
+    one's key. The runner then looks the effect up before acting (plans.engine): found, it is done; absent, it is
+    acted on once; cannot tell, the mission pauses for the owner."""
+    from tanishi.capabilities import contract_for
+
+    for t in add:
+        new = new_tasks.get(t["key"])
+        new_step = conn.execute("SELECT id, idem_key FROM mission_steps WHERE node_id=?", (new,)).fetchone() if new else None
+        c = contract_for(t["capability"])
+        if new_step is None or c is None or c.idempotency == l3.Idempotency.PURE:
             continue
-        ev(conn, _KEY_KIND, {"mission_id": mid, "step_key": new_step["idem_key"],
-                             "inherits": effective_key(conn, old_step["idem_key"])}, mid)
+        args = t.get("args") or {}
+        for old in conn.execute("SELECT id, idem_key, input, state, error, attempt FROM mission_steps WHERE mission_id=? "
+                                "AND capability=? AND id<>? ORDER BY id", (mid, t["capability"], new_step["id"])):
+            try:
+                same = _same_effect(json.loads(old["input"]), args)
+            except ValueError:
+                continue
+            if same and _may_have_acted(old):
+                ev(conn, _KEY_KIND, {"mission_id": mid, "step_key": new_step["idem_key"],
+                                     "inherits": effective_key(conn, old["idem_key"]), "from_step": old["id"]}, mid)
+                break
 
 
-def _was_denied(conn: sqlite3.Connection, mid: str, capability: str, args: dict[str, Any]) -> bool:
-    """Did the Warden already refuse a call of this mission with this capability and these very arguments?"""
+def note_denied(conn: sqlite3.Connection, mid: str, capability: str, args: dict[str, Any]) -> None:
+    """The Warden refused this call (a task, a task's done-check or the objective's check): remember it for the mission."""
+    with tx(conn):
+        ev(conn, _DENIED_KIND, {"mission_id": mid, "capability": capability, "args": dumps(args)}, mid)
+
+
+def was_denied(conn: sqlite3.Connection, mid: str, capability: str, args: dict[str, Any]) -> bool:
+    """Did the Warden already refuse a call of this mission with this capability and these very arguments, as a task, a
+    done-check or the objective's check?"""
     want = dumps(args)
     for r in conn.execute("SELECT input, error FROM mission_steps WHERE mission_id=? AND capability=? AND state='failed'",
                           (mid, capability)):
@@ -266,7 +294,18 @@ def _was_denied(conn: sqlite3.Connection, mid: str, capability: str, args: dict[
                 return True
         except ValueError:
             continue
+    for _i, _k, p in _events(conn, mid, (_DENIED_KIND,)):
+        if p.get("capability") == capability and p.get("args") == want:
+            return True
     return False
+
+
+_was_denied = was_denied
+
+
+def denied_checks(conn: sqlite3.Connection, mid: str) -> set[tuple[str, str]]:
+    """(capability, arguments as text) of every check call the Warden refused in this mission."""
+    return {(p.get("capability"), p.get("args")) for _i, _k, p in _events(conn, mid, (_DENIED_KIND,))}
 
 
 def _link(conn: sqlite3.Connection, tasks: list[dict[str, Any]], new_tasks: dict[str, str], keys: dict[str, str]) -> None:
@@ -395,7 +434,7 @@ def apply_replan(conn: sqlite3.Connection, mid: str, reply: dict[str, Any], *, k
         new_tasks, new_projects = _add(conn, mission, {**reply, "tasks": add}, to, projects, now, brain, model)
         merged = {**keys, **new_tasks}
         _link(conn, add, new_tasks, merged)
-        _inherit_keys(conn, mid, replaced, add, new_tasks)
+        _inherit_keys(conn, mid, add, new_tasks)
         for old, key in replaced.items():  # what waited for the old node now waits for its replacement
             new = new_tasks[key]
             conn.execute("UPDATE OR IGNORE plan_deps SET depends_on=? WHERE depends_on=? AND node_id IN "
