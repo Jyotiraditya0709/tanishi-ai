@@ -54,8 +54,11 @@ Rewritten, not appended. Last update: 2027-01-01, Level 3 setup (no agents ran; 
   F25 now 19/19, later L1-L4 passed (later L5: records on main; owner O1: launchd); F26 now 9/9 (later: the 7/30-day run;
   owner: real objectives, unannounced kills).
 - Integrity clean for all of these (builders' non-merge commits touch no exam material or protected path).
-- Cross-checked BUILT on the landing branch, landing in #87: F16 now 27/27 (later: real brain), F22 now 20/20 (later:
-  pilot, full run, publication).
+- F16 BUILT on main 26cbb59: "labels: now 27/27 pass, later 0/1 pass" (later: one real planning run on the owner's plan).
+- F22 BUILT on main 26cbb59: "now: 20 sub-checks, 20 pass", later 3 not run (pilot, full run, publication: hours of
+  local-model time). Integrity clean for both; held-out hashes match.
+- D58 (2027-01-02): tests/loop/test_site_area.py's hook test clears PYTHONPATH (setup only); under the F09 tool an outer
+  sitecustomize shadowed its venv's own and failed every rule-3 baseline that judged it. PR #90 with F03's strengthener.
 
 ## Evidence on main (2027-01-02, fresh clones of origin/main c8f6368, verifiers who built none of these)
 - **F02 PASSES (flipped by #86, 2027-01-02).** `python build/checks/run.py F02` exit 0, "F02: 21 passed, 0 failed". Integrity
