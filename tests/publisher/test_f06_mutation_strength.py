@@ -552,3 +552,24 @@ def test_rerun_and_ollama_digest_are_called_and_annotated(tmp_path):
     assert type(None) in typing.get_args(typing.get_type_hints(rerun_mod.ollama_digest)["base_url"])
     ret = typing.get_type_hints(publish_mod._next_attempt)["return"]
     assert typing.get_args(ret)[0] is int and type(None) in typing.get_args(typing.get_args(ret)[1])
+
+
+def test_next_attempt_refuses_a_receipt_the_branch_deleted_since_it_forked(tmp_path):
+    repo = tmp_path / "h"
+    (repo / "receipts" / "FX1").mkdir(parents=True)
+    run(repo, "init", "-q", "-b", "main")
+    old = repo / OLD_RECEIPT
+    old.write_text(json.dumps({"entry": "FX1", "attempt": 1, "previous": None}))
+    run(repo, "add", "-A")
+    run(repo, "commit", "-q", "-m", "base with a receipt")
+    base = run(repo, "rev-parse", "HEAD").strip()
+    store = _git.ObjectStore(repo)
+    # Kept: the next attempt is 2 and it chains to the old receipt's hash.
+    attempt, previous = publish_mod._next_attempt(store, base, base, "FX1")
+    assert (attempt, previous) == (2, fmt.sha256_bytes(old.read_bytes()))
+    run(repo, "checkout", "-q", "-b", "branch")
+    run(repo, "rm", "-q", OLD_RECEIPT)
+    run(repo, "commit", "-q", "-m", "drop it")
+    head = run(repo, "rev-parse", "HEAD").strip()
+    with pytest.raises(fmt.ReceiptError, match="the branch deletes receipts/FX1/FX1-attempt-1-aaaaaaaaaaaa.json"):
+        publish_mod._next_attempt(_git.ObjectStore(repo), head, base, "FX1")
