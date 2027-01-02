@@ -19,10 +19,10 @@ Rewritten, not appended. Last update: 2027-01-02 ~11:20 UTC.
 |---|---|---|
 | F01 | 33/37 with the live Warden; 37/37 with the owner's two Warden patches (59804cc) | rule 3 on e9fb625..b937ad3 with the F01b strengthener tests (on main since #92), then park |
 | F02 | **passes** (#86) | - |
-| F03 | 38/69 on main; 68/69 with the owner CI patch in a scratch copy, the 1 is b10 (second OS user) | rule 3 at ff4af43 (55c523b..b74888c): FAIL, 391 mutants, **1 unexplained** (needs/gate.py:97 `>=`->`>` at query_cap); strengthener running, then park |
+| F03 | **PARKED (2027-01-02).** On main e9b38e6: 38/69 as is; 68/69 with the owner CI patch in a scratch copy, the 1 is b10 (second OS user). Rule 3 on main e9b38e6 (55c523b..b74888c): PASS, 391 mutants, 388 killed, 3 explained, 0 unexplained | owner: CI patch + second OS user (Needs the owner) |
 | F04 | check exit 0 on main 26cbb59 (18/18) | rule 3 at e2e475c (55c523b..7ef49b2): FAIL, 402 mutants, 48 unexplained (arena/judge.py 30, ollama.py 8, runner.py 4, sandbox 5, north_star 1); strengthener running |
 | F05 | check exit 0 on main 26cbb59 (11/11) | rule 3 at e2e475c: 599e0a8..e9fb625 FAIL 49 unexplained (loop/runner.py 36); 55c523b..ac041b7 FAIL 47 (sitewatch.py 34); strengthener running |
-| F06 | check exit 0 (60/60) | rule 3 at e2e475c (55c523b..7221090): FAIL, 622 mutants, **1 unexplained** (publisher/publish.py:206 exist_ok); strengthener running, then flip |
+| F06 | **PASSES (2027-01-02).** | - |
 | F07 | check exit 0 on main 59804cc (24/24) | rule 3 at e2e475c (55c523b..0258601): FAIL, 349 mutants, 215 unexplained (brain.py 67, relevance.py 56, manager.py 20, cli.py 18); strengthener running |
 | F08 | **passes** (#86) | - |
 | F09 | last full run 37/57 (62a355d, December); the F09 gate/policy/sandbox branches landed since | full verifier run on main after the rule-3 runs |
@@ -43,6 +43,20 @@ Rewritten, not appended. Last update: 2027-01-02 ~11:20 UTC.
 | F24 | fixer (#97): retries failed brain calls (D50), no closing call after a verified delivery; now 19/20; exam r3 (#98, D63) corrects the fake cost target to the cost above the D57 floor | verify on main (latency target under load is the open risk) |
 | F25 | BUILT (19/19 now) | later L5: records on main; owner O1 launchd |
 | F26 | BUILT (9/9 now) | later: the 7/30-day run; owner: real objectives, unannounced kills |
+
+## Evidence on main (2027-01-02 afternoon, verifiers who built none of these)
+- **F06 PASSES.** (1) Exam integrity: builder commits cee394c, 8c2c55b, 9807ed7 touch only tanishi/publisher, its own test,
+  CLAIMS and a run note; fixer and strengthener commits only tanishi/publisher, new tests/publisher files, GATE_BREAKS and run
+  notes (tests/breaks/test_f06_breaks.py came in as a breaker file via e7a8cfa). (2) Independent verdict on a fresh clone of
+  main e9b38e6: `python build/checks/run.py F06` exit 0, "F06: 60/60 sub-checks passed in 447s". (3) Rule 3 on main e9b38e6,
+  independent verifier: `f09.py --changed 55c523b..7221090` exit 0, 622 mutants, 622 killed, 0 unexplained, 6 controls:
+  "rule 3 PASS, 27 passed, 0 failed (1007s)". (4) Real path: the check runs the publisher CLI on real git repos and verifies
+  receipts. (5) Honest record: round 1 (41 survivors), #89 (1 left), #98 (0), all in this file. Logs:
+  ~/Personal/tanishi-run-logs/verify-f06-f03-20270102/, rule3-f06-f03-main-20270102/.
+- **F03 PARKED.** Fresh clone of e9b38e6: "F03: 38 passed, 31 failed" (b10, d1-d10, d13-d22, e1-e5, e7, f1-f3, fc1: the CI
+  exam guard is not in .github/). With build/owner-patches/F03-ci-exam-guard.patch applied in a scratch copy: "F03: 68 passed,
+  1 failed", the 1 is b10 (held-out root owned by uid 501, this user). Rule 3 on main e9b38e6: exit 0, "rule 3 PASS, 28 passed,
+  0 failed (1420s)", 3 survivors explained by the ledger (needs/cli.py). Integrity clean (as recorded for #62, #90, #98).
 
 ## Level 3 verdicts on main (2027-01-02 ~01:00-01:20 UTC, origin/main 59804cc, fresh clones, verifiers who built none)
 - F15 PROVED on main: `run.py F15` exit 0, "F15: PASS (31/31 sub-checks passed)". Rule 3 (D56) running before the flip.
@@ -321,6 +335,8 @@ Rewritten, not appended. Last update: 2027-01-02 ~11:20 UTC.
   (it reached PyPI). The test no longer runs install steps.
 
 ## Needs the owner
+- **F03 (parked):** apply build/owner-patches/F03-ci-exam-guard.patch and make the exam-guard and gates checks required;
+  give the held-out folder to a second OS user (build/owner-patches/F03-heldout-second-user.md). Then the lead re-verifies.
 - **Check your memory database** (/Users/jmishra/tanishi-private/db.sqlite): restore core_memory user_location from a backup
   if it held a real value before 2026-12-27 01:05:34, and remove test rows from agents' runs (for example 'User has a bank
   password' memories from 2026-12-26). What the F07 fixer removed is listed in
