@@ -31,6 +31,8 @@ logger = logging.getLogger(__name__)
 MAX_BRAIN_CALLS = 24  # per mission, wasted cheap calls included: a brain that loops is stopped
 MAX_STALLS = 2  # replies with no action that do not say done
 PLAN_LIMIT_WAITS = (30.0, 120.0, 300.0)  # a plan limit pauses the mission; it is not a failed attempt
+CLEAR_AT = 3  # clearing asks for notes (and drops results) once a prompt would hold this many results: the notes
+# cost output time on every call, and a short prompt is not worth it
 MAX_CALL_RETRIES = 2  # a call that ran and failed (D50: a known failed outcome) is asked again, at most this often
 
 
@@ -258,12 +260,13 @@ class Runner:
     async def run_mission(self, m: Mission) -> MissionRun:
         run = MissionRun(m)
         ctx = prompts.MissionContext(m.objective)
-        schema = prompts.schema_for(self.cfg, list(m.tools))
         caps = self._caps_json(m)
         stalls = 0
         try:
             with capabilities.mission_scope(m.id):
                 while len(run.calls) < MAX_BRAIN_CALLS:
+                    schema = prompts.schema_for(self.cfg, list(m.tools),
+                                                notes=self.cfg.clearing and len(ctx.entries) >= CLEAR_AT)
                     reply = await self._decide(run, ctx, schema, caps)
                     if reply is None:
                         break
@@ -303,6 +306,8 @@ class Runner:
                         ctx.history.append(entry)
                     if reply.done:
                         break
+                    if run.effect_ok and self.cfg.label != "none":
+                        break  # a technique arm does not spend a call on hearing "done" after a receipt
         except Exception as e:  # noqa: BLE001 - one mission's failure is its outcome, not the run's
             run.error = f"{type(e).__name__}: {str(e)[:200]}"
             logger.warning("mission %s stopped: %s", m.id, run.error)

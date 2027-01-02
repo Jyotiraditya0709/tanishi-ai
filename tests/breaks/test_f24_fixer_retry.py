@@ -24,7 +24,7 @@ def test_a_mission_whose_brain_call_failed_once_is_asked_again_and_delivers(worl
 
 
 def test_a_failure_on_the_very_first_call_is_retried_within_a_bound(world, tmp_path):  # noqa: F811
-    srv, wl, env = world({"error_on_call": 0})
+    _srv, wl, env = world({"error_on_call": 0})
     r = _run(wl, env, "none", tmp_path / "out")
     assert r.returncode == 0, r.stderr[-1500:]
     assert len(_calls(env)) <= 3 + 2 * 3 + 4  # bounded
