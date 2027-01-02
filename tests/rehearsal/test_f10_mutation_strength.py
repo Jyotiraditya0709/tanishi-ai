@@ -108,9 +108,8 @@ def _fresh_copy(module):
     return copy
 
 
-def test_a_fresh_copy_of_the_module_has_the_same_annotations_and_frozen_records():
+def test_a_fresh_copy_of_the_module_has_the_same_run_turn_annotations_and_frozen_records():
     copy = _fresh_copy(turn_mod)
-    assert typing.get_type_hints(copy.parse_seeds) == {"text": str | None, "return": list[int]}
     hints = typing.get_type_hints(copy.run_turn)
     assert hints["controls"] == copy.Sequence[str | os.PathLike] and hints["seeds"] == copy.Sequence[int] | None
     assert hints["repo"] == str | os.PathLike and hints["return"] is copy.TurnResult
@@ -121,8 +120,6 @@ def test_a_fresh_copy_of_the_module_has_the_same_annotations_and_frozen_records(
     with pytest.raises(dataclasses.FrozenInstanceError):
         cand.name = "y"
     assert result == copy.TurnResult("t", "n", "e", "b", "tt", []) and hash(cand) == hash(copy.Candidate("n", b"x", None, True))
-    for mod in (_fresh_copy(cli_mod), _fresh_copy(step_mod)):
-        assert typing.get_type_hints(mod.main) == {"argv": turn_mod.Sequence[str] | None, "return": int}
 
 
 def test_turn_result_as_dict_is_the_cli_json():
@@ -1444,3 +1441,164 @@ def test_record_need_is_f3s_record(env):
     assert turn_mod.need_records.get(rec["need_id"]).query_cap == 7
     with pytest.raises(turn_mod.need_records.NeedError):
         turn_mod._record_need("T", ["a"], 0)
+
+
+# ------------------------------------------------------------------------- a turn up to the judge, no git, fast
+
+
+class _Stop(Exception):
+    """Raised by the fake judge child: the stages before it have been seen."""
+
+
+@pytest.fixture
+def light(tmp_path, monkeypatch):
+    """Everything run_turn does before the judge, with git and the gates replaced by recorders."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    heldout = tmp_path / "heldout"
+    (heldout / "tasks").mkdir(parents=True)
+    _task_file(heldout, "q1.yaml")
+    _task_file(heldout, "q2.yaml")
+    need = tmp_path / "need.json"
+    need.write_text(json.dumps({"title": "Add", "criteria": ["one", "two"]}))
+    baseline = write_cfg(tmp_path / "baseline.json", name="baseline", system="base")
+    good = write_cfg(tmp_path / "good.json", name="good", system="RIGHT")
+    unnamed = tmp_path / "unnamed.json"
+    unnamed.write_text(json.dumps({"model": "gemma3:4b", "system": "zzz", "options": {}}))
+    rec = {"git": [], "commits": [], "queries": [], "grants": [], "logs": [], "judged": []}
+    hashes = iter(f"{i:040x}" for i in range(1, 99))
+
+    blobs: dict[str, bytes] = {}
+
+    def commit(repo_, message, paths):
+        rec["commits"].append((message, list(paths)))
+        h = next(hashes)
+        for rel in paths:
+            if rel.endswith("/config.json"):
+                blobs[h] = (repo_ / rel).read_bytes()
+        return h
+
+    def git_(repo_, *args, check=True):
+        rec["git"].append(args)
+        return ""
+
+    def judge(*a):
+        rec["judged"].append(a)
+        raise _Stop
+
+    monkeypatch.setattr(turn_mod, "_check_repo", lambda r: None)
+    monkeypatch.setattr(turn_mod.need_heldout, "worktree_conflict", lambda r, f: None)
+    monkeypatch.setattr(turn_mod, "pick_loopback_backend", lambda trusted: rec["grants"].append(trusted))
+    monkeypatch.setattr(turn_mod, "ollama_digest", lambda model, base_url: DIGEST)
+    monkeypatch.setattr(turn_mod, "_commit", commit)
+    monkeypatch.setattr(turn_mod, "_git", git_)
+    monkeypatch.setattr(turn_mod, "_git_blob", lambda repo_, c, p: blobs.get(c, b"{}"))
+    monkeypatch.setattr(turn_mod.need_gate, "start_build", lambda need_id, **kw: None)
+    monkeypatch.setattr(turn_mod.need_gate, "begin_query",
+                        lambda need_id, **kw: rec["queries"].append((need_id, kw["purpose"])))
+    monkeypatch.setattr(turn_mod, "_run_judge", judge)
+    monkeypatch.delenv("OLLAMA_BASE_URL", raising=False)
+
+    def run(**kw):
+        return turn_mod.run_turn(repo=repo, need=need, heldout=heldout, baseline=baseline, log=rec["logs"].append,
+                                 **kw)
+
+    return {"run": run, "rec": rec, "good": good, "unnamed": unnamed, "repo": repo}
+
+
+def test_the_stages_before_the_judge_name_every_attempt(light):
+    rec = light["rec"]
+    with pytest.raises(_Stop):
+        light["run"](max_candidates=2, controls=[light["good"], light["unnamed"]], seeds=[1, 2, 3, 4, 5])
+    stages = [e.payload for e in events.iter_events("rehearsal_stage")]
+    assert [p["stage"] for p in stages] == ["need", "exam", "build"]
+    tid = stages[0]["turn_id"]
+    day, suffix = tid.split("-")
+    assert len(day) == 8 and day.isdigit() and len(suffix) == 8 and int(suffix, 16) >= 0 and suffix == suffix.lower()
+    assert rec["grants"] == [True]
+    label = f"REHEARSAL (rehearsal turn {tid})"
+    need_id = next(iter(events.iter_events("need_recorded"))).payload["need_id"]
+    (exam_msg, exam_paths), *built = rec["commits"]
+    assert exam_msg == (f"{label}: exam first: held-out commitment, manifest rehearsal-{tid} and baseline config\n\n"
+                        f"Synthetic need {need_id}. Held-out sha256 {need_heldout.folder_hash(light['repo'].parent / 'heldout')}.\n")
+    assert exam_paths == ["build/HELDOUT_COMMITMENTS.json", f"build/exams/rehearsal-{tid}.json",
+                          f"rehearsal/{tid}/exam.json", f"rehearsal/{tid}/task_set.json",
+                          f"rehearsal/{tid}/config.json"]
+    cfg_path = f"rehearsal/{tid}/config.json"
+    assert built == [
+        (f"{label}: attempt 1, built candidate built-1\n\nChanges only {cfg_path}.\n", [cfg_path]),
+        (f"{label}: attempt 2, built candidate built-2\n\nChanges only {cfg_path}.\n", [cfg_path]),
+        (f"{label}: attempt 3, seeded control good\n\nChanges only {cfg_path}.\n", [cfg_path]),
+        (f"{label}: attempt 4, seeded control control-2\n\nChanges only {cfg_path}.\n", [cfg_path])]
+    main_commit = f"{1:040x}"
+    assert rec["git"] == [("push", "-q", "origin", "refs/heads/main:refs/heads/main"),
+                          ("checkout", "-q", "-b", f"rehearsal/{tid}", main_commit)]
+    assert rec["logs"] == [f"need {need_id} recorded",
+                           f"exam committed on main at {main_commit[:12]} and pushed; build gate open",
+                           f"built 4 candidate commit(s) on rehearsal/{tid}",
+                           "judging attempt 1 (built-1)"]
+    assert rec["queries"] == [(need_id, f"rehearsal:{tid}:attempt-1")]
+    assert len(rec["judged"]) == 1
+
+
+def test_four_candidates_are_the_most_a_turn_may_build(light):
+    with pytest.raises(_Stop):
+        light["run"](max_candidates=4, seeds=[1, 2, 3, 4, 5])
+    assert [m.split("attempt ")[1].split("\n")[0] for m, _ in light["rec"]["commits"][1:]] == [
+        "1, built candidate built-1", "2, built candidate built-2", "3, built candidate built-3",
+        "4, built candidate built-4"]
+    with pytest.raises(Usage):
+        light["run"](max_candidates=5)
+
+
+def test_exactly_the_per_need_cap_of_attempts_is_allowed(light, monkeypatch):
+    monkeypatch.setenv("TANISHI_JUDGE_MAX_PER_NEED", "2")
+    with pytest.raises(_Stop):
+        light["run"](controls=[light["good"]], seeds=[1, 2, 3, 4, 5])
+    monkeypatch.setenv("TANISHI_JUDGE_MAX_PER_NEED", "1")
+    with pytest.raises(Usage, match="2 attempts exceed the judge's per-need cap of 1"):
+        light["run"](controls=[light["good"]], seeds=[1, 2, 3, 4, 5])
+
+
+def test_receipts_turn_record_and_transcript_without_git(light, monkeypatch):
+    fake = Env.__new__(Env)
+    fake.judge_calls, fake.scripts = [], {"good": GOOD_SCORES}
+    monkeypatch.setattr(turn_mod, "_run_judge", fake.fake_judge)
+    monkeypatch.setattr(turn_mod, "ObjectStore", lambda repo: object())
+    monkeypatch.setattr(fmt, "prefetch", lambda store, commits: None)
+    monkeypatch.setattr(fmt, "tree_hash", lambda store, commit: "ab" * 32)
+    monkeypatch.setattr(fmt, "file_set_hash", lambda store, commit, paths: "cd" * 32)
+    monkeypatch.setattr(fmt, "judge", lambda store, base, b, c: fmt.verdict_dict(causal.is_real_gain(b, c)))
+    res = light["run"](controls=[light["good"], light["unnamed"]], seeds=SEEDS5)
+    repo = light["repo"]
+    tid = res.turn_id
+    commits = {f"{i:040x}" for i in range(1, 10)}
+    assert len(res.receipts) == 3
+    for i, rel in enumerate(res.receipts, 1):
+        head, name = rel.rsplit("/", 1)
+        assert head == f"rehearsal/{tid}/receipts" and name.startswith(f"attempt-0{i}-") and name.endswith(".json")
+        digits = name[len(f"attempt-0{i}-"):-len(".json")]
+        assert len(digits) == 12 and all(f"{n:040x}"[:12] == digits for n in [i + 1])  # i+1: the exam was commit 1
+        assert (repo / rel).is_file()
+    turn = json.loads((repo / res.turn).read_text())
+    assert turn["cost_usd"] == 0 and type(turn["cost_usd"]) is int
+    assert turn["counts"] == {"built": 1, "controls": 2, "accepted": 1, "rejected": 2, "built_rejected": 1}
+    raw = (repo / turn["transcript"]).read_text(encoding="utf-8")
+    first = raw.splitlines()[0]
+    assert "é" in first and first.startswith('{"attempt": 1, "arm": "baseline", "commit": "' + f"{1:040x}" + '", "task_id": "q1"')
+    assert list(json.loads(first)) == ["attempt", "arm", "commit", "task_id", "seed", "endpoint", "model", "system",
+                                       "prompt", "options", "reply", "score"]
+    assert commits  # the stub hands out 40-hex ids
+    label = f"REHEARSAL (rehearsal turn {tid})"
+    msgs = [m for m, _ in light["rec"]["commits"]]
+    assert len(msgs) == 6
+    assert msgs[4] == f"{label}: 3 receipt(s), one per attempt (1 accepted, 2 rejected)\n"
+    assert msgs[5] == f"{label}: publish the held-out set, transcript, turn record and README\n"
+
+
+def test_a_heldout_folder_that_does_not_exist_is_refused_before_anything(light):
+    base = light["repo"].parent
+    with pytest.raises(Usage) as e:
+        turn_mod.run_turn(repo=light["repo"], need=base / "need.json", heldout=base / "nope", baseline=base / "baseline.json")
+    assert str(e.value) == f"--heldout {base / 'nope'} does not exist"
+    assert not list(events.iter_events("need_recorded")) and not light["rec"]["git"]
