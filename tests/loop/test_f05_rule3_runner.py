@@ -10,17 +10,14 @@ import json
 import re
 import shutil
 import subprocess
-import tempfile
 import typing
-from contextlib import contextmanager
 from dataclasses import FrozenInstanceError
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
 from tanishi.core_state import events
-from tanishi.core_state.db import open_db
+from tanishi.core_state.db import migrate, open_db
 from tanishi.observability.attribution import Verdict
 
 R = importlib.import_module("tanishi.loop.runner")
@@ -48,67 +45,6 @@ def _make_repo(root, files):
     git(root, "add", "-A")
     git(root, "commit", "-q", "-m", "base")
     return root
-
-
-@pytest.fixture
-def repo(tmp_path):
-    return _make_repo(tmp_path / "repo", FILES)
-
-
-@contextmanager
-def copy_ws(repo):
-    with tempfile.TemporaryDirectory() as d:
-        dest = Path(d) / "ws"
-        shutil.copytree(repo, dest, ignore=shutil.ignore_patterns(".git"), symlinks=True)
-        yield dest
-
-
-def junk_ws(count):
-    """A workspace factory whose copies also hold `count` files HEAD does not have."""
-    @contextmanager
-    def factory(repo):
-        with copy_ws(repo) as ws:
-            for i in range(count):
-                (ws / f"junk{i:02d}.tmp").write_text("x")
-            yield ws
-    return factory
-
-
-class Scores:
-    def __init__(self, gain=0.2):
-        self.gain = gain
-        self.tasks = []
-
-    def scorer(self, arm, slice_, task, seed, ws):
-        self.tasks.append((slice_, task))
-        text = (Path(ws) / "app/core.py").read_text()
-        return 0.5 + (self.gain if "LEVEL = 2" in text else 0.0), 0.001
-
-    def sealed(self, arm, ws, seed):
-        return 0.5, 0.002
-
-
-def analyst(failure):
-    return {"diagnosis": "level too low", "hypothesis": "raise the level", "predicted_gain": 0.1, "cost": 0.05}
-
-
-def good(ws, hyp):
-    (Path(ws) / "app/core.py").write_text("LEVEL = 2\n")
-    return {"summary": "raise level", "cost": 0.1}
-
-
-def nothing(ws, hyp):
-    return {"summary": "", "cost": 0.0}
-
-
-def make(repo, scores=None, **kw):
-    scores = scores or Scores()
-    args = {"repo": repo, "analyst": analyst, "proposer": good, "unit_tests": lambda ws: True,
-            "regression": lambda ws: True, "scorer": scores.scorer, "sealed": scores.sealed,
-            "practice_tasks": PRACTICE, "frontier_tasks": FRONTIER, "seeds": SEEDS, "confirm_seeds": CONFIRM,
-            "workspace_factory": copy_ws}
-    args.update(kw)
-    return R.LoopRunner(**args)
 
 
 def summary(run_id):
@@ -161,105 +97,216 @@ def test_a_loop_result_is_frozen_and_defaults_to_no_human_time_and_no_cost():
         res.cost = 1.0
 
 
-# ---------------------------------------------------------------- an accepted run
+# ---------------------------------------------------------------- run(): what the caller gets back
 
 
-def test_an_accepted_run_reports_and_records_exactly(repo):
-    res = make(repo).run(dict(FAILURE))
-    assert res.accepted, res.reason
+def _bare():
+    obj = object.__new__(R.LoopRunner)
+    obj.need = None
+    obj.seeds, obj.confirm_seeds = [1, 2, 3], [4, 5]
+    obj.practice_tasks, obj.frontier_tasks = ["p-1", "p:2", "p-2"], ["f-1"]
+    return obj
+
+
+def _run_with(monkeypatch, attempt):
+    obj = _bare()
+    finished = []
+    monkeypatch.setattr(R.LoopRunner, "_attempt", attempt)
+    obj._finish = lambda r, accepted, reason: finished.append((r.branch, r.commit, r.evidence_path, accepted))
+    return obj.run(dict(FAILURE)), finished
+
+
+def _plant(r):
+    r.branch, r.commit, r.evidence_path, r.candidate_sha, r.cost = "loop/b", "c0ffee", "build/loop/e.json", "s" * 64, 1.5
+
+
+def test_an_accepted_attempt_is_reported_whole(monkeypatch):
+    def attempt(self, r):
+        _plant(r)
+        return "accepted: fine"
+
+    res, finished = _run_with(monkeypatch, attempt)
     assert re.fullmatch(r"loop-\d{8}T\d{6}Z-[0-9a-f]{12}", res.run_id)
-    assert res.human_minutes == 0.0 and res.stage == "landed"
-    assert res.branch == f"loop/{res.run_id}" and res.commit and res.evidence_path
-    assert git(repo, "rev-parse", res.branch) == res.commit
-
-    text = git(repo, "show", f"{res.commit}:{res.evidence_path}")
-    assert text + "\n" == json.dumps(json.loads(text), indent=2, sort_keys=True) + "\n"
-    assert text.startswith('{\n  "candidate_sha"') and "\n    " in text
-    assert json.loads(text)["human_minutes"] == 0
-
-    meta, cand, base = summary(res.run_id)
-    assert meta["human_minutes"] == 0 and meta["decision"] == "accepted"
-    assert meta["branch"] == res.branch and meta["commit"] == res.commit and meta["evidence_path"] == res.evidence_path
-    assert cand == f"{res.run_id}/candidate@{res.candidate_sha[:16]}"
-    assert base == f"{res.run_id}/parent@{meta['parent'][:12]}"
-    decision = [e.payload for e in events.iter_events("loop_decision") if e.payload["run_id"] == res.run_id]
-    assert len(decision) == 1 and decision[0]["human_minutes"] == 0 and decision[0]["accepted"] is True
+    assert (res.accepted, res.reason, res.stage) == (True, "accepted: fine", "landed")
+    assert (res.branch, res.commit, res.evidence_path) == ("loop/b", "c0ffee", "build/loop/e.json")
+    assert res.human_minutes == 0.0 and res.cost == 1.5 and res.candidate_sha == "s" * 64
+    assert finished == [("loop/b", "c0ffee", "build/loop/e.json", True)]
 
 
-def test_every_ledger_row_is_labelled_with_the_arm_whose_bytes_it_scored(repo):
-    res = make(repo).run(dict(FAILURE))
-    assert res.accepted, res.reason
-    _, cand, base = summary(res.run_id)
+def test_a_rejected_attempt_never_keeps_a_branch_even_one_it_had_made(monkeypatch):
+    def attempt(self, r):
+        _plant(r)
+        raise R._Rejected("gate", "rejected: no")
+
+    res, finished = _run_with(monkeypatch, attempt)
+    assert (res.accepted, res.reason, res.stage) == (False, "rejected: no", "gate")
+    assert (res.branch, res.commit, res.evidence_path) == (None, None, None)
+    assert res.human_minutes == 0.0 and res.cost == 1.5
+    assert finished == [(None, None, None, False)]
+
+
+# ---------------------------------------------------------------- _land: the evidence that is committed
+
+
+def _verdict(effect):
+    return Verdict(True, effect, 0.01, 0.05, 5, 5, "a real gain")
+
+
+def _landing(tmp_path, effect=0.2):
+    repo = _make_repo(tmp_path / "repo", FILES)
+    obj = _bare()
+    obj.repo = repo
+    run = R._Run(run_id="loop-land-1", failure=dict(FAILURE))
+    run.parent, run.candidate_sha, run.summary, run.cost = git(repo, "rev-parse", "HEAD"), "d" * 64, "raise it", 0.5
+    run.analysis = {"diagnosis": "d", "hypothesis": "h", "predicted_gain": 0.1}
+    change = W.Change("app/core.py", "edit", W.Entry(W.MODE_FILE, b"LEVEL = 2\n"))
+    sealed = Verdict(False, -0.0, 0.02, 0.05, 5, 5, "no drop")
+    return repo, obj, run, (lambda: obj._land(run, [change], "accepted: ok", _verdict(effect), _verdict(effect), sealed,
+                                              0.3))
+
+
+def test_the_committed_evidence_is_two_space_indented_sorted_json(tmp_path):
+    repo, _, run, land = _landing(tmp_path)
+    land()
+    assert run.branch == "loop/loop-land-1" and run.evidence_path == "build/loop/loop-land-1.json"
+    text = git(repo, "show", f"{run.commit}:{run.evidence_path}")
+    data = json.loads(text)
+    assert text == json.dumps(data, indent=2, sort_keys=True)
+    assert text.startswith('{\n  "candidate_sha"') and '\n    "' in text
+    assert data["human_minutes"] == 0 and data["effect"] == 0.2 and data["tuned_task"]["effect"] == 0.3
+    assert git(repo, "rev-parse", run.branch) == run.commit
+
+
+def test_evidence_that_is_not_plain_json_lands_nothing(tmp_path):
+    repo, _, run, land = _landing(tmp_path, effect=float("nan"))
+    with pytest.raises(ValueError):
+        land()
+    assert git(repo, "branch", "--list", "loop/*") == "" and run.branch is None
+
+
+# ---------------------------------------------------------------- _finish: the row every run leaves
+
+
+def _finished(reject_at="unit_tests", labels=None, sha="c" * 64, parent="P" * 40, pruned=()):
+    obj = _bare()
+    run = R._Run(run_id="loop-fin-1", failure=dict(FAILURE))
+    run.stage, run.candidate_sha, run.parent, run.labels = reject_at, sha, parent, labels
+    run.pruned = list(pruned)
+    obj._finish(run, False, "rejected: why")
     conn = open_db()
     try:
-        rows = conn.execute(
-            "SELECT json_extract(meta, '$.arm'), score FROM experiments WHERE seed IS NOT NULL "
-            "AND json_extract(meta, '$.run_id') = ? AND json_extract(meta, '$.stage') = 'score'",
-            (res.run_id,)).fetchall()
+        return conn.execute("SELECT candidate, baseline, meta FROM experiments WHERE meta LIKE '%loop-fin-1%' "
+                            "AND meta LIKE '%decision%'").fetchall()
     finally:
         conn.close()
-    by_arm = {}
-    for arm, score in rows:
-        by_arm.setdefault(arm, set()).add(round(score, 6))
-    assert by_arm == {f"{base}": {0.5}, f"{base}#tuned": {0.5}, f"{cand}": {0.7}, f"{cand}#tuned": {0.7}}
 
 
-def test_a_task_id_with_a_colon_reaches_the_scorer_whole(repo):
-    scores = Scores()
-    res = make(repo, scores, practice_tasks=["p:1", "p-2", "p-3"]).run(dict(FAILURE))
-    assert res.accepted, res.reason
-    assert ("practice", "p:1") in scores.tasks and ("frontier", "f-1") in scores.tasks
+def test_the_summary_row_names_the_unscored_arms_by_run_parent_and_candidate():
+    ((cand, base, raw),) = _finished()
+    assert cand == "loop-fin-1/candidate@" + "c" * 16 and base == "loop-fin-1/parent@" + "P" * 12
+    meta = json.loads(raw)
+    assert raw == json.dumps(meta, sort_keys=True)
+    assert meta["human_minutes"] == 0 and meta["decision"] == "rejected" and meta["stage"] == "unit_tests"
+    assert meta["pruned"] == {"count": 0, "paths": []}
 
 
-# ---------------------------------------------------------------- a rejected run
+def test_the_summary_row_falls_back_to_none_and_unknown():
+    ((cand, base, _),) = _finished(sha=None, parent=None)
+    assert (cand, base) == ("loop-fin-1/candidate@none", "loop-fin-1/parent@unknown")
 
 
-def test_a_rejected_run_leaves_no_branch_and_a_full_record(repo):
-    res = make(repo, unit_tests=lambda ws: False).run(dict(FAILURE))
-    assert not res.accepted and res.stage == "unit_tests"
-    assert res.branch is None and res.commit is None and res.evidence_path is None and res.human_minutes == 0.0
-    assert git(repo, "branch", "--list", "loop/*") == ""
-    meta, cand, base = summary(res.run_id)
-    assert meta["human_minutes"] == 0 and meta["decision"] == "rejected"
-    assert meta["branch"] is None and meta["commit"] is None and meta["evidence_path"] is None
-    assert cand == f"{res.run_id}/candidate@{res.candidate_sha[:16]}" and len(res.candidate_sha) == 64
-    assert base == f"{res.run_id}/parent@{git(repo, 'rev-parse', 'HEAD')[:12]}"
-    decision = [e.payload for e in events.iter_events("loop_decision") if e.payload["run_id"] == res.run_id]
-    assert decision[0]["human_minutes"] == 0 and decision[0]["accepted"] is False
+def test_the_summary_row_uses_the_scored_labels_when_there_are_some():
+    ((cand, base, _),) = _finished(labels=("B", "C"))
+    assert (cand, base) == ("C", "B")
 
 
-def test_the_summary_keeps_the_first_twenty_pruned_paths(repo):
-    res = make(repo, proposer=nothing, workspace_factory=junk_ws(25)).run(dict(FAILURE))
-    assert not res.accepted and "changed nothing" in res.reason
-    meta, _, _ = summary(res.run_id)
-    assert meta["pruned"]["count"] == 25
-    assert meta["pruned"]["paths"] == [f"junk{i:02d}.tmp" for i in range(20)]
+def test_the_summary_keeps_the_first_twenty_pruned_paths_and_counts_them_all():
+    ((_, _, raw),) = _finished(pruned=[f"junk{i:02d}.tmp" for i in range(25)])
+    meta = json.loads(raw)
+    assert meta["pruned"]["count"] == 25 and meta["pruned"]["paths"] == [f"junk{i:02d}.tmp" for i in range(20)]
+
+
+def test_the_decision_event_records_no_human_time():
+    _finished()
+    (payload,) = [e.payload for e in events.iter_events("loop_decision") if e.payload["run_id"] == "loop-fin-1"]
+    assert payload["human_minutes"] == 0 and payload["accepted"] is False and payload["stage"] == "unit_tests"
+
+
+# ---------------------------------------------------------------- _score: which arm's bytes a ledger row holds
+
+
+def test_every_ledger_row_holds_the_score_of_the_arm_it_is_labelled_with(tmp_path):
+    parent_ws, cand_ws = tmp_path / "parent", tmp_path / "cand"
+    for ws, text in ((parent_ws, "LEVEL = 1\n"), (cand_ws, "LEVEL = 2\n")):
+        (ws / "app").mkdir(parents=True)
+        (ws / "app/core.py").write_text(text)
+    obj = _bare()
+    obj.seeds, obj.confirm_seeds = [1, 2], [3]
+    obj.practice_tasks = ["p-1", "p:2", "p-2"]
+    seen = []
+
+    def scorer(arm, slice_, task, seed, ws):
+        seen.append((arm, slice_, task, Path(ws)))
+        return 0.5 + (0.2 if "LEVEL = 2" in (Path(ws) / "app/core.py").read_text() else 0.0)
+
+    obj.scorer = scorer
+    run = R._Run(run_id="loop-score-1", failure=dict(FAILURE))
+    run.labels = ("loop-score-1/parent@x", "loop-score-1/candidate@y")
+    run.parent_sha, run.candidate_sha = W.digest(W.manifest(parent_ws)), W.digest(W.manifest(cand_ws))
+    run.workspaces = {"parent": parent_ws, "candidate": cand_ws}
+    conn = open_db()
+    try:
+        migrate(conn)
+        tuned = obj._score(run, conn, parent_ws, cand_ws)
+        rows = conn.execute("SELECT json_extract(meta, '$.arm'), score, task_set FROM experiments").fetchall()
+    finally:
+        conn.close()
+    assert all((arm == "candidate") == (ws == cand_ws) for arm, _, _, ws in seen)
+    assert {(arm, s, t) for arm, s, t, _ in seen} >= {("parent", "practice", "p:2"), ("candidate", "frontier", "f-1")}
+    by_label = {}
+    for label, score, _ in rows:
+        by_label.setdefault(label, set()).add(round(score, 6))
+    assert by_label == {"loop-score-1/parent@x": {0.5}, "loop-score-1/candidate@y": {0.7},
+                        "loop-score-1/parent@x#tuned": {0.5}, "loop-score-1/candidate@y#tuned": {0.7}}
+    assert tuned == {"parent": {1: 0.5, 2: 0.5, 3: 0.5}, "candidate": {1: 0.7, 2: 0.7, 3: 0.7}}
+    assert {t for _, _, t in rows} >= {"practice:p:2", "frontier:f-1"}
+
+
+# ---------------------------------------------------------------- refusals that name paths
 
 
 def test_the_dirty_refusal_names_five_paths_at_most(tmp_path):
     files = {f"m{i}.txt": "a\n" for i in range(7)}
     repo = _make_repo(tmp_path / "dirty", {**FILES, **files})
-    runner = make(repo)
     for name in files:
         (repo / name).write_text("b\n")
-    res = runner.run(dict(FAILURE))
-    assert not res.accepted and res.stage == "parent" and "uncommitted changes" in res.reason
+    obj = _bare()
+    obj.repo = repo
+    with pytest.raises(R._Rejected) as err:
+        obj._attempt(R._Run(run_id="loop-dirty-1", failure=dict(FAILURE)))
+    assert err.value.stage == "parent" and "uncommitted changes" in err.value.reason
     # (the first name loses two characters to the strip() in land.git; see build/memory/open-problems/F05-rule3.md)
-    assert re.findall(r"\d\.txt", res.reason) == [f"{i}.txt" for i in range(5)]
+    assert re.findall(r"\d\.txt", err.value.reason) == [f"{i}.txt" for i in range(5)]
 
 
-def test_a_workspace_path_that_cannot_be_pruned_is_named_five_at_most(repo, monkeypatch):
+def test_a_workspace_path_that_cannot_be_pruned_is_named_five_at_most(tmp_path, monkeypatch):
     monkeypatch.setattr(R.wsp, "prune", lambda ws, keep: [])
-    res = make(repo, workspace_factory=junk_ws(7)).run(dict(FAILURE))
-    assert not res.accepted and "still holds paths HEAD does not" in res.reason
-    assert re.findall(r"junk\d\d\.tmp", res.reason) == [f"junk{i:02d}.tmp" for i in range(5)]
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    for i in range(7):
+        (ws / f"junk{i:02d}.tmp").write_text("x")
+    obj = _bare()
+    run = R._Run(run_id="x", failure={})
+    with pytest.raises(R._Rejected, match="still holds paths HEAD does not") as err:
+        obj._fresh(run, ws, {}, "sha1", "the candidate's")
+    assert re.findall(r"junk\d\d\.tmp", err.value.reason) == [f"junk{i:02d}.tmp" for i in range(5)]
 
 
 def test_a_planted_directory_list_is_cut_at_five(tmp_path):
     ws = tmp_path / "ws"
     for i in range(7):
         (ws / f"d{i}").mkdir(parents=True)
-    obj = object.__new__(R.LoopRunner)
+    obj = _bare()
     run = R._Run(run_id="x", failure={})
     with pytest.raises(R._Rejected) as err:
         obj._untouched(run, "parent", ws, "before scoring")
@@ -292,31 +339,6 @@ def test_a_seed_with_scores_for_only_one_arm_is_refused_cleanly():
             obj._decide(run, None, {}, {})
 
 
-def _verdicts(monkeypatch, effect):
-    calls = []
-
-    def fake(base, cand):
-        calls.append(1)
-        real = len(calls) < 3  # the main and confirmation gains are real; the sealed check shows no drop
-        return Verdict(real, effect, 0.0, 0.0, len(base), len(cand), "stub")
-
-    monkeypatch.setattr(R, "is_real_gain", fake)
-
-
-def test_a_non_finite_effect_never_lands_a_commit(repo, monkeypatch):
-    _verdicts(monkeypatch, float("nan"))
-    with pytest.raises(ValueError):  # the summary row cannot hold NaN: nothing is recorded as a decision
-        make(repo).run(dict(FAILURE))
-    assert git(repo, "branch", "--list", "loop/*") == ""
-
-
-def test_the_gate_stub_itself_lets_a_finite_effect_land(repo, monkeypatch):
-    _verdicts(monkeypatch, 0.2)
-    res = make(repo).run(dict(FAILURE))
-    assert res.accepted, res.reason
-    assert SimpleNamespace(**json.loads(git(repo, "show", f"{res.commit}:{res.evidence_path}"))).effect == 0.2
-
-
 def test_the_private_bytecode_cache_is_removed_leniently_and_restored(monkeypatch):
     seen = []
     real = shutil.rmtree
@@ -340,18 +362,6 @@ def test_the_baseline_check_goes_on_past_a_path_the_copy_leaves_out():
     with pytest.raises(R._Rejected, match=r"b\.py has mode"):
         obj._check_baseline(run, start, head, "sha1")
     obj._check_baseline(run, {"b.py": W.Entry(W.MODE_FILE, b"HEAD")}, head, "sha1")
-
-
-def test_the_summary_row_is_stored_as_sorted_json(repo):
-    res = make(repo, unit_tests=lambda ws: False).run(dict(FAILURE))
-    conn = open_db()
-    try:
-        raws = [m for (m,) in conn.execute("SELECT meta FROM experiments") if f'"run_id": "{res.run_id}"' in m
-                and '"decision"' in m]
-    finally:
-        conn.close()
-    assert len(raws) == 1
-    assert raws[0] == json.dumps(json.loads(raws[0]), sort_keys=True)
 
 
 def test_a_summary_that_cannot_be_plain_json_is_never_stored(monkeypatch):
