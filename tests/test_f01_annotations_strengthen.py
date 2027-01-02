@@ -2,13 +2,13 @@
 
 These modules use `from __future__ import annotations`, so an annotation is a string until something resolves it.
 Covers tanishi.safety_switch and tanishi.substrate.router. Resolving each one (and checking the result) means a corrupted annotation such as `Path & None` raises here."""
+# ruff: noqa: UP045  (the annotations are written Optional[...] in the source they check)
 from __future__ import annotations
 
+import importlib
 import typing
 from collections.abc import Mapping
 from pathlib import Path
-
-import importlib
 
 safety_switch = importlib.import_module("tanishi.safety_switch")
 router = importlib.import_module("tanishi.substrate.router")

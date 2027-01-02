@@ -28,7 +28,7 @@ def _hints_resolve():
 def test_startup_warning_called(monkeypatch):
     assert safety_switch.startup_warning({}) is None
     assert "OFF" in safety_switch.startup_warning({"TANISHI_GUARD": "0"})
-    assert typing.get_type_hints(safety_switch.startup_warning)["return"] == typing.Optional[str]
+    assert typing.get_type_hints(safety_switch.startup_warning)["return"] == typing.Optional[str]  # noqa: UP045 (the annotation is written Optional in the source)
 
 
 def test_env_files_called(tmp_path):
@@ -52,4 +52,4 @@ def test_load_env_files_called(tmp_path, monkeypatch):
 
 def test_estimate_cost_called():
     assert router.estimate_cost("claude-sonnet-4-5", "hello", input_tokens=10, output_tokens=10) >= 0
-    assert typing.get_type_hints(router.estimate_cost)["input_tokens"] == typing.Optional[int]
+    assert typing.get_type_hints(router.estimate_cost)["input_tokens"] == typing.Optional[int]  # noqa: UP045 (the annotation is written Optional in the source)
