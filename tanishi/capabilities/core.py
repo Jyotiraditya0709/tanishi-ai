@@ -96,6 +96,23 @@ def _remember(c: l3.CapabilityContract) -> None:
     _contracts[c.name] = c
 
 
+# ---------------------------------------------------------------- before-verify hook (F12)
+
+_before_verify: contextvars.ContextVar[Callable[[], None] | None] = contextvars.ContextVar(
+    "tanishi_before_verify", default=None)
+
+
+@contextmanager
+def before_verify(hook: Callable[[], None]) -> Iterator[None]:
+    """Inside the block, `hook()` runs after a successful act and before the verify step. The mission runner uses it
+    to recheck its fence, so a stale runner never inspects the service. An exception from `hook` is not caught."""
+    token = _before_verify.set(hook)
+    try:
+        yield
+    finally:
+        _before_verify.reset(token)
+
+
 # ---------------------------------------------------------------- mission scope
 
 
