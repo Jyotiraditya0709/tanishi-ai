@@ -32,7 +32,11 @@ from typing import Any
 
 from tanishi.core_state import db, l3
 from tanishi.missions import budget, policy
-from tanishi.missions.heartbeat import HeartbeatWorker, effective_timeout
+from tanishi.missions.heartbeat import (
+    HeartbeatWorker,
+    effective_timeout,
+    explicit_timeout,
+)
 from tanishi.missions.report import RESOURCE_WORDS, build_report, step_graph
 from tanishi.missions.safety import require_safe_sqlite
 from tanishi.missions.store import connect, dumps, event, tx
@@ -40,7 +44,7 @@ from tanishi.missions.store import connect, dumps, event, tx
 logger = logging.getLogger(__name__)
 
 EXIT_OK, EXIT_UNSAFE_SQLITE, EXIT_LOCKED, EXIT_FENCED = 0, 3, 4, 75
-DEFAULT_LEASE_MS = 120_000
+DEFAULT_LEASE_MS = 60_000
 DEFAULT_MAX_ACTS = 3  # acts (claims, in practice) of one step before it is dead-lettered
 # Failure kinds a tool reports when it proves it did nothing, so the step may go back to ready with the same key.
 CLEAN_FAILURES = ("invalid_args", "not_found", "denied")
@@ -181,15 +185,15 @@ class Runner:
                                        else os.environ.get("TANISHI_RUNNER_PAUSE_AT"))
         self.max_wall_s, self.max_acts, self.until_idle, self.db_path = max_wall_s, max_acts, until_idle, db_path
         self.owner = uuid.uuid4().hex
-        self.prev_owner: str | None = None
         self.conn: sqlite3.Connection | None = None
         self._lock: Any = None
-        self._lock2: Any = None
         self._stop = False
         self._was_durable = db._durable
         self._loop: asyncio.AbstractEventLoop | None = None
         self.sqlite_version = ""
         self._beat: HeartbeatWorker | None = None
+        self._cost: Any = None  # what the last contracted call's own accounting says it used
+        self._deadline: float | None = None
         for name, adapter in self.adapters.items():
             if name not in self.registry.tools:
                 self.registry.register(adapter_tool(name, adapter))
@@ -232,22 +236,24 @@ class Runner:
             except sqlite3.Error:
                 pass
             self.conn = None
-        for name in ("_lock", "_lock2"):
-            if getattr(self, name) is not None:
-                try:
-                    getattr(self, name).close()
-                except OSError:
-                    pass
-                setattr(self, name, None)
+        if self._lock is not None:
+            try:
+                self._lock.close()
+            except OSError:
+                pass
+            self._lock = None
         if self._loop is not None:
             self._loop.close()
             self._loop = None
         db.set_durable(self._was_durable)
 
     def lock_path(self) -> Path:
-        """$TANISHI_HOME/runner.lock (F12.md section 3.2). It is not what protects a step: a runner with another home
-        or a lost lock file meets the lease and the fence, and recovery leaves any live lease of someone else alone."""
-        return db.tanishi_home() / "runner.lock"
+        """`<core_state file>.runner.lock`, in the database's own directory: one runner per database, whatever
+        TANISHI_HOME says. It proves nothing about leases (it can be lost): recovery leaves live leases alone."""
+        target = db.resolve_path(self.db_path)
+        if target == ":memory:":
+            return db.tanishi_home() / "runner.lock"
+        return Path(target).with_name(Path(target).name + ".runner.lock")
 
     def _take_lock(self) -> None:
         path = self.lock_path()
@@ -258,13 +264,6 @@ class Runner:
         except BlockingIOError:
             f.close()
             raise RunnerLocked("another runner holds the lock") from None
-        f.seek(0)
-        self.prev_owner = f.read().strip() or None  # the runner that held this very file last: now provably gone
-        f.seek(0)
-        f.truncate()
-        f.write(self.owner)
-        f.flush()
-        os.fsync(f.fileno())
         self._lock = f
 
     def run(self) -> int:
@@ -281,6 +280,7 @@ class Runner:
             return EXIT_FENCED
         assert self.conn is not None
         deadline = None if self.max_wall_s is None else time.monotonic() + self.max_wall_s
+        self._deadline = deadline
         code = EXIT_OK
         try:
             self._settle_all()
@@ -290,6 +290,8 @@ class Runner:
                     if self.until_idle:
                         break
                     time.sleep(1.0)
+                    self._recover()  # leases of a dead runner run out while we wait
+                    self._settle_all()
                     continue
                 try:
                     self._execute(step)
@@ -354,10 +356,7 @@ class Runner:
     _COLS = "id, mission_id, seq, node_id, capability, input, idem_key, fence, attempt, brain, model, personal"
 
     def _step(self, row: sqlite3.Row) -> Step:
-        pol = policy.Policy()
-        if row["node_id"]:
-            node = self.conn.execute("SELECT commitment FROM plan_nodes WHERE goal_id=?", (row["node_id"],)).fetchone()
-            pol = policy.parse(node["commitment"] if node else None)
+        pol = policy.load(self.conn, row["id"], row["node_id"])
         return Step(policy=pol, id=row["id"], mission_id=row["mission_id"], seq=row["seq"], node_id=row["node_id"],
                     capability=row["capability"], input=json.loads(row["input"]), idem_key=row["idem_key"],
                     fence=row["fence"], attempt=row["attempt"], brain=row["brain"], model=row["model"],
@@ -416,11 +415,8 @@ class Runner:
     def _recover(self) -> None:
         """Start-up recovery: the lock proves the old runner is gone, so its leases are void."""
         now = l3.wall_ms()
-        # The lock proves only that the runner that held THIS lock file is gone. A live lease of anyone else (a lost
-        # lock file, another machine's copy) is left alone until it expires: the fence protects it until then.
-        with tx(self.conn):
-            self.conn.execute("UPDATE mission_steps SET lease_until_ms=0 WHERE state IN ('claimed','intent','unknown') "
-                              "AND (lease_until_ms <= ? OR lease_owner = ?)", (now, self.prev_owner or ""))
+        # Holding the lock proves nothing (it can be lost): only an expired lease is recovered. A live lease is left
+        # alone, and the fence protects its step until it runs out.
         while True:
             with tx(self.conn):
                 rows = self.conn.execute(
@@ -465,8 +461,9 @@ class Runner:
         with tx(self.conn):
             self._guard(step, "lease_until_ms=:now + :ttl, heartbeat_ms=:now", ("intent",))
         self._point("after_recheck", step)
+        began = time.monotonic()
         kind, data = self._act(step)
-        self._close_hold(step, hold, kind, data)
+        self._close_hold(step, hold, kind, data, time.monotonic() - began)
         self._point("after_act", step)
         if kind == "ok":
             self._finish_ok(step, *data)
@@ -484,7 +481,7 @@ class Runner:
             self._fail(step, ("intent",), "warden_denied", data)
         elif kind in ("not_sent", "clean"):
             limit = step.policy.retries + 1 if step.policy.retries is not None else self.max_acts
-            if step.attempt - step.policy.base < limit:
+            if policy.calls(self.conn, step.id) - step.policy.base < limit:
                 with tx(self.conn):
                     self._guard(step, "state='ready', lease_owner=NULL, lease_until_ms=0", ("intent",))
             else:
@@ -498,12 +495,11 @@ class Runner:
     def _watch(self, step: Step) -> None:
         """Keep the step's heartbeat fresh while it runs, and record the timeout the watchdog must use."""
         timeout = effective_timeout(self.registry, step.capability, step.policy)
-        if step.node_id and step.policy.timeout_s != timeout:
+        if step.policy.timeout_s != timeout:
             with tx(self.conn):
-                row = self.conn.execute("SELECT commitment FROM plan_nodes WHERE goal_id=?", (step.node_id,)).fetchone()
-                pol = policy.parse(row["commitment"] if row else None)
+                pol = policy.load(self.conn, step.id, step.node_id)
                 pol.timeout_s = timeout
-                self.conn.execute("UPDATE plan_nodes SET commitment=? WHERE goal_id=?", (pol.dump(), step.node_id))
+                policy.save(self.conn, step.id, step.mission_id, step.node_id, pol)
             step.policy.timeout_s = timeout
         if self._beat is None:
             self._beat = HeartbeatWorker(self.db_path, self.lease_ms)
@@ -526,12 +522,14 @@ class Runner:
             return {}
         est = step.policy.estimate
         try:
+            budget.refuse_if_over(self.conn, step.mission_id, step.id)  # a zero estimate is not free past a spent cap
             return budget.reserve(step.mission_id, tokens=est.get("tokens", 0), usd=est.get("usd", 0.0),
                                   seconds=est.get("seconds", 0.0), brain_calls=est.get("brain_calls", 0),
                                   attempts=1, step_id=step.id, conn=self.conn)
         except budget.BudgetExceeded as exc:
             words = RESOURCE_WORDS.get(exc.resource, exc.resource)
-            earlier = f"; it was called {step.attempt - 1} time(s) before" if step.attempt > 1 else ""
+            made = policy.calls(self.conn, step.id)
+            earlier = f"; it was called {made} time(s) before" if made else ""
             self._drop_for_budget(step, f"not run: the {words} cap would be exceeded ({exc}){earlier}"[:400])
             return None
 
@@ -548,8 +546,10 @@ class Runner:
             event(self.conn, "step_dropped", {"step_id": step.id, "mission_id": step.mission_id, "seq": step.seq,
                                               "capability": step.capability, "reason": reason}, step.mission_id)
 
-    def _close_hold(self, step: Step, hold: dict[str, int], kind: str, data: Any) -> None:
-        """After the attempt: charge what it used. A call that never reached the tool is given back."""
+    def _close_hold(self, step: Step, hold: dict[str, int], kind: str, data: Any, took_s: float = 0.0) -> None:
+        """After the attempt: charge what it used, never less than the estimate. A call that never reached the tool
+        is given back. Seconds are the time the attempt really took. What a result says about its own usage can only
+        raise the charge: text the tool returned is data, so it can never make a call free."""
         if not hold:
             return
         if kind in ("denied", "plan_limit", "needs_approval"):
@@ -558,13 +558,21 @@ class Runner:
         est = step.policy.estimate
         used = {"tokens": est.get("tokens", 0), "usd": est.get("usd", 0.0), "seconds": est.get("seconds", 0.0),
                 "brain_calls": est.get("brain_calls", 0)}
-        usage = data[0].get("usage") if kind == "ok" and isinstance(data, tuple) and isinstance(data[0], dict) else None
-        if isinstance(usage, dict):  # a tool that reports what it used is charged that, not the estimate
-            for key in ("tokens", "usd", "seconds"):
-                v = usage.get(key)
-                if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0:
-                    used[key] = v
-        budget.settle(hold, attempts=None, conn=self.conn, **used)
+        used["seconds"] = max(used["seconds"], took_s)
+        reported: list[Any] = [self._cost]
+        if kind == "ok" and isinstance(data, tuple) and isinstance(data[0], dict):
+            reported.append(data[0].get("usage"))
+        self._cost = None
+        for usage in reported:
+            if isinstance(usage, dict):
+                for key in ("tokens", "usd", "seconds", "brain_calls"):
+                    v = usage.get(key)
+                    if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0:
+                        used[key] = max(used[key], v)
+        budget.settle(hold, attempts=None, conn=self.conn, **{k: v for k, v in used.items() if k in hold})
+        for key, amount in used.items():  # usage or time nobody reserved is still spent
+            if key not in hold and amount > 0:
+                budget.charge(step.mission_id, key, amount, step_id=step.id, conn=self.conn)
 
     def _contracted(self, name: str) -> bool:
         """Does `name` have an F14 capability contract in this registry?"""
@@ -584,19 +592,30 @@ class Runner:
             if self.require_contract and step.capability not in self.adapters:
                 return "denied", f"{step.capability} has no capability contract, so it cannot run inside a mission"
             previous = getattr(self.registry, "_approval_callback", None)
-            if step.policy.approved:  # the owner said yes to this step
-                self.registry._approval_callback = lambda _name, _input: True
+            if step.policy.approved:  # the owner said yes to this step's own act, once, and to nothing else
+                yes = {"left": 1}
+
+                def approve_once(name: str, tool_input: Any) -> bool:
+                    if yes["left"] and name == step.capability and tool_input == step.input:
+                        yes["left"] = 0
+                        return True
+                    return bool(previous(name, tool_input)) if callable(previous) else False
+
+                self.registry._approval_callback = approve_once
             tool = self.registry.tools[step.capability]
             original = tool.handler
             if step.capability not in self.adapters:
                 tool.handler = _noting_raises(original, call)  # told apart: a returned failure vs an exception
             try:
-                result = self._loop.run_until_complete(
-                    self.registry.execute(step.capability, step.input, actor=l3_actor(), session_id=step.mission_id))
+                result = self._loop.run_until_complete(self._bounded(
+                    step, self.registry.execute(step.capability, step.input, actor=l3_actor(),
+                                                session_id=step.mission_id)))
             finally:
                 tool.handler = original
                 if step.policy.approved:
                     self.registry._approval_callback = previous
+        except Fenced:
+            raise
         except Exception as exc:  # noqa: BLE001 - the registry itself failed mid-call: nothing is known
             logger.warning("registry failed during a step: %s", type(exc).__name__)
             return "unknown", str(exc)[:200]
@@ -616,6 +635,17 @@ class Runner:
             return "clean", result.error[:300]
         return "unknown", result.error[:300]
 
+    async def _bounded(self, step: Step, coro: Any) -> Any:
+        """Run an act for no longer than its timeout (the step's own, its contract's or its tool's) and the runner's
+        wall clock. An act cut off this way is an unknown outcome: the caller looks it up, else pauses the step."""
+        limits = []
+        own = explicit_timeout(self.registry, step.capability, step.policy)
+        if own:
+            limits.append(own)
+        if self._deadline is not None:
+            limits.append(max(0.05, self._deadline - time.monotonic()))
+        return await asyncio.wait_for(coro, timeout=min(limits)) if limits else await coro
+
     def _entry_of(self, name: str) -> Any:
         contracts = getattr(self.registry, "contracts", None) or {}
         if name in contracts:
@@ -625,7 +655,7 @@ class Runner:
     def _act_contract(self, step: Step) -> tuple[str, Any]:
         """A contracted capability runs through capabilities.call() inside mission_scope (F14): observe, act through
         ToolRegistry.execute() and the Warden, verify, record. call() never retries an unknown outcome: we look it up."""
-        from tanishi.capabilities import call, mission_scope
+        from tanishi.capabilities import before_verify, call, mission_scope
 
         call_ctx = _CURRENT.get()
         entry = self._entry_of(step.capability)
@@ -653,10 +683,12 @@ class Runner:
                         raise
             entry.adapter = watched
         try:
-            with mission_scope(step.mission_id):
-                res = self._loop.run_until_complete(call(
+            with mission_scope(step.mission_id), before_verify(lambda: self._recheck(step, ("intent",))):
+                res = self._loop.run_until_complete(self._bounded(step, call(
                     self.registry, step.capability, step.input, mission_id=step.mission_id, step_id=step.id,
-                    idem_key=step.idem_key, brain=step.brain, model=step.model, personal=step.personal))
+                    idem_key=step.idem_key, brain=step.brain, model=step.model, personal=step.personal)))
+            cost = getattr(res, "cost", None)
+            self._cost = dataclasses.asdict(cost) if dataclasses.is_dataclass(cost) else None
         finally:
             if inner is not None:
                 entry.adapter = inner
@@ -769,19 +801,20 @@ class Runner:
         """The step failed for good: a dead letter with the reason, and the mission goes on where its plan allows.
         `undo_attempt`: the claim did not lead to a call (a cap refused it), so it is not an attempt."""
         ts = l3.now_iso()
-        calls = step.attempt - 1 if undo_attempt else step.attempt
+        calls = policy.calls(self.conn, step.id)
         with tx(self.conn):
             self._guard(step, "state='failed', error=:err, lease_owner=NULL, lease_until_ms=0, finished_at=:ts"
                         + (", attempt=attempt-1" if undo_attempt else ""),
                         states, err=dumps({"kind": code, "message": reason}))
             if step.node_id:
                 self.conn.execute("UPDATE plan_nodes SET state='failed', updated_at=? WHERE goal_id=?", (ts, step.node_id))
-            # one dead letter per step: a step the owner retried and that fails again reopens its row
+            # one dead letter per step (unique): a step the owner retried that fails again updates its row; how the owner
+            # resolved the earlier failure stays, and the step's own state and the dead_letter events say it failed again
             self.conn.execute(
                 "INSERT INTO dead_letters(mission_id, step_id, capability, reason_code, reason, attempts, last_error, "
                 "created_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(step_id) DO UPDATE SET reason_code=excluded.reason_code,"
                 " reason=excluded.reason, attempts=excluded.attempts, last_error=excluded.last_error, "
-                "created_at=excluded.created_at, resolved_at=NULL, resolution=NULL",
+                "created_at=excluded.created_at",
                 (step.mission_id, step.id, step.capability, code, reason, calls,
                  dumps({"kind": code, "message": reason}), ts))
             dead = l3.DeadLetter.from_row(self.conn.execute("SELECT * FROM dead_letters WHERE step_id=?",

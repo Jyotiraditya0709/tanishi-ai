@@ -203,6 +203,22 @@ def settle(hold: dict[str, int], *, tokens: int = 0, usd: float = 0.0, seconds: 
     _transaction(conn, work)
 
 
+def charge(mission_id: str, resource: str, amount: float, *, step_id: int | None = None,
+           conn: sqlite3.Connection | None = None) -> None:
+    """Spend something that was never reserved (time that really passed, usage past the estimate). It is recorded
+    honestly even when it passes the cap; the next reservation is then refused. No budgets row means no cap: nothing."""
+    if not math.isfinite(amount) or amount <= 0:
+        return
+
+    def work(c: sqlite3.Connection) -> None:
+        n = c.execute("UPDATE budgets SET spent = spent + ?, updated_at = ? WHERE mission_id = ? AND resource = ?",
+                      (amount, l3.now_iso(), mission_id, resource)).rowcount
+        if n == 1:
+            _emit(c, mission_id, resource, "settle", amount, step_id, None)
+
+    _transaction(conn, work)
+
+
 def release(hold: dict[str, int], *, conn: sqlite3.Connection | None = None) -> None:
     """Give a whole hold back without charging anything. Reservations already closed are left alone."""
     def work(c: sqlite3.Connection) -> None:
@@ -214,13 +230,16 @@ def release(hold: dict[str, int], *, conn: sqlite3.Connection | None = None) -> 
 
 
 def release_stale(conn: sqlite3.Connection) -> int:
-    """At runner start-up, the lock proves the old runner is gone. Close what it still held for a step: a step that
-    was in `intent` or `unknown` may have acted, so its attempt is charged in full; any other hold is released.
-    Holds made without a step (direct callers) are not touched. Returns how many were closed."""
+    """At runner start-up, close the holds of a runner that is gone: those whose step lease has expired (the same rule
+    as F12's recovery), and those whose step is no longer in flight. A step that was in `intent` or `unknown` may
+    have acted, so its attempt is charged in full; any other hold is released. A live runner's holds (its step's
+    lease still runs) are never touched, whatever TANISHI_HOME says. Holds made without a step are left alone."""
     def work(c: sqlite3.Connection) -> int:
+        now = l3.wall_ms()
         rows = c.execute(
             "SELECT r.id, r.mission_id, r.resource, r.step_id, r.amount, r.state, s.state AS step_state "
-            "FROM budget_reservations r JOIN mission_steps s ON s.id = r.step_id WHERE r.state='held' ORDER BY r.id"
+            "FROM budget_reservations r JOIN mission_steps s ON s.id = r.step_id WHERE r.state='held' "
+            "AND (s.state NOT IN ('claimed', 'intent', 'unknown') OR s.lease_until_ms <= ?) ORDER BY r.id", (now,)
         ).fetchall()
         for r in rows:
             if r["step_state"] in ("intent", "unknown"):
@@ -230,3 +249,21 @@ def release_stale(conn: sqlite3.Connection) -> int:
         return len(rows)
 
     return _transaction(conn, work)
+
+
+def refuse_if_over(conn: sqlite3.Connection, mission_id: str, step_id: int | None = None) -> None:
+    """Raise BudgetExceeded when a resource is already spent past its cap, even for a step that reserves none of it
+    (a zero estimate does not make a step free once the cap is gone). Writes the `refused` event."""
+    hit: list[BudgetExceeded] = []
+
+    def work(c: sqlite3.Connection) -> None:
+        row = c.execute("SELECT resource, cap, spent, reserved FROM budgets WHERE mission_id=? AND "
+                        "spent + reserved > cap + ? ORDER BY resource LIMIT 1", (mission_id, EPS)).fetchone()
+        if row is not None:
+            _emit(c, mission_id, row["resource"], "refused", 0.0, step_id, None)
+            hit.append(BudgetExceeded(row["resource"], f"the {row['resource']} cap is already used up: spent "
+                                      f"{row['spent']:g} + reserved {row['reserved']:g} is above the cap {row['cap']:g}"))
+
+    _transaction(conn, work)
+    if hit:
+        raise hit[0]

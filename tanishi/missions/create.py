@@ -17,7 +17,7 @@ import uuid
 from typing import Any
 
 from tanishi.core_state import l3
-from tanishi.missions.policy import step_policy
+from tanishi.missions.policy import DEFAULT_CAPS, step_policy
 from tanishi.missions.store import connect, dumps, event, tx
 
 CAP_RESOURCES = ("seconds", "tokens", "usd", "attempts")
@@ -98,10 +98,8 @@ def create_mission(objective: str, steps: list[dict[str, Any]], *, caps: dict[st
     """
     if not isinstance(objective, str) or not objective.strip():
         raise ValueError("objective must be a non-empty string")
-    cap_values = _check_caps(caps) if caps is not None else {}
     plan, graph = _normalise(steps)
-    if caps is None and any("name" in x or "retries" in x or "estimate" in x or "timeout_s" in x for x in steps):
-        raise TypeError("caps are required: a mission needs caps on seconds, tokens, usd and attempts")
+    cap_values = _check_caps(caps) if caps is not None else dict(DEFAULT_CAPS)  # D55: every mission has caps
     origin_v, owner_v = l3.MissionOrigin(origin), l3.Owner(owner)
     mission_id = uuid.uuid4().hex
     own = conn is None

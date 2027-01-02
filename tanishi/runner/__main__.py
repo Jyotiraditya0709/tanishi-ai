@@ -24,6 +24,9 @@ def _build_registry() -> tuple[Any, dict[str, Any]]:
     for name in filter(None, (n.strip() for n in os.environ.get("TANISHI_MISSION_CAPABILITIES", "").split(","))):
         module = importlib.import_module(name)
         adapters.update(getattr(module, "CAPABILITIES", {}))
+        register = getattr(module, "register", None)
+        if callable(register):
+            register(registry)  # a contracted capability: registered through tanishi.capabilities.register_capability
     return registry, adapters
 
 

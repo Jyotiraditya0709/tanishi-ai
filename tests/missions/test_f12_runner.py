@@ -153,6 +153,7 @@ def test_kill9_at_every_boundary_gives_one_effect(world, point):
         assert len(world.effects()) == 2
     os.killpg(p.pid, signal.SIGKILL)
     p.wait()
+    time.sleep(3.3)  # the dead runner's lease must run out: recovery never takes a live one
     assert world.cmd("run", "--until-idle").returncode == 0
     assert_clean(world, mid)
 
@@ -164,10 +165,12 @@ def test_kill_again_during_recovery_lookup(world):
     assert world.wait_stopped(p)
     os.killpg(p.pid, signal.SIGKILL)
     p.wait()
+    time.sleep(3.3)  # the dead runner's lease must run out: recovery never takes a live one
     q = world.start("run", "--until-idle", env={"TANISHI_RUNNER_PAUSE_AT": "after_lookup:0"})
     assert world.wait_stopped(q)
     os.killpg(q.pid, signal.SIGKILL)
     q.wait()
+    time.sleep(3.3)
     assert world.cmd("run", "--until-idle").returncode == 0
     assert_clean(world, mid)
 
@@ -179,6 +182,7 @@ def test_no_lookup_pauses_the_mission_for_the_owner(world):
     assert world.wait_stopped(p)
     os.killpg(p.pid, signal.SIGKILL)
     p.wait()
+    time.sleep(3.3)  # the dead runner's lease must run out: recovery never takes a live one
     for _ in range(2):  # the second run leaves it paused
         assert world.cmd("run", "--until-idle").returncode == 0
     c = world.db()
@@ -214,7 +218,7 @@ def test_takeover_fences_the_old_runner(world):
     mid = world.submit()
     a = world.start("run", "--until-idle", env={"TANISHI_RUNNER_PAUSE_AT": "after_act:1"})
     assert world.wait_stopped(a)
-    (world.home / "runner.lock").unlink()  # a lost lock: the fence must protect the step
+    Path(world.env["TANISHI_CORE_STATE_DB"] + ".runner.lock").unlink()  # a lost lock: the fence must protect the step
     assert world.cmd("run", "--until-idle").returncode == 0  # A's lease is live: B must not take its step
     assert world.db().execute("SELECT state FROM mission_steps WHERE seq=1").fetchone()[0] == "intent"
     time.sleep(3.3)  # A's lease (3 s) runs out, and only then may B take over
