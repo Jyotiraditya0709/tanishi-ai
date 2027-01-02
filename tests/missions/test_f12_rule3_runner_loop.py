@@ -3,7 +3,7 @@
 Names: tanishi.missions.runner. Nothing sleeps: the runner module's `time` is replaced by a clock the test moves, and
 each step method the loop calls is replaced by one that writes a line in a log.
 """
-# ruff: noqa: F811, RUF059, PLC3002
+# ruff: noqa: F811
 import json
 import types
 

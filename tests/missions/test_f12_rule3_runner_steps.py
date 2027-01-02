@@ -767,6 +767,15 @@ def test_settle_leaves_a_mission_that_can_still_move(world):
         assert mrow(world, mid)["state"] == "pending", state
 
 
+@pytest.mark.parametrize("in_flight", ["claimed", "intent", "unknown"])
+@pytest.mark.parametrize("other", ["paused", "failed", "done"])
+def test_settle_waits_while_any_step_is_in_flight(world, in_flight, other):
+    r, mid = _settle_setup(world, graph_steps(("a", None, {}), ("b", None, {})))
+    _set(world, r, mid, s0=(in_flight, None), s1=(other, None))
+    r._settle(mid)
+    assert mrow(world, mid)["state"] == "pending" and kinds(world, "mission_state", mid) == []
+
+
 def test_settle_ignores_missing_and_finished_missions(world):
     r, mid = _settle_setup(world, [{"capability": "a"}])
     r._settle("nope")

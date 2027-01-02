@@ -3,7 +3,7 @@
 Names: tanishi.missions.runner, tanishi.missions, tanishi.missions.safety, tanishi.missions.store.
 Fakes for the heartbeat thread and the registry; a temp Core State; no process, no kill, no real sleep.
 """
-# ruff: noqa: UP045, F811, RUF059, PLC3002
+# ruff: noqa: UP045, F811
 import asyncio
 import dataclasses
 import importlib
