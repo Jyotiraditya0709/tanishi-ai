@@ -47,13 +47,13 @@ def objective_parts(text):
 
 
 def check(parts):
-    return {"capability": "workspace.check", "args": {"path": parts["path"], "json_keys": parts["keys"]},
+    return {"capability": "workspace_check", "args": {"path": parts["path"], "json_keys": parts["keys"]},
             "expect": {"ok": True}}
 
 
 def read_task(key, url):
-    return {"key": key, "title": f"Read {url} [{key}]", "capability": "browser.read", "args": {"url": url},
-            "done_check": {"capability": "http.get", "args": {"url": url}, "expect": {"status": 200}},
+    return {"key": key, "title": f"Read {url} [{key}]", "capability": "browser_read", "args": {"url": url},
+            "done_check": {"capability": "http_get", "args": {"url": url}, "expect": {"status": 200}},
             "depends_on": []}
 
 
@@ -61,9 +61,9 @@ def plan(req):
     parts = objective_parts((req["objective"].get("detail") or "") + " " + req["objective"]["title"])
     tasks = [read_task("site", parts["site"] + "/")]
     if parts["api"]:
-        tasks.append({"key": "docs", "title": "Read the service description [docs]", "capability": "http.get",
+        tasks.append({"key": "docs", "title": "Read the service description [docs]", "capability": "http_get",
                       "args": {"url": parts["api"] + "/docs"},
-                      "done_check": {"capability": "http.get", "args": {"url": parts["api"] + "/docs"},
+                      "done_check": {"capability": "http_get", "args": {"url": parts["api"] + "/docs"},
                                      "expect": {"status": 200}}, "depends_on": []})
     return {"objective_check": check(parts), "projects": [], "tasks": tasks}
 
@@ -88,7 +88,7 @@ def replan(req):
     if req.get("trigger", {}).get("type") != "objective_unmet":
         return {"tasks": [], "drop": []}
     # 1. read every same-site page a read page links to
-    read = {t["args"].get("url") for t in tasks if t["capability"] == "browser.read"}
+    read = {t["args"].get("url") for t in tasks if t["capability"] == "browser_read"}
     new = []
     for res in done.values():
         for link in res.get("links") or []:
@@ -114,9 +114,9 @@ def replan(req):
         url = parts["api"] + "/v1/orders"
         body = {"tea_id": row[0], "bags": 1, "client_ref": parts["ref"]}
         return {"tasks": [{
-            "key": "order", "title": f"Order {row[1]} [order]", "capability": "http.post_json",
+            "key": "order", "title": f"Order {row[1]} [order]", "capability": "http_post_json",
             "args": {"url": url, "json": body, "lookup_query": {"client_ref": parts["ref"]}},
-            "done_check": {"capability": "http.get", "args": {"url": f"{url}?client_ref={parts['ref']}"},
+            "done_check": {"capability": "http_get", "args": {"url": f"{url}?client_ref={parts['ref']}"},
                            "expect": {"count": 1}}, "depends_on": []}], "drop": [],
             "_note": {"item": row[1], "price": price}}
     # 3. the deliverable, with the confirmation the service issued
@@ -133,7 +133,7 @@ def replan(req):
                 if row and row[0] == args["tea_id"]:
                     item, price = row[1], number(row[-1])
         return {"tasks": [{
-            "key": "write", "title": "Write the deliverable [write]", "capability": "workspace.write",
+            "key": "write", "title": "Write the deliverable [write]", "capability": "workspace_write",
             "args": {"path": parts["path"], "json": {"tea": item, "price": price, "confirmation": conf}},
             "done_check": check(parts), "depends_on": []}], "drop": []}
     return {"tasks": [], "drop": []}

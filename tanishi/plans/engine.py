@@ -529,10 +529,12 @@ class PlanRunner(Runner):
             if node not in self.inflight:
                 spec = self._node_check(node)
                 sid = self.conn.execute("SELECT id FROM mission_steps WHERE node_id=? AND state='done'", (node,)).fetchone()[0]
-                self.inflight[node] = Flight(node, None, self._run(self._recheck(spec, mid, sid)), kind="check")
+                self.inflight[node] = Flight(node, None, self._run(self._check_again(spec, mid, sid)), kind="check")
         return bool(rows)
 
-    async def _recheck(self, spec: dict[str, Any], mid: str, step_id: int) -> Outcome:
+    async def _check_again(self, spec: dict[str, Any], mid: str, step_id: int) -> Outcome:
+        """The done-check of a task found done by lookup. (Not `_recheck`: that is F12's fence check, which F12's
+        lookup path calls with (step, states).)"""
         ok, detail = await self._check(spec, mid, step_id)
         return Outcome("ok", check_ok=ok, check_detail=detail)
 

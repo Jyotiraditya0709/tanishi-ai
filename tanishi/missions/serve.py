@@ -134,6 +134,11 @@ def _objective_runner_class():
                     except (ValueError, KeyError) as exc:
                         logger.warning("brain call not settled: %s", type(exc).__name__)
 
+        def _quarantine(self, step: Step, exc: BaseException) -> None:
+            logger.warning("step %s of %s: %s", step.seq, step.mission_id, type(exc).__name__,
+                           exc_info=(type(exc), exc, exc.__traceback__))
+            super()._quarantine(step, exc)
+
         # -------------------------------------------- the key the hands see
 
         async def _act_and_check(self, step: Step, spec: dict[str, Any]) -> Outcome:

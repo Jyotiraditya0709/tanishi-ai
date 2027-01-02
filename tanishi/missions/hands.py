@@ -733,7 +733,7 @@ def contracts() -> list[tuple[l3.CapabilityContract, str]]:
     common = {"version": 1, "migrated": l3.MigrationStatus.CONTRACT, "updated_at": now, "personal": False}
     once = l3.RetryPolicy(max_attempts=1)
     net = l3.RetryPolicy(max_attempts=2, backoff_s=1.0, retry_on=("timeout", "bad_status"))
-    obj = {"type": "object"}
+    obj = {"type": "object", "additionalProperties": True}
     return [
         (l3.CapabilityContract(
             name="browser.read", tool_name="browser_read", adapter="playwright",
@@ -750,7 +750,7 @@ def contracts() -> list[tuple[l3.CapabilityContract, str]]:
                         "submit it once. listing_url is the site's page that lists existing entries: it is read before "
                         "and after, and is how a submission is looked up. match: strings that together identify the "
                         "new entry on that page (default: the field values). A form does not deduplicate.",
-            args_schema=_schema({"url": _S, "fields": {"type": "object"}, "listing_url": _S, "submit": _S,
+            args_schema=_schema({"url": _S, "fields": obj, "listing_url": _S, "submit": _S,
                                  "match": {"type": "array", "items": _S}}, ["url", "fields", "listing_url"]),
             timeout_s=60, permission=P.BUDGET, cost=l3.CostEstimate(seconds=10), retry=once,
             idempotency=I.LOOKUP, has_lookup=True,
@@ -779,7 +779,7 @@ def contracts() -> list[tuple[l3.CapabilityContract, str]]:
             name="workspace.write", tool_name="workspace_write", adapter="file",
             description="Write one deliverable file in the workspace folder the objective names: path (relative, or "
                         "absolute inside the workspace) and either content (text) or json (written as JSON).",
-            args_schema=_schema({"path": _S, "content": _S, "json": {"type": ["object", "array"]}}, ["path"]),
+            args_schema=_schema({"path": _S, "content": _S, "json": {"type": ["object", "array"], "additionalProperties": True}}, ["path"]),
             timeout_s=10, permission=P.ALONE, cost=l3.CostEstimate(seconds=0.1), retry=once,
             idempotency=I.LOOKUP, has_lookup=True,
             verify="The file, read again from disk, holds exactly the bytes asked for.", **common), "file"),
