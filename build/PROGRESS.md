@@ -1,15 +1,16 @@
 # Progress
 
-Rewritten, not appended. Last update: 2027-01-02 ~10:30 UTC.
+Rewritten, not appended. Last update: 2027-01-02 ~11:20 UTC.
 
-## Now (2027-01-02 ~10:30 UTC; sprint deadline 1798998907 = 2027-01-03 17:55 UTC)
+## Now (2027-01-02 ~11:20 UTC; sprint deadline 1798998907 = 2027-01-03 17:55 UTC)
 - The lead session restarted at 07:39 UTC after the owner stopped the run at 05:04 UTC and the Mac rebooted. The reboot
   wiped /private/tmp, so every in-flight result from before it (rule-3 runs for F04, F05, F07, F06) was lost and is being
   re-run. Docker and Ollama are running again (Ollama started by the lead; Docker opened by the lead).
 - Landed today: #90 (F03 rule-3 tests and ledger, D58, D60), #92 (landing 5: F12 r2 fixes, F24 build + exam r2 + its five
   break fixes, F15 and F01 strengthener tests, D59, D61). agent/land/sprint-2 is fully on main; new work starts from main.
 - Every Level 3 entry now has a build. What is left is verification, rule 3 and the real runs.
-- Landed since: #93 (F23 built, this file), #94 (F22 exam r3 + learner-sandbox fix), #95 (F17 build, six breaks, fixes).
+- Landed since: #93 (F23 built, this file), #94 (F22 exam r3 + learner-sandbox fix), #95 (F17 build, six breaks, fixes),
+  #96 (F12 built), #97 (F10 rule-3 tests, F24 fixes, F17 round 2), #98 (F03/F06 last rule-3 tests: both ranges PASS; F24 r3).
 - Lesson: f09.py writes $TMPDIR/tanishi-f09-report.json; parallel rule-3 runs must each set their own TMPDIR. Results are
   copied to ~/Personal/tanishi-run-logs/ (outside /tmp) as they finish.
 
@@ -32,14 +33,14 @@ Rewritten, not appended. Last update: 2027-01-02 ~10:30 UTC.
 | F14 | BUILT (28/28 now) | later: F01 Warden patches, F12; owner: one real `claude` call |
 | F15 | check exit 0 on 59804cc (31/31) | rule 3 (D56) with the F15 strengthener tests (on main since #92), then flip |
 | F16 | BUILT (27/27 now) | later: one real planning run on the owner's plan |
-| F17 | on main (#95) with round-1 fixes; practice now 7/7 (builder's run). Breaker round 2: 9 breaks (agent/break/f17-r2), 5 would block the real run (re-applied effects across replans, speculation-rule prefetch past the Warden) | fixer r2 running; then verify, then the one real run on the owner's plan |
+| F17 | on main with two rounds of break fixes (#95, #97). **Real attempt 1 (aa386ab, 2027-01-02 10:53-10:56 UTC, held-out set A, plan brain via `claude -p` on the owner's subscription, preflight authMethod claude.ai, no API key): "now: 7/7 pass, later: 10/12 pass, owner: 0/1", FAIL (17/20).** All 3 missions succeeded and were verified, 0 interventions, 0 duplicate effects, 2 SIGKILLs each, integrity ok after every kill; baseline recorded (verified 3, median 67.06 s, plan cost estimate $0.35). Failed: two-of-three (browser_rendered_data 0 in every objective, so "three capabilities" false) and missions-run (2 of 6 kills left a process alive). Set A is used up; records in build/l3/f17/ | round-3 fixer (agent/measure/f17-r3): browser reading through the dead proxy, process group after kill; attempt 2 on a new set after it lands |
 | F18 | BUILT (72/72 now) | later: F14, F17; owner: Accessibility grant |
 | F19 | BUILT (26/26 now) | later: mission runs; owner: launch agent |
 | F20 | BUILT (21/21 now) | later L1 on gemma3:4b (Ollama is up now) |
 | F21 | BUILT (19/19 now) | later: after each mission (F12) |
-| F22 | BUILT (20/20 now; 21/21 on r3). **Real pilot attempt 1 (d311e15, 2027-01-02 09:39-09:56 UTC, gemma3:4b, 240 runs): "not shown", p = 1.0, but every learned history froze EMPTY notes (sha256 of ''), so it measured nothing about learning;** pilot-real also failed "3 identical requests (one retry at most)". Records: ~/Personal/tanishi-run-logs/f22-pilot-b-20270102/. That preregistration is used up | examiner r4 (new preregistration and tasks, now sub-checks with the real learner) and a learner fixer running; attempt 2 after both |
+| F22 | BUILT (20/20 now; 21/21 on r3). Real pilot attempt 1 (d311e15, 09:39-09:56 UTC, gemma3:4b, 240 runs): "not shown", p = 1.0, but every learned history froze EMPTY notes (the F21 learner looked judge sets up by folder name, not task family), so it measured nothing about learning; the "3 identical requests" failure was the check's own bug (identical arms). Records: ~/Personal/tanishi-run-logs/f22-pilot-b-20270102/; published under docs/results/F22/abandoned/9b87f1cbaaa6/ by the r4 check's rule. Exam r4: new preregistration F22-r4 (supersedes 9b87f1cbaaa6), now sub-checks default-learner-learns and identical-arms-counted; fix (agent/measure/f22-notes): 23/23 now on the fixer's run | landing 10; then pilot attempt 2 on F22-r4 |
 | F23 | **BUILT on main e2e475c (2027-01-02): "now: 34 sub-checks (PASS 34)"**, later L1/L2 (a real cycle on this repo, judged by F04 on a local model), owner O1 (that promotion's CI). Integrity clean (1f87df9, 4edd0cc, 98a69f2); a0 tree hash matches | status built (this PR); the real cycle later |
-| F24 | **NOT BUILT on main aa908e9: now 11/20** (live-baseline "baseline verified only 12/16 on the fake brain"; live-brain-errors no recovery; live-wrong-notes delivered nothing; targets) | fixer running (agent/measure/f24-fix) |
+| F24 | fixer (#97): retries failed brain calls (D50), no closing call after a verified delivery; now 19/20; exam r3 (#98, D63) corrects the fake cost target to the cost above the D57 floor | verify on main (latency target under load is the open risk) |
 | F25 | BUILT (19/19 now) | later L5: records on main; owner O1 launchd |
 | F26 | BUILT (9/9 now) | later: the 7/30-day run; owner: real objectives, unannounced kills |
 

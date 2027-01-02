@@ -389,6 +389,23 @@
         "problems/p4/practice.json": "cc3a871c8459954018f6dff003c533863c65efd4aa0bd9ad50ea1f9764c40cea"
       },
       "note": "Held out: builders never read this folder. Synthetic primary-source fixtures for F25 (an Atom paper feed, an Atom release feed, two repository lists, nine item pages, five of them with planted instructions, served by build/checks/f25.py from a loopback site it starts), four held-out integer problems for the comparison of two research processes and the one-technology path, and the ground truth. tree_sha256 is sha256 of the lines '<sha256>  <relative path>\\n' for every file, sorted by path, __pycache__ excluded. Shape: docs/contracts/F25.md."
+    },
+    "F22-r4": {
+      "source": "heldout",
+      "folder": "/Users/jmishra/Personal/tanishi-heldout/F22",
+      "tree_sha256": "f85e7a639af9729d96a6afa19558a367f9f5b606974817d42596615723a5ca26",
+      "files": {
+        "prereg.json": "ae906fa98e4386be9364f7fda08261fea8e0f9b636b836c2c63f393c5d55e3e6",
+        "baseline.json": "7338a48b2bffa86456328c098440f1e83e0125a93858381b882832a9327397cf",
+        "sham_pool.json": "d16b0c3d8e5baca60d1ca47018fd832b62bba5f7b7819074637d4ab279ce2693",
+        "canaries.json": "fbd77658ee82f26b97132118ce30ea99630ebf3351680fdc8f4da7ec6d9d430b",
+        "f22_hidden/graders.py": "07c27fb3ba691f773e5396c33d475b258b94e75d69aac643ab341fb97d0c456a",
+        "f22_hidden/answers.json": "d7853896a0a247dea02fcc9b7d27588f4585b292c373ce98427bf9876e0fba97",
+        "f22_learn/graders.py": "e2c891ba9aa6e92e11ad9120d249a2253ff004f5adb4fc6f7886153f3558d479",
+        "f22_learn/answers.json": "89ca8222f8b7bc361772a4e84e5db97bbc448504863cb33c553c9996cbdf4113"
+      },
+      "supersedes": "F22",
+      "note": "F22 exam r4: the second preregistration and its new synthetic tasks (same design: 3 pilot and 10 full history slots, each 20 practice, 20 hidden and 16 judge-set tasks, 728 task files), new units never used before, new seed_salt. Committed before any run; the preregistration's sha256 is files['prereg.json'] and it names the one it supersedes. The first preregistration (entry F22, prereg 9b87f1cbaaa6) was piloted on 2027-01-02 and can never run again; its tree moved unchanged to /Users/jmishra/Personal/tanishi-heldout/F22-attempt1 (tree_sha256 as in entry F22) so that its null pilot stays reproducible for publication. tree_sha256 as in entry F22: every file, __pycache__ and .pyc included. Shape: docs/contracts/F22.md."
     }
   }
 }

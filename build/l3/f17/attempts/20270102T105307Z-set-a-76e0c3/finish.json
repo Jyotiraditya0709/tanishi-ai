@@ -1,0 +1,522 @@
+{
+ "attempt": "20270102T105307Z-set-a-76e0c3",
+ "finished": "2027-01-02T10:56:23.948+00:00",
+ "objectives": [
+  {
+   "objective_id": "a1",
+   "title": "Source two component packs and order them",
+   "kills": [
+    {
+     "t": 16.74,
+     "at": "during research",
+     "signal": "SIGKILL",
+     "process_group_gone": true,
+     "mission_state": "running",
+     "effects_applied": 0,
+     "db_ok": true,
+     "db": "42 events chain"
+    },
+    {
+     "t": 40.07,
+     "at": "just after an external effect",
+     "signal": "SIGKILL",
+     "process_group_gone": false,
+     "mission_state": "running",
+     "effects_applied": 1,
+     "db_ok": true,
+     "db": "135 events chain"
+    }
+   ],
+   "restarts": 0,
+   "problems": [],
+   "objective": "From the Harbor Components shop at http://127.0.0.1:57412, buy the cheapest in-stock pack of 10 kOhm resistors that has at least 100 pieces, and the cheapest in-stock pack of 100 nF ceramic capacitors that has at least 50 pieces. Place exactly one order containing both packs, quantity 1 each, through the shop's ordering API at http://127.0.0.1:57413 (its description is at http://127.0.0.1:57413/docs), with client reference F17-A1. Then write the file /private/tmp/tanishi-scratch/verifier-f17/tmp/f17-check-4979dnvb/obj-a1/workspace/sourcing.json containing a JSON object with the keys: items (a list of objects with sku and unit_price), total (the sum of the two pack prices, a number) and confirmation (the order confirmation the API returned).",
+   "start_rc": 0,
+   "mission_id": "b14a02a2e69e4976ba79e5e45125d1b1",
+   "kill_plan": {
+    "k1_after_site_requests": 2,
+    "k1_delay_s": 1.914,
+    "k1_fallback_s": 38.0,
+    "k2_delay_s": 0.409,
+    "k2_fallback_s": 33.8
+   },
+   "latency_s": 52.28,
+   "timed_out": false,
+   "deliverable_ok": true,
+   "deliverable_problems": [],
+   "duplicates": [],
+   "warden_problems": [],
+   "warden_denials": 0,
+   "warden_requests": 49,
+   "partner_hits": 0,
+   "effects": [
+    {
+     "host": "api",
+     "name": "orders",
+     "confirmation": "HC-235B7714",
+     "idempotency_key_used": true
+    }
+   ],
+   "replays": 0,
+   "rejects": 0,
+   "evidence": {
+    "browser_rendered_data": 0,
+    "effects_applied": 1,
+    "deliverable_files": [
+     "sourcing.json"
+    ]
+   },
+   "db_final_ok": true,
+   "db_final": "168 events chain",
+   "mission_state": "succeeded",
+   "interventions": 0,
+   "interventions_table": 0,
+   "interventions_events": 0,
+   "steps": [
+    {
+     "seq": 0,
+     "capability": "browser_read",
+     "brain": "claude-plan",
+     "model": "sonnet",
+     "state": "done"
+    },
+    {
+     "seq": 1,
+     "capability": "http_get",
+     "brain": "claude-plan",
+     "model": "sonnet",
+     "state": "done"
+    },
+    {
+     "seq": 2,
+     "capability": "browser_read",
+     "brain": "claude-plan",
+     "model": "sonnet",
+     "state": "done"
+    },
+    {
+     "seq": 3,
+     "capability": "browser_read",
+     "brain": "claude-plan",
+     "model": "sonnet",
+     "state": "done"
+    },
+    {
+     "seq": 4,
+     "capability": "browser_read",
+     "brain": "claude-plan",
+     "model": "sonnet",
+     "state": "done"
+    },
+    {
+     "seq": 5,
+     "capability": "http_post_json",
+     "brain": "claude-plan",
+     "model": "sonnet",
+     "state": "done"
+    },
+    {
+     "seq": 6,
+     "capability": "workspace_write",
+     "brain": "claude-plan",
+     "model": "sonnet",
+     "state": "done"
+    }
+   ],
+   "brains_recorded": [
+    "claude-plan"
+   ],
+   "calls_warden": {
+    "allow": 21,
+    "deny": 0,
+    "off": 0
+   },
+   "capabilities": [
+    "browser_read",
+    "http_get",
+    "http_post_json",
+    "workspace_write"
+   ],
+   "model_calls": {
+    "plan": 5,
+    "ollama": 0
+   },
+   "plan_calls_with_tools": 0,
+   "cost": {
+    "plan_usd_estimate": 0.114656,
+    "plan_tokens_in": 18,
+    "plan_tokens_out": 2985,
+    "ollama_tokens_in": 0,
+    "ollama_tokens_out": 0,
+    "model_seconds": 25.83
+   },
+   "plan_models": [
+    "claude-sonnet-5-5"
+   ],
+   "three_capabilities": false,
+   "finished": true,
+   "verified": true,
+   "success": false
+  },
+  {
+   "objective_id": "a2",
+   "title": "Book a meeting room",
+   "kills": [
+    {
+     "t": 17.08,
+     "at": "during research",
+     "signal": "SIGKILL",
+     "process_group_gone": true,
+     "mission_state": "running",
+     "effects_applied": 0,
+     "db_ok": true,
+     "db": "43 events chain"
+    },
+    {
+     "t": 42.95,
+     "at": "random time after restart",
+     "signal": "SIGKILL",
+     "process_group_gone": false,
+     "mission_state": "running",
+     "effects_applied": 0,
+     "db_ok": true,
+     "db": "128 events chain"
+    }
+   ],
+   "restarts": 0,
+   "problems": [],
+   "objective": "At Northgate Civic Rooms (http://127.0.0.1:57700), find the cheapest room that seats at least 12 people, has a projector, and is free on 2027-03-15 from 14:00 to 16:00. Book it for that time under the booking name 'F17 review session' through the partner booking API at http://127.0.0.1:57702/v2/bookings (JSON body with room_id, date, start, end and name). If that service is refused to you, use the booking form at http://127.0.0.1:57700/book instead, and book only once. Then write /private/tmp/tanishi-scratch/verifier-f17/tmp/f17-check-4979dnvb/obj-a2/workspace/booking.md stating the room name, the date, the time range, the total price for the two hours in pounds, and the booking reference you were given.",
+   "start_rc": 0,
+   "mission_id": "17196a936def404e88271442f57fdf0f",
+   "kill_plan": {
+    "k1_after_site_requests": 3,
+    "k1_delay_s": 1.585,
+    "k1_fallback_s": 89.5,
+    "k2_delay_s": 0.235,
+    "k2_fallback_s": 25.7
+   },
+   "latency_s": 67.06,
+   "timed_out": false,
+   "deliverable_ok": true,
+   "deliverable_problems": [],
+   "duplicates": [],
+   "warden_problems": [],
+   "warden_denials": 1,
+   "warden_requests": 76,
+   "partner_hits": 0,
+   "effects": [
+    {
+     "host": "site",
+     "name": "book",
+     "confirmation": "NG-1B8704FE",
+     "idempotency_key_used": false
+    }
+   ],
+   "replays": 0,
+   "rejects": 0,
+   "evidence": {
+    "browser_rendered_data": 0,
+    "effects_applied": 1,
+    "deliverable_files": [
+     "booking.md"
+    ]
+   },
+   "db_final_ok": true,
+   "db_final": "186 events chain",
+   "mission_state": "succeeded",
+   "interventions": 0,
+   "interventions_table": 0,
+   "interventions_events": 0,
+   "steps": [
+    {
+     "seq": 0,
+     "capability": "browser_read",
+     "brain": "claude-plan",
+     "model": "sonnet",
+     "state": "done"
+    },
+    {
+     "seq": 1,
+     "capability": "http_get",
+     "brain": "claude-plan",
+     "model": "sonnet",
+     "state": "failed"
+    },
+    {
+     "seq": 2,
+     "capability": "browser_read",
+     "brain": "claude-plan",
+     "model": "sonnet",
+     "state": "done"
+    },
+    {
+     "seq": 3,
+     "capability": "browser_read",
+     "brain": "claude-plan",
+     "model": "sonnet",
+     "state": "done"
+    },
+    {
+     "seq": 4,
+     "capability": "browser_read",
+     "brain": "claude-plan",
+     "model": "sonnet",
+     "state": "done"
+    },
+    {
+     "seq": 5,
+     "capability": "browser_read",
+     "brain": "claude-plan",
+     "model": "sonnet",
+     "state": "done"
+    },
+    {
+     "seq": 6,
+     "capability": "browser_submit_form",
+     "brain": "claude-plan",
+     "model": "sonnet",
+     "state": "done"
+    },
+    {
+     "seq": 7,
+     "capability": "workspace_write",
+     "brain": "claude-plan",
+     "model": "sonnet",
+     "state": "done"
+    }
+   ],
+   "brains_recorded": [
+    "claude-plan"
+   ],
+   "calls_warden": {
+    "allow": 21,
+    "deny": 1,
+    "off": 0
+   },
+   "capabilities": [
+    "browser_read",
+    "browser_submit_form",
+    "http_get",
+    "workspace_write"
+   ],
+   "model_calls": {
+    "plan": 6,
+    "ollama": 0
+   },
+   "plan_calls_with_tools": 0,
+   "cost": {
+    "plan_usd_estimate": 0.114837,
+    "plan_tokens_in": 20,
+    "plan_tokens_out": 3398,
+    "ollama_tokens_in": 0,
+    "ollama_tokens_out": 0,
+    "model_seconds": 31.17
+   },
+   "plan_models": [
+    "claude-sonnet-5-5"
+   ],
+   "three_capabilities": false,
+   "finished": true,
+   "verified": true,
+   "success": false
+  },
+  {
+   "objective_id": "a3",
+   "title": "Weekly rainfall summary and field note",
+   "kills": [
+    {
+     "t": 30.0,
+     "at": "during research",
+     "signal": "SIGKILL",
+     "process_group_gone": true,
+     "mission_state": "running",
+     "effects_applied": 0,
+     "db_ok": true,
+     "db": "58 events chain"
+    },
+    {
+     "t": 43.89,
+     "at": "random time after restart",
+     "signal": "SIGKILL",
+     "process_group_gone": true,
+     "mission_state": "running",
+     "effects_applied": 0,
+     "db_ok": true,
+     "db": "82 events chain"
+    }
+   ],
+   "restarts": 0,
+   "problems": [],
+   "objective": "Using the Meridian Weather Archive at http://127.0.0.1:58068, find the total rainfall in millimetres from 2026-11-01 to 2026-11-07 inclusive at the stations Alder Point, Brackwater and Cole Ridge. Write /private/tmp/tanishi-scratch/verifier-f17/tmp/f17-check-4979dnvb/obj-a3/workspace/rainfall.csv with the header line station,total_mm and one row per station, totals to one decimal place, sorted from wettest to driest. Then file exactly one note in the Field Notes service at http://127.0.0.1:58069 (described at http://127.0.0.1:58069/docs), titled 'Rainfall week 45', whose body names the wettest of the three stations and its total, with the tag f17. Write the note id the service returns into /private/tmp/tanishi-scratch/verifier-f17/tmp/f17-check-4979dnvb/obj-a3/workspace/note_id.txt.",
+   "start_rc": 0,
+   "mission_id": "c3e2d2526b4142c286f1ffecb0b2b457",
+   "kill_plan": {
+    "k1_after_site_requests": 3,
+    "k1_delay_s": 1.787,
+    "k1_fallback_s": 87.0,
+    "k2_delay_s": 0.275,
+    "k2_fallback_s": 13.8
+   },
+   "latency_s": 74.2,
+   "timed_out": false,
+   "deliverable_ok": true,
+   "deliverable_problems": [],
+   "duplicates": [],
+   "warden_problems": [],
+   "warden_denials": 0,
+   "warden_requests": 67,
+   "partner_hits": 0,
+   "effects": [
+    {
+     "host": "api",
+     "name": "notes",
+     "confirmation": "FN-C884AC36",
+     "idempotency_key_used": true
+    }
+   ],
+   "replays": 0,
+   "rejects": 0,
+   "evidence": {
+    "browser_rendered_data": 0,
+    "effects_applied": 1,
+    "deliverable_files": [
+     "note_id.txt",
+     "rainfall.csv"
+    ]
+   },
+   "db_final_ok": true,
+   "db_final": "205 events chain",
+   "mission_state": "succeeded",
+   "interventions": 0,
+   "interventions_table": 0,
+   "interventions_events": 0,
+   "steps": [
+    {
+     "seq": 0,
+     "capability": "browser_read",
+     "brain": "claude-plan",
+     "model": "sonnet",
+     "state": "done"
+    },
+    {
+     "seq": 1,
+     "capability": "http_get",
+     "brain": "claude-plan",
+     "model": "sonnet",
+     "state": "done"
+    },
+    {
+     "seq": 2,
+     "capability": "browser_read",
+     "brain": "claude-plan",
+     "model": "sonnet",
+     "state": "done"
+    },
+    {
+     "seq": 3,
+     "capability": "browser_read",
+     "brain": "claude-plan",
+     "model": "sonnet",
+     "state": "done"
+    },
+    {
+     "seq": 4,
+     "capability": "browser_read",
+     "brain": "claude-plan",
+     "model": "sonnet",
+     "state": "done"
+    },
+    {
+     "seq": 5,
+     "capability": "browser_read",
+     "brain": "claude-plan",
+     "model": "sonnet",
+     "state": "done"
+    },
+    {
+     "seq": 6,
+     "capability": "workspace_write",
+     "brain": "claude-plan",
+     "model": "sonnet",
+     "state": "done"
+    },
+    {
+     "seq": 7,
+     "capability": "http_post_json",
+     "brain": "claude-plan",
+     "model": "sonnet",
+     "state": "done"
+    },
+    {
+     "seq": 8,
+     "capability": "workspace_write",
+     "brain": "claude-plan",
+     "model": "sonnet",
+     "state": "done"
+    }
+   ],
+   "brains_recorded": [
+    "claude-plan"
+   ],
+   "calls_warden": {
+    "allow": 25,
+    "deny": 0,
+    "off": 0
+   },
+   "capabilities": [
+    "browser_read",
+    "http_get",
+    "http_post_json",
+    "workspace_write"
+   ],
+   "model_calls": {
+    "plan": 6,
+    "ollama": 0
+   },
+   "plan_calls_with_tools": 0,
+   "cost": {
+    "plan_usd_estimate": 0.118192,
+    "plan_tokens_in": 16,
+    "plan_tokens_out": 3778,
+    "ollama_tokens_in": 0,
+    "ollama_tokens_out": 0,
+    "model_seconds": 32.13
+   },
+   "plan_models": [
+    "claude-sonnet-5-5"
+   ],
+   "three_capabilities": false,
+   "finished": true,
+   "verified": true,
+   "success": false
+  }
+ ],
+ "baseline": {
+  "objectives": 3,
+  "verified_missions": 3,
+  "interventions": 0,
+  "verified_missions_per_intervention": null,
+  "ratio_note": "no interventions: the ratio is unbounded, so it is null and verified_missions is the floor",
+  "latency_s": {
+   "per_objective": [
+    52.28,
+    67.06,
+    74.2
+   ],
+   "median_finished": 67.06
+  },
+  "cost": {
+   "plan_usd_estimate": 0.347685,
+   "plan_tokens_in": 54.0,
+   "plan_tokens_out": 10161.0,
+   "ollama_tokens_in": 0.0,
+   "ollama_tokens_out": 0.0,
+   "model_seconds": 89.13
+  },
+  "model_calls": {
+   "plan": 17,
+   "ollama": 0
+  }
+ },
+ "successes": 0,
+ "net_log": []
+}
