@@ -54,7 +54,7 @@ def git(cwd, *args, check=True):
 
 def test_annotations_resolve_to_the_documented_types():
     hints = typing.get_type_hints(turn_mod.parse_seeds)
-    assert hints == {"text": typing.Optional[str], "return": list[int]}
+    assert hints == {"text": str | None, "return": list[int]}
     hints = typing.get_type_hints(turn_mod.run_turn)
     pathlike = str | os.PathLike
     assert hints["repo"] == pathlike and hints["need"] == pathlike
@@ -723,7 +723,7 @@ def test_cli_reads_sys_argv_by_default(cli_calls, monkeypatch, capsys):
 def test_python_dash_m_entry_point(tmp_path):
     p = subprocess.run([sys.executable, "-m", "tanishi.rehearsal", "run", "--repo", str(tmp_path / "nope"), "--need",
                         "n", "--heldout", "h", "--baseline", "b"], capture_output=True, text=True, cwd=REPO_ROOT,
-                       env={**os.environ, "PYTHONPATH": str(REPO_ROOT)})
+                       env={**os.environ, "PYTHONPATH": str(REPO_ROOT)}, check=False)
     assert p.returncode == 2 and p.stdout == ""
     assert "rehearsal: refused: --repo" in p.stderr and "is not a git clone" in p.stderr
 
@@ -744,7 +744,7 @@ class _Run:
 
 class _Decision:
     decision = "accepted"
-    payload = {"decision": "accepted", "reason": "because é", "attempt_id": "a1"}
+    payload = {"decision": "accepted", "reason": "because é", "attempt_id": "a1"}  # noqa: RUF012
 
 
 STEP_ARGV = ["--need", "N1", "--baseline", "b.json", "--candidate", "c.json", "--tasks", "T", "--seeds", "1,2",
@@ -816,8 +816,529 @@ def test_judge_step_prog_and_module_switches():
     src = inspect.getsource(step_mod)
     assert 'prog="python -m tanishi.rehearsal.judge_step"' in src
     p = subprocess.run([sys.executable, "-m", "tanishi.rehearsal.judge_step", "--help"], capture_output=True,
-                       text=True, cwd=REPO_ROOT, env={**os.environ, "PYTHONPATH": str(REPO_ROOT)})
+                       text=True, cwd=REPO_ROOT, env={**os.environ, "PYTHONPATH": str(REPO_ROOT)}, check=False)
     assert p.returncode == 0 and "usage: python -m tanishi.rehearsal.judge_step" in p.stdout
     p = subprocess.run([sys.executable, "-m", "tanishi.rehearsal.judge_step"], capture_output=True, text=True,
-                       cwd=REPO_ROOT, env={**os.environ, "PYTHONPATH": str(REPO_ROOT)})
+                       cwd=REPO_ROOT, env={**os.environ, "PYTHONPATH": str(REPO_ROOT)}, check=False)
     assert p.returncode == 2  # __main__ exits with main's code (argparse refusal)
+
+
+# ------------------------------------------------------------------------------------ a whole turn, fake judge
+
+from tanishi.needs import heldout as need_heldout
+from tanishi.observability import causal
+
+BASE_SCORES = [0.25, 0.375, 0.25, 0.375, 0.25]
+GOOD_SCORES = [0.75, 0.875, 0.75, 0.875, 0.75]
+SEEDS5 = [21, 22, 23, 24, 25]
+
+
+class Env:
+    """A throwaway clone with `main` (holding the gate) and a bare origin, held-out tasks, and configs."""
+
+    def __init__(self, tmp: Path):
+        self.tmp = tmp
+        seed = tmp / "seed"
+        for rel in fmt.GATE_PATHS:
+            (seed / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(REPO_ROOT / rel, seed / rel)
+        (seed / "build").mkdir()
+        (seed / "build" / "HELDOUT_COMMITMENTS.json").write_text(
+            '{\n  "commitments": {\n    "F00": {"source": "git"}\n  }\n}\n')
+        (seed / "app.py").write_text("x = 1\n")
+        git(tmp, "init", "-q", "-b", "main", str(seed))
+        git(seed, "add", "-A")
+        git(seed, "commit", "-q", "-m", "seed")
+        git(tmp, "clone", "-q", "--bare", str(seed), str(tmp / "origin.git"))
+        git(tmp, "clone", "-q", str(tmp / "origin.git"), str(tmp / "repo"))
+        self.repo = tmp / "repo"
+        self.heldout = tmp / "heldout"
+        for name, prompt in (("q1", "First question?"), ("q2", "Second question?")):
+            (self.heldout / "tasks").mkdir(parents=True, exist_ok=True)
+            (self.heldout / "tasks" / f"{name}.yaml").write_text(
+                f"id: {name}\nfamily: arith\ntier: heldout\nprompt: {json.dumps(prompt)}\n"
+                "verifier: json.loads\ntimeout_s: 30\ntags: [t]\n")
+        (self.heldout / "salt.txt").write_text("salt é\n", encoding="utf-8")
+        self.need = tmp / "need.json"
+        self.need.write_text(json.dumps({"title": "Add two small numbers", "criteria": ["Last number is the sum", "Short"]}))
+        self.baseline = write_cfg(tmp / "baseline.json", name="baseline", system="plain")
+        self.good = write_cfg(tmp / "good.json", name="good", system="RIGHT")
+        self.bad = write_cfg(tmp / "bad.json", name="bad", system="WRONG")
+        self.judge_calls: list[dict] = []
+        self.scripts: dict[str, list[float]] = {"good": GOOD_SCORES}
+
+    def fake_judge(self, need_id, base_file, cand_file, heldout, seeds, out, work):
+        cand_bytes = cand_file.read_bytes()
+        name = json.loads(cand_bytes).get("name", "?")
+        self.judge_calls.append({"need_id": need_id, "base": base_file.read_bytes(), "cand": cand_bytes,
+                                 "heldout": heldout, "seeds": seeds, "out": out, "work": work,
+                                 "base_name": base_file.name, "cand_name": cand_file.name})
+        base = BASE_SCORES
+        cand = self.scripts.get(name, BASE_SCORES)
+        verdict = fmt.verdict_dict(causal.is_real_gain(base, cand))
+        runs = []
+        for role, vals in (("baseline", base), ("candidate", cand)):
+            for seed, v in zip(seeds, vals, strict=True):
+                runs.append({"role": role, "seed": seed, "run_id": f"{role}-{seed}", "score": v, "results": [
+                    {"task_id": "q1", "seed": seed, "score": v - 0.125, "output": f"{name} {role} q1 é",
+                     "error": None, "failure_kind": None},
+                    {"task_id": "q2", "seed": seed, "score": v + 0.125, "output": None, "error": None,
+                     "failure_kind": None}]})
+        decision = {"decision": "accepted" if verdict["real"] else "rejected", "reason": "fake", "verdict": verdict,
+                    "attempt_id": f"att-{len(self.judge_calls)}",
+                    "scores": {"baseline": {str(s): v for s, v in zip(seeds, base)},
+                               "candidate": {str(s): v for s, v in zip(seeds, cand)}}}
+        return {"decision": decision, "runs": runs}
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    for k, v in GIT_ENV.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.delenv("OLLAMA_BASE_URL", raising=False)
+    e = Env(tmp_path)
+    monkeypatch.setattr(turn_mod, "_run_judge", e.fake_judge)
+    monkeypatch.setattr(turn_mod, "pick_loopback_backend", lambda trusted: object())
+    monkeypatch.setattr(turn_mod, "ollama_digest", lambda model, base_url: DIGEST)
+    return e
+
+
+def go(e: Env, **kw):
+    kw.setdefault("seeds", SEEDS5)
+    return turn_mod.run_turn(repo=e.repo, need=e.need, heldout=e.heldout, baseline=e.baseline, **kw)
+
+
+def test_a_whole_turn_leaves_the_documented_record(env, monkeypatch):
+    seen = {}
+    grants = []
+
+    def digest(model, base_url):
+        seen.update(model=model, base_url=base_url)
+        return "sha256:cd"
+
+    monkeypatch.setattr(turn_mod, "ollama_digest", digest)
+    monkeypatch.setattr(turn_mod, "pick_loopback_backend", lambda trusted: grants.append(trusted))
+    monkeypatch.setenv("OLLAMA_BASE_URL", "http://127.0.0.1:4711")
+    for c in (env.baseline, env.good, env.bad):
+        write_cfg(c, name=c.stem, system=c.stem, model="tiny:1b")
+    logs: list[str] = []
+    res = go(env, controls=[env.good, env.bad], log=logs.append, model="tiny:1b")
+    assert seen == {"model": "tiny:1b", "base_url": "http://127.0.0.1:4711"} and grants == [True]
+    DIGEST = "sha256:cd"
+    tid = res.turn_id
+    assert len(tid) == 17 and tid[8] == "-" and tid[:8].isdigit() and int(tid[9:], 16) >= 0
+    assert (res.entry, res.branch, res.turn) == (f"rehearsal-{tid}", f"rehearsal/{tid}", f"rehearsal/{tid}/turn.json")
+    assert [r.rsplit("/", 1)[0] for r in res.receipts] == [f"rehearsal/{tid}/receipts"] * 3
+    assert [r.split("/")[-1][:11] for r in res.receipts] == ["attempt-01-", "attempt-02-", "attempt-03-"]
+
+    need_ev = [e for e in events.iter_events("need_recorded")]
+    assert len(need_ev) == 1 and need_ev[0].payload["kind"] == "rehearsal" and need_ev[0].actor == "needs"
+    assert need_ev[0].payload["query_cap"] == 5 and need_ev[0].payload["need_id"] == res.need_id
+    assert need_ev[0].payload["criteria"] == ["Last number is the sum", "Short"]
+    stages = [(e.payload["stage"], e.payload["turn_id"], e.payload["status"], e.payload["kind"])
+              for e in events.iter_events("rehearsal_stage")]
+    assert stages == [(s, tid, "done", "rehearsal") for s in turn_mod.STAGES]
+    queries = [e.payload["purpose"] for e in events.iter_events("heldout_query")]
+    assert queries == [f"rehearsal:{tid}:attempt-{i}" for i in (1, 2, 3)]
+    order = [e.kind for e in events.iter_events() if e.kind in ("need_recorded", "need_build_started",
+                                                                "heldout_query", "rehearsal_stage")]
+    assert order == ["need_recorded", "rehearsal_stage", "need_build_started", "rehearsal_stage", "rehearsal_stage",
+                     "heldout_query", "heldout_query", "heldout_query", "rehearsal_stage", "rehearsal_stage",
+                     "rehearsal_stage"]
+
+    assert logs[0] == f"need {res.need_id} recorded"
+    assert logs[1].startswith("exam committed on main at ") and logs[1].endswith(" and pushed; build gate open")
+    assert logs[2] == f"built 3 candidate commit(s) on rehearsal/{tid}"
+    assert logs[3:] == ["judging attempt 1 (built-1)", "attempt 1: rejected", "judging attempt 2 (good)",
+                        "attempt 2: accepted", "judging attempt 3 (bad)", "attempt 3: rejected",
+                        f"published rehearsal/{tid}/turn.json on rehearsal/{tid}"]
+
+    # the judge child is called once per attempt, with files from the committed blobs
+    calls = env.judge_calls
+    assert [c["need_id"] for c in calls] == [res.need_id] * 3
+    assert all(c["seeds"] == SEEDS5 and c["heldout"] == env.heldout.resolve() for c in calls)
+    assert [c["base_name"] for c in calls] == ["baseline.json"] * 3
+    assert [c["cand_name"] for c in calls] == ["candidate-1.json", "candidate-2.json", "candidate-3.json"]
+    assert [c["out"].name for c in calls] == ["judge-1.json", "judge-2.json", "judge-3.json"]
+    assert all(c["work"] == c["out"].parent == Path(c["cand_name"]).parent or c["work"] == c["out"].parent
+               for c in calls)
+    assert calls[0]["base"] == env.baseline.read_bytes()
+    assert calls[1]["cand"] == env.good.read_bytes() and calls[2]["cand"] == env.bad.read_bytes()
+    assert json.loads(calls[0]["base"])["model"] == "tiny:1b"
+    built = json.loads(calls[0]["cand"])
+    assert built["name"] == "built-1" and built["system"] == (
+        "baseline\n\nThe need: Add two small numbers. Acceptance criteria: Last number is the sum; Short.")
+    assert calls[0]["cand"] == turn_mod._config_bytes(built)
+    assert not calls[0]["work"].exists()  # the scratch folder is gone
+
+    # the pushed branch, from a fresh clone
+    clone = env.tmp / "fresh"
+    git(env.tmp, "clone", "-q", "-b", res.branch, str(env.tmp / "origin.git"), str(clone))
+    turn = json.loads((clone / res.turn).read_text())
+    mainc = git(clone, "rev-parse", "origin/main")
+    assert git(clone, "rev-parse", "origin/main") == turn["main_commit"] == mainc
+    sha = need_heldout.folder_hash(env.heldout)
+    assert list(turn) == ["kind", "turn_id", "need", "entry", "heldout_sha256", "config_path", "model", "seeds",
+                          "stages", "attempts", "transcript", "cost_usd", "branch", "main_commit", "manifest",
+                          "heldout", "endpoint", "counts"]
+    assert turn["kind"] == "rehearsal" and turn["turn_id"] == tid and turn["entry"] == res.entry
+    assert turn["need"] == {"need_id": res.need_id, "title": "Add two small numbers",
+                            "criteria": ["Last number is the sum", "Short"], "created": turn["need"]["created"]}
+    assert list(turn["need"]) == ["need_id", "title", "criteria", "created"]
+    assert turn["heldout_sha256"] == sha and turn["config_path"] == f"rehearsal/{tid}/config.json"
+    assert turn["model"] == {"name": "tiny:1b", "digest": DIGEST} and turn["seeds"] == SEEDS5
+    assert turn["stages"] == [{"stage": s, "status": "done"} for s in turn_mod.STAGES]
+    assert turn["transcript"] == f"rehearsal/{tid}/transcript.jsonl" and turn["cost_usd"] == 0
+    assert turn["branch"] == res.branch and turn["manifest"] == f"build/exams/rehearsal-{tid}.json"
+    assert turn["heldout"] == f"rehearsal/{tid}/heldout" and turn["endpoint"] == "/api/chat"
+    assert turn["counts"] == {"built": 1, "controls": 2, "accepted": 1, "rejected": 2, "built_rejected": 1}
+    att = turn["attempts"]
+    assert [(a["attempt"], a["control"], a["decision"], a["name"], a["attempt_id"]) for a in att] == [
+        (1, False, "rejected", "built-1", "att-1"), (2, True, "accepted", "good", "att-2"),
+        (3, True, "rejected", "bad", "att-3")]
+    assert [a["receipt"] for a in att] == res.receipts
+    assert list(att[0]) == ["attempt", "receipt", "control", "decision", "name", "candidate_commit", "attempt_id",
+                            "reason"]
+    assert all(a["reason"] for a in att)
+    log = git(clone, "log", "--format=%H %s", f"origin/main..{res.branch}").splitlines()
+    assert len(log) == 5  # three candidates, receipts, publish (the exam commit is on main)
+    # commits: exam on main first, then one per candidate, the receipts, the publication
+    subjects = git(clone, "log", "--reverse", "--format=%s", f"{mainc}~1..{res.branch}").splitlines()
+    label = f"REHEARSAL (rehearsal turn {tid})"
+    assert subjects[0].startswith(f"{label}: exam first: held-out commitment, manifest {res.entry} and baseline config")
+    assert subjects[1:] == [
+        f"{label}: attempt 1, built candidate built-1", f"{label}: attempt 2, seeded control good",
+        f"{label}: attempt 3, seeded control bad",
+        f"{label}: 3 receipt(s), one per attempt (1 accepted, 2 rejected)",
+        f"{label}: publish the held-out set, transcript, turn record and README"]
+    body = git(clone, "log", "-1", "--format=%b", mainc)
+    assert body == f"Synthetic need {res.need_id}. Held-out sha256 {sha}."
+    cbody = git(clone, "log", "-1", "--format=%b", att[1]["candidate_commit"])
+    assert cbody == f"Changes only rehearsal/{tid}/config.json."
+    for a in att:
+        files = git(clone, "show", "--name-only", "--format=", a["candidate_commit"]).splitlines()
+        assert files == [f"rehearsal/{tid}/config.json"]
+    assert git(clone, "show", f"{mainc}:rehearsal/{tid}/config.json") == env.baseline.read_text()
+
+    # the exam on main
+    manifest = json.loads(git(clone, "show", f"{mainc}:{turn['manifest']}"))
+    assert manifest == {"entry": res.entry, "kind": "rehearsal", "turn_id": tid, "need_id": res.need_id,
+                        "exam": [f"rehearsal/{tid}/exam.json"], "task_set": [f"rehearsal/{tid}/task_set.json"],
+                        "seeds": SEEDS5, "model": {"name": "tiny:1b", "digest": DIGEST}}
+    exam = json.loads(git(clone, "show", f"{mainc}:rehearsal/{tid}/exam.json"))
+    assert list(exam) == ["kind", "turn_id", "entry", "need", "seeds", "model", "config_path", "judge", "attempts"]
+    assert exam["attempts"] == {"built": 1, "controls": 2} and exam["seeds"] == SEEDS5
+    assert exam["judge"] == "tanishi.arena.judge (F04), one verify_gain call per candidate"
+    assert exam["need"] == turn["need"] and exam["config_path"] == turn["config_path"]
+    tset = json.loads(git(clone, "show", f"{mainc}:rehearsal/{tid}/task_set.json"))
+    assert tset == {"kind": "rehearsal", "need_id": res.need_id, "source": need_heldout.SOURCE,
+                    "heldout_sha256": sha, "tasks": 2,
+                    "rule": "F03 folder hash: sha256 of '<sha256>  <path>\\n' per file, sorted"}
+    commitments = json.loads(git(clone, "show", f"{mainc}:build/HELDOUT_COMMITMENTS.json"))["commitments"]
+    assert list(commitments) == [res.need_id, "F00"]
+
+    # receipts: fields, links, and they verify
+    prev = None
+    for i, rel in enumerate(res.receipts, 1):
+        raw = (clone / rel).read_bytes()
+        r = json.loads(raw)
+        assert raw == fmt.dumps(r)
+        assert r["schema"] == fmt.SCHEMA and r["entry"] == res.entry and r["attempt"] == i and r["previous"] == prev
+        assert r["candidate"]["commit"] == att[i - 1]["candidate_commit"] and r["baseline"]["commit"] == mainc
+        assert r["exam"]["paths"] == [f"rehearsal/{tid}/exam.json"]
+        assert r["task_set"]["paths"] == [f"rehearsal/{tid}/task_set.json"]
+        assert r["gate"]["paths"] == list(fmt.GATE_PATHS)
+        assert r["model"] == {"name": "tiny:1b", "digest": DIGEST} and r["seeds"] == SEEDS5
+        assert r["per_seed"] == [{"seed": s, "baseline": b, "candidate": c} for s, b, c in zip(
+            SEEDS5, BASE_SCORES, GOOD_SCORES if i == 2 else BASE_SCORES)]
+        assert r["decision"] == ("accepted" if i == 2 else "rejected") and r["verdict"]["real"] is (i == 2)
+        assert r["kind"] == "rehearsal" and r["created"].endswith("Z") and len(r["created"]) == 20
+        assert r["rehearsal"] == {"turn_id": tid, "need_id": res.need_id, "control": i != 1,
+                                  "config_path": f"rehearsal/{tid}/config.json"}
+        assert r["candidate"]["sha256"] != r["baseline"]["sha256"]
+        prev = fmt.sha256_bytes(raw)
+        assert rel.endswith(f"attempt-{i:02d}-{att[i - 1]['candidate_commit'][:12]}.json")
+        assert verify(rel, repo=clone, base="origin/main").ok
+
+    # transcript and the published held-out copy
+    rows = [json.loads(x) for x in (clone / turn["transcript"]).read_text(encoding="utf-8").splitlines()]
+    assert len(rows) == 3 * 2 * 5 * 2
+    assert rows[0]["attempt"] == 1 and rows[0]["arm"] == "baseline" and rows[0]["prompt"] == "First question?"
+    assert rows[1]["prompt"] == "Second question?" and rows[1]["reply"] == ""
+    assert rows[0]["reply"] == "built-1 baseline q1 é"
+    assert "é" in (clone / turn["transcript"]).read_text(encoding="utf-8").splitlines()[0]
+    assert (clone / turn["transcript"]).read_bytes().endswith(b"}\n")
+    assert need_heldout.folder_hash(clone / turn["heldout"]) == sha
+    assert (clone / turn["heldout"] / "salt.txt").read_text(encoding="utf-8") == "salt é\n"
+    assert (clone / "rehearsal" / "README.md").read_text() == turn_mod.README
+    tree = git(clone, "ls-tree", "-r", "--name-only", att[2]["candidate_commit"])
+    assert f"rehearsal/{tid}/heldout/" not in tree
+    assert git(clone, "status", "--porcelain") == ""
+    assert git(env.repo, "symbolic-ref", "HEAD") == f"refs/heads/rehearsal/{tid}"
+    assert git(env.repo, "rev-parse", "origin/main") == mainc
+
+
+def test_four_candidates_unnamed_controls_and_the_seed_limits(env, tmp_path):
+    unnamed = tmp_path / "unnamed.json"
+    unnamed.write_text(json.dumps({"model": "gemma3:4b", "system": "zzz", "options": {}}))
+    top = judge_mod.SEED_LIMIT - 1
+    res = go(env, max_candidates=4, controls=[env.good, unnamed], seeds=[0, 1, 2, 3, top])
+    assert env.judge_calls[0]["seeds"] == [0, 1, 2, 3, top]
+    turn = json.loads(git(env.repo, "show", f"HEAD:{res.turn}"))
+    assert [a["name"] for a in turn["attempts"]] == ["built-1", "built-2", "built-3", "built-4", "good", "control-2"]
+    assert len(res.receipts) == 6
+    assert [json.loads(c["cand"])["options"].get("temperature") for c in env.judge_calls[:4]] == [0.5, 0.0, 0.3, 1.0]
+    assert next(iter(events.iter_events("need_recorded"))).payload["query_cap"] == 6
+    log = git(env.repo, "log", "-1", "--format=%s", "HEAD~1")
+    assert "6 receipt(s), one per attempt (1 accepted, 5 rejected)" in log
+
+
+def _nothing_recorded(env):
+    assert not list(events.iter_events("need_recorded"))
+    assert git(env.repo, "rev-parse", "HEAD") == git(env.repo, "rev-parse", "origin/main")
+    assert git(env.repo, "status", "--porcelain") == ""
+
+
+@pytest.mark.parametrize("kw,text", [
+    ({"max_candidates": 0}, "--max-candidates must be from 1 to 4"),
+    ({"max_candidates": 5}, "--max-candidates must be from 1 to 4"),
+    ({"max_candidates": "2"}, "--max-candidates must be from 1 to 4"),
+    ({"max_candidates": 1.0}, "--max-candidates must be from 1 to 4"),
+    ({"model": ""}, "--model must name a local model (not an Ollama cloud model)"),
+    ({"model": "   "}, "--model must name a local model (not an Ollama cloud model)"),
+    ({"model": "gpt-oss:120b-cloud"}, "--model must name a local model (not an Ollama cloud model)"),
+    ({"model": None}, "--model must name a local model (not an Ollama cloud model)"),
+    ({"seeds": [1, 2, 3]}, "the gate needs at least 5 distinct seeds, got 3"),
+])
+def test_run_turn_refuses_bad_options_before_anything(env, kw, text):
+    with pytest.raises(Usage) as e:
+        go(env, **kw)
+    assert str(e.value) == text
+    _nothing_recorded(env)
+
+
+def test_run_turn_refuses_bad_inputs_before_anything(env, tmp_path):
+    with pytest.raises(Usage, match="is not a git clone"):
+        turn_mod.run_turn(repo=tmp_path / "nope", need=env.need, heldout=env.heldout, baseline=env.baseline)
+    with pytest.raises(Usage, match="is not a JSON file"):
+        turn_mod.run_turn(repo=env.repo, need=tmp_path / "nope.json", heldout=env.heldout, baseline=env.baseline)
+    with pytest.raises(Usage) as e:
+        turn_mod.run_turn(repo=env.repo, need=env.need, heldout=tmp_path / "nope", baseline=env.baseline)
+    assert str(e.value) == f"--heldout {tmp_path / 'nope'} does not exist"
+    with pytest.raises(Usage, match="--heldout: "):
+        turn_mod.run_turn(repo=env.repo, need=env.need, heldout=env.repo / "build", baseline=env.baseline)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    (empty / "f").write_text("x")
+    with pytest.raises(Usage, match="has no tasks/"):
+        turn_mod.run_turn(repo=env.repo, need=env.need, heldout=empty, baseline=env.baseline)
+    with pytest.raises(Usage, match="--baseline .* cannot be read"):
+        turn_mod.run_turn(repo=env.repo, need=env.need, heldout=env.heldout, baseline=tmp_path / "nope.json")
+    with pytest.raises(Usage, match=r"--control 2 .* cannot be read"):
+        go(env, controls=[env.good, tmp_path / "nope.json"])
+    other = write_cfg(tmp_path / "other.json", name="other", model="x:1b")
+    with pytest.raises(Usage, match=r"--control 2 .* names model 'x:1b', but the turn's model is 'gemma3:4b'"):
+        go(env, controls=[env.good, other])
+    _nothing_recorded(env)
+
+
+def test_run_turn_refuses_duplicate_and_baseline_copies(env, tmp_path):
+    twin = tmp_path / "twin.json"
+    twin.write_bytes(env.good.read_bytes())
+    with pytest.raises(Usage) as e:
+        go(env, controls=[env.good, twin])
+    assert str(e.value) == ("candidate 'good' is byte for byte the baseline or another candidate; every attempt "
+                            "must be a different config")
+    copy = tmp_path / "copy.json"
+    copy.write_bytes(env.baseline.read_bytes())
+    with pytest.raises(Usage, match="candidate 'baseline' is byte for byte"):
+        go(env, controls=[copy])
+    unnamed = tmp_path / "unnamed.json"
+    unnamed.write_text(json.dumps({"model": "gemma3:4b", "system": "same", "options": {}}))
+    unnamed2 = tmp_path / "unnamed2.json"
+    unnamed2.write_text(json.dumps({"model": "gemma3:4b", "system": "same", "options": {}}))
+    with pytest.raises(Usage, match="candidate 'control-2' is byte for byte"):
+        go(env, controls=[unnamed, unnamed2])
+    _nothing_recorded(env)
+
+
+def test_run_turn_refuses_more_attempts_than_the_need_cap(env, monkeypatch):
+    monkeypatch.setenv("TANISHI_JUDGE_MAX_PER_NEED", "2")
+    with pytest.raises(Usage) as e:
+        go(env, controls=[env.good, env.bad])
+    assert str(e.value) == "3 attempts exceed the judge's per-need cap of 2"
+    go(env, controls=[env.good])  # exactly at the cap is fine
+    monkeypatch.setenv("TANISHI_JUDGE_MAX_PER_NEED", "junk")
+    with pytest.raises(Usage):
+        go(env)
+
+
+def test_run_turn_refuses_a_bad_endpoint_a_missing_sandbox_and_a_silent_model(env, monkeypatch):
+    monkeypatch.setenv("OLLAMA_BASE_URL", "http://example.com:9")
+    with pytest.raises(Usage):
+        go(env)
+    monkeypatch.delenv("OLLAMA_BASE_URL")
+
+    def none(trusted):
+        raise turn_mod.SandboxUnavailable("no sandbox here")
+
+    monkeypatch.setattr(turn_mod, "pick_loopback_backend", none)
+    with pytest.raises(Usage) as e:
+        go(env)
+    assert str(e.value) == ("this machine cannot isolate the executor with a loopback grant, so no attempt could be "
+                            "graded and nothing is started: no sandbox here")
+    monkeypatch.setattr(turn_mod, "pick_loopback_backend", lambda trusted: None)
+
+    def down(model, base_url):
+        raise OSError("refused")
+
+    monkeypatch.setattr(turn_mod, "ollama_digest", down)
+    with pytest.raises(Usage) as e:
+        go(env)
+    assert str(e.value) == "the local Ollama at http://127.0.0.1:11434 cannot list its models (OSError)"
+    monkeypatch.setattr(turn_mod, "ollama_digest", lambda model, base_url: "")
+    with pytest.raises(Usage) as e:
+        go(env)
+    assert str(e.value) == "model 'gemma3:4b' is not installed in the local Ollama (it is never pulled)"
+    _nothing_recorded(env)
+
+
+def test_run_turn_refuses_a_heldout_folder_inside_the_repo(env):
+    inside = env.repo / "ho"
+    shutil.copytree(env.heldout, inside)
+    git(env.repo, "add", "-A")
+    git(env.repo, "commit", "-q", "-m", "ho")
+    git(env.repo, "push", "-q", "origin", "main")
+    with pytest.raises(Usage, match="^--heldout: "):
+        turn_mod.run_turn(repo=env.repo, need=env.need, heldout=inside, baseline=env.baseline)
+
+
+def test_a_judge_without_a_decision_fails_the_turn(env, monkeypatch):
+    real = env.fake_judge
+
+    def refused(*a):
+        r = real(*a)
+        r["decision"]["decision"] = "refused"
+        r["decision"]["reason"] = "cap"
+        return r
+
+    monkeypatch.setattr(turn_mod, "_run_judge", refused)
+    with pytest.raises(Failed) as e:
+        go(env)
+    assert str(e.value) == "judge: attempt 1 was not judged ('refused': 'cap'); a rehearsal refuses or drops nothing"
+    assert [e.payload["stage"] for e in events.iter_events("rehearsal_stage")] == ["need", "exam", "build"]
+
+    monkeypatch.setattr(turn_mod, "_run_judge", lambda *a: {"runs": []})
+    git(env.repo, "checkout", "-q", "main")
+    git(env.repo, "reset", "-q", "--hard", "origin/main")
+    with pytest.raises(Failed, match=r"attempt 1 was not judged \(None: None\)"):
+        go(env)
+
+
+def test_an_ungraded_run_fails_the_turn(env, monkeypatch):
+    real = env.fake_judge
+
+    def ungraded(*a):
+        r = real(*a)
+        r["runs"][0]["results"][0]["error"] = "ModelUnreachable"
+        return r
+
+    monkeypatch.setattr(turn_mod, "_run_judge", ungraded)
+    with pytest.raises(Failed, match=r"attempt 1 has 1 run\(s\) that were not graded"):
+        go(env)
+
+
+def test_missing_scores_fail_the_receipt_stage(env, monkeypatch):
+    real = env.fake_judge
+    for breakage in (lambda d: d["scores"]["baseline"].pop("23"), lambda d: d["scores"]["candidate"].pop("25"),
+                     lambda d: d.update(scores={"baseline": 3, "candidate": 4})):
+        def broken(*a, b=breakage):
+            r = real(*a)
+            b(r["decision"])
+            return r
+
+        monkeypatch.setattr(turn_mod, "_run_judge", broken)
+        with pytest.raises(Failed) as e:
+            go(env)
+        assert str(e.value) == "receipt: the judge recorded no score for some seed of attempt 1"
+        env.judge_calls.clear()
+        git(env.repo, "checkout", "-q", "main")
+        git(env.repo, "reset", "-q", "--hard", "origin/main")
+
+
+def test_a_verdict_the_base_gate_does_not_share_fails_the_turn(env, monkeypatch):
+    real = env.fake_judge
+
+    def skewed(*a):
+        r = real(*a)
+        r["decision"]["verdict"]["effect"] = 9.0
+        return r
+
+    monkeypatch.setattr(turn_mod, "_run_judge", skewed)
+    with pytest.raises(Failed, match=r"^receipt: attempt 1: the base gate's verdict \{.*\} is not the judge's$"):
+        go(env)
+
+
+def test_a_decision_against_the_gate_fails_the_turn(env, monkeypatch):
+    real = env.fake_judge
+
+    def flipped(*a):
+        r = real(*a)
+        r["decision"]["decision"] = "accepted"  # the verdict says not real
+        return r
+
+    monkeypatch.setattr(turn_mod, "_run_judge", flipped)
+    with pytest.raises(Failed) as e:
+        go(env)
+    assert str(e.value) == "receipt: attempt 1: the judge's decision does not follow the gate's verdict"
+
+
+def test_a_published_copy_that_does_not_hash_to_the_commitment_is_refused(env, monkeypatch):
+    real = need_heldout.folder_hash
+    monkeypatch.setattr(turn_mod.need_heldout, "folder_hash",
+                        lambda p: "f" * 64 if "/rehearsal/" in os.fspath(p) else real(p))
+    with pytest.raises(Failed) as e:
+        go(env)
+    assert str(e.value) == "publish: the published copy of the held-out folder does not hash to its commitment"
+    assert [e.payload["stage"] for e in events.iter_events("rehearsal_stage")] == ["need", "exam", "build", "judge",
+                                                                                  "receipt"]
+
+
+def test_the_build_gate_refusal_is_a_turn_failure(env, monkeypatch):
+    def refuse(need_id, **kw):
+        raise turn_mod.need_gate.Refused(need_id, "because")
+
+    monkeypatch.setattr(turn_mod.need_gate, "start_build", refuse)
+    with pytest.raises(Failed) as e:
+        go(env)
+    assert str(e.value) == "exam: F03's build gate refused the build: because"
+    assert isinstance(e.value.__cause__, turn_mod.need_gate.Refused)
+
+
+def test_a_refused_held_out_query_is_a_turn_failure(env, monkeypatch):
+    def refuse(need_id, **kw):
+        raise turn_mod.need_gate.Refused(need_id, "cap reached")
+
+    monkeypatch.setattr(turn_mod.need_gate, "begin_query", refuse)
+    with pytest.raises(Failed) as e:
+        go(env)
+    assert str(e.value) == "judge: no held-out query for attempt 1: cap reached"
+    assert not env.judge_calls
+
+
+def test_a_need_record_that_cannot_be_read_back_is_a_turn_failure(env, monkeypatch):
+    monkeypatch.setattr(turn_mod.need_records, "get", lambda need_id: None)
+    with pytest.raises(Failed) as e:
+        go(env)
+    assert str(e.value) == "need: the need record cannot be read back from the Core State"
+
+
+def test_record_need_is_f3s_record(env):
+    rec = turn_mod._record_need("T", ["a", "b"], 7)
+    assert list(rec) == ["need_id", "title", "criteria", "created", "query_cap", "record_sha256"]
+    assert rec["query_cap"] == 7 and rec["title"] == "T" and rec["criteria"] == ["a", "b"]
+    assert rec["record_sha256"] == turn_mod.need_records._record_hash({k: v for k, v in rec.items()
+                                                                        if k != "record_sha256"})
+    assert turn_mod.need_records.get(rec["need_id"]).query_cap == 7
+    with pytest.raises(turn_mod.need_records.NeedError):
+        turn_mod._record_need("T", ["a"], 0)
