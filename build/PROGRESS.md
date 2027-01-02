@@ -231,6 +231,10 @@ Rewritten, not appended. Last update: 2027-01-01, Level 3 setup (no agents ran; 
   only its own), the F21 builder's own Arena test gets the sandbox skip guard, and the F05 strengthener's sitewatch test
   sleeps 50 ms before creating the root (Linux ctime lags time_ns by up to a tick). Setup only; no assertion changed.
   Known product gap: a change within one coarse clock tick of a watch starting can be missed on Linux.
+- D53 (F16): objectives are personal by default (L3-shared personal = 1); only one the owner explicitly marks non-personal
+  may go to the claude-plan brain. Owner text (inform, objective detail) is kept privately, never in events.
+- F25 known limit (accepted for the sprint): the two compared research processes are isolated by files (each arm's repos
+  and database are removed before the other starts), not by separate processes. Real isolation needs a subprocess per arm.
 
 ## Incidents
 - 2027-01-02: the F25 builder grepped lines from other entries' checks in build/checks/ (their TANISHI_GUARD=0 settings)
