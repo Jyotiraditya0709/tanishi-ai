@@ -20,6 +20,7 @@ class Model:
     def __init__(self, deaf: bool = False):
         self.requests: list[dict] = []
         self.deaf = deaf
+        self.error_reply = False
         outer = self
 
         class H(BaseHTTPRequestHandler):
@@ -35,7 +36,9 @@ class Model:
                     q, unit = int(m.group(1)), m.group(2)
                     fact = None if outer.deaf else re.search(rf"1 {unit} = (\d+) pints", system)
                     ans = str(q * int(fact.group(1))) if fact else str(q)
-                out = json.dumps({"message": {"role": "assistant", "content": ans}}).encode()
+                if outer.error_reply:
+                    ans = None
+                out = json.dumps({"error": "boom"} if ans is None else {"message": {"role": "assistant", "content": ans}}).encode()
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(out)))
                 self.end_headers()

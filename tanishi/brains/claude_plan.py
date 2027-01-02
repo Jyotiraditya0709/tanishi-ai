@@ -198,5 +198,9 @@ async def next_action(registry: ToolRegistry, objective: str, *, mission_id: str
     if (set(action) != {"tool", "args"} or not isinstance(action["tool"], str)
             or not isinstance(action["args"], dict)):
         raise BrainError("the action was not {tool, args}")
-    return await capabilities.call(registry, action["tool"], action["args"], mission_id=mission_id,
-                                   brain=l3.CLAUDE_PLAN, model=model, personal=False)
+    entry = registry.contracts.get(action["tool"])
+    result = await capabilities.call(registry, action["tool"], action["args"], mission_id=mission_id,
+                                     brain=l3.CLAUDE_PLAN, model=model, personal=False)
+    if entry is not None and entry.contract.personal:  # refused and recorded by call(); nothing ran
+        raise BrainRefused(f"{action['tool']} is a personal capability: the Claude plan brain may not use it")
+    return result

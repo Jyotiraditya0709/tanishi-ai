@@ -42,6 +42,13 @@ SETTLE_S = 0.3
 MAX_REDIRECTS = 10
 ENV_KEEP = ("HOME", "PATH", "TMPDIR", "LANG", "LC_ALL")
 WATCHDOG_S = 0.2
+# WebRTC's STUN/TURN traffic leaves from the network service, past the route guard: the page gets none of it.
+_NO_WEBRTC = """(() => {
+  for (const n of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'RTCDataChannel', 'RTCSessionDescription']) {
+    try { Object.defineProperty(window, n, {value: undefined, configurable: false, writable: false}); } catch (e) {}
+  }
+  try { if (navigator.mediaDevices) Object.defineProperty(navigator, 'mediaDevices', {value: undefined}); } catch (e) {}
+})();"""
 _REDIRECT = (301, 302, 303, 307, 308)
 
 
@@ -162,13 +169,17 @@ class BrowserSession:
         rules = "MAP * ~NOTFOUND" + "".join(f" , EXCLUDE {h}" for h in sorted({h for _, h, _ in self.allowed}))
         self._pw = await async_playwright().start()
         self._ctx = await self._pw.chromium.launch_persistent_context(
-            str(self.profile), headless=True, env=env, accept_downloads=False, service_workers="block",
+            str(self.profile), headless=True, chromium_sandbox=True, env=env, accept_downloads=False, service_workers="block",
             viewport={"width": 1280, "height": 900}, locale="en-US",
             args=["--disable-background-networking", "--disable-sync", "--no-first-run", "--disable-extensions",
                   "--disable-component-update", "--no-default-browser-check", "--disable-breakpad",
+                  "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+                  "--webrtc-ip-handling-policy=disable_non_proxied_udp",
+                  "--disable-features=WebRtcHideLocalIpsWithMdns,WebRTC-H264WithOpenH264FFmpeg",
                   f"--host-resolver-rules={rules}"])
         self._ctx.set_default_timeout(ACT_TIMEOUT_MS)
         self._ctx.set_default_navigation_timeout(NAV_TIMEOUT_MS)
+        await self._ctx.add_init_script(_NO_WEBRTC)
         await self._ctx.route("**/*", self._route)
         await self._ctx.route_web_socket("**/*", self._ws)
         self._ctx.on("dialog", lambda d: asyncio.ensure_future(self._dismiss(d)))
@@ -373,15 +384,17 @@ class BrowserSession:
     async def op_click(self, ref: str, expect: dict | None) -> tuple[dict, dict]:
         native, loc = self._locate(ref)
         role, name = self._refs[native]
+        before = await self._state()
         try:
             await loc.click(timeout=ACT_TIMEOUT_MS)
         except Exception as e:  # noqa: BLE001
             raise Failed(f"The click did not happen ({type(e).__name__}).", "other") from None
-        return await self._after(expect, {"action": "click", "role": role, "name": name})
+        return await self._after(expect, before, {"action": "click", "role": role, "name": name})
 
     async def op_fill(self, ref: str, value: str, expect: dict | None) -> tuple[dict, dict]:
         native, loc = self._locate(ref)
         role, name = self._refs[native]
+        before = await self._state()
         try:
             if (await loc.get_attribute("type", timeout=2000) or "").lower() == "password":
                 raise Refused("Password fields are never filled by the browser hands.")
@@ -396,54 +409,70 @@ class BrowserSession:
             back = await loc.inner_text(timeout=2000)
         if back != value:
             raise Failed("The field does not hold the value that was typed.", "other", {"read_back_matches": False})
-        out, ver = await self._after(expect, {"action": "fill", "role": role, "name": name, "read_back": back})
+        out, ver = await self._after(expect, before, {"action": "fill", "role": role, "name": name, "read_back": back})
         out["value"] = back
         return out, ver
 
-    async def _after(self, expect: dict | None, note: dict) -> tuple[dict, dict]:
-        """After an action: a new page generation, a settle, then wait (bounded) for the expected state."""
+    async def _state(self) -> tuple[str, str]:
+        """(url, rendered text) now: what an expectation is compared against, before and after an action."""
+        try:
+            snap = await self._raw_snapshot()
+            try:
+                body = await self._page.locator("body").inner_text(timeout=1500)
+            except Exception:  # noqa: BLE001
+                body = ""
+            return self._page.url, snap + "\n" + body
+        except Exception:  # noqa: BLE001 - mid-navigation
+            return self._page.url, ""
+
+    async def _after(self, expect: dict | None, before: tuple[str, str], note: dict) -> tuple[dict, dict]:
+        """After an action: a new page generation, a settle, then wait (bounded) for the expected state to become
+        true. An expectation that was already true before the action proves nothing and does not verify it."""
         self._epoch += 1
         await asyncio.sleep(SETTLE_S)
         evidence: dict = dict(note)
-        ok = None
         if expect:
+            evidence["expect"] = expect
             deadline = time.monotonic() + VERIFY_WAIT_S
             while True:
-                ok, _ = await self._expected(expect)
+                ok = self._became_true(expect, before, await self._state())
                 if ok or time.monotonic() >= deadline:
                     break
                 await asyncio.sleep(0.25)
-            evidence["expect"] = expect
             evidence["matched"] = bool(ok)
             if not ok:
-                raise Failed("The action ran but the expected page state did not appear.", "other", evidence)
+                evidence["already_true_before"] = self._true_in(expect, before)
+                raise Failed("The action ran but the expected page state did not appear as a result of it.",
+                             "other", evidence)
         out = await self._take()
         out["verified"] = bool(expect)
         out["action"] = note["action"]
-        checked = ("expected page state found after the action" if expect
+        checked = ("expected page state appeared after the action (it was not there before)" if expect
                    else "no expectation was given: the action ran and the page was re-read, its result is unchecked")
         evidence["url"] = out["url"]
         return out, {"checked": checked, "evidence": evidence, "ok": bool(expect)}
 
-    async def _expected(self, expect: dict) -> tuple[bool, str]:
-        try:
-            url = self._page.url
-            want_url = expect.get("url")
-            want_text = expect.get("text")
-            if want_url is not None and not (url == want_url or want_url in url or fnmatch.fnmatchcase(url, want_url)):
-                return False, "url"
-            if want_text is not None:
-                snap = await self._raw_snapshot()
-                if want_text not in snap:
-                    try:
-                        body = await self._page.locator("body").inner_text(timeout=1500)
-                    except Exception:  # noqa: BLE001
-                        body = ""
-                    if want_text not in body:
-                        return False, "text"
-            return True, ""
-        except Exception:  # noqa: BLE001 - mid-navigation: look again
-            return False, "error"
+    @staticmethod
+    def _url_matches(want: str, url: str) -> bool:
+        """Exactly the URL, or a pattern the caller wrote with `*`."""
+        return url == want or ("*" in want and fnmatch.fnmatchcase(url, want))
+
+    def _true_in(self, expect: dict, state: tuple[str, str]) -> bool:
+        url, text = state
+        if "url" in expect and not self._url_matches(expect["url"], url):
+            return False
+        return not ("text" in expect and expect["text"] not in text)
+
+    def _became_true(self, expect: dict, before: tuple[str, str], after: tuple[str, str]) -> bool:
+        """Every expected condition holds now and was not already satisfied by the same thing before."""
+        if not self._true_in(expect, after):
+            return False
+        if "url" in expect and self._url_matches(expect["url"], before[0]) and "text" not in expect:
+            return False
+        if "text" in expect:
+            if after[1].count(expect["text"]) <= before[1].count(expect["text"]) and before[0] == after[0]:
+                return False
+        return True
 
     async def _blank(self) -> None:
         try:

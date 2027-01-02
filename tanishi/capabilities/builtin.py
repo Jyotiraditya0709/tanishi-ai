@@ -25,6 +25,9 @@ logger = logging.getLogger(__name__)
 # tanishi/tools/. They are listed so the inventory is complete.
 _UNREGISTERED = {
     "page_screenshot": "defined in browser_agent but never registered; the browser moves behind a contract in F15",
+    **{n: "retired: the old browser_agent tool, replaced by F15's browser_open/snapshot/click/fill contracts"
+       for n in ("browse_url", "browser_back", "browser_search", "click_element", "close_browser", "fill_form",
+                 "get_page_info", "scroll_page")},
     "autoresearch_flaky_probe": "a probe of the old autoresearch benchmark, registered only by it; not a capability",
 }
 

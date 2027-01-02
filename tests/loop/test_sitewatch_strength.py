@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -319,6 +320,9 @@ def test_a_missing_root_is_not_a_problem_until_it_appears(tmp_path):
     w = watch_of()
     w.deep = {real(tmp_path) / "later"}
     assert w.problems(deep=True) == []
+    # Linux stamps ctime from a coarse clock (one kernel tick, up to ~10 ms behind time.time_ns(), which is what
+    # `since` is), so a directory made in the same tick as the watch's start can carry a ctime before `since`.
+    time.sleep(0.05)
     (tmp_path / "later").mkdir()
     assert w.problems(deep=True) == [f"{real(tmp_path) / 'later'} changed"]
 
