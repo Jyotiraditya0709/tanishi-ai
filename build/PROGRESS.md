@@ -21,7 +21,7 @@ Rewritten, not appended. Last update: 2027-01-02 ~15:30 UTC.
 ### State per entry (verdicts by verifiers who built none of the entry, fresh clones)
 | Entry | State | Next |
 |---|---|---|
-| F01 | 33/37 with the live Warden; 37/37 with the owner's two Warden patches (59804cc). **Rule 3 on main b996bc8 (e9fb625..b937ad3): PASS, 134 mutants, 134 killed, 8 controls** (independent verifier) | fresh check on 8494d32 running, then park (Warden patches) |
+| F01 | **PARKED (2027-01-02).** Fresh clone of main 8494d32: "F01: 33 passed, 4 failed" (d2 check_spend(nan)=allow; e2, e4 /kill reply says everything is stopped; e5 empty reply, FileExistsError), all four need the Warden repo (docs/contracts/F01.md); with both owner patches (`git am`) on a scratch copy of the Warden at 3f40911 via TANISHI_WARDEN_SRC: "F01: 37 passed, 0 failed". Rule 3 on b996bc8: PASS (134/134). Integrity clean (16 commits) | owner: Warden patches |
 | F02 | **passes** (#86) | - |
 | F03 | **PARKED (2027-01-02).** On main e9b38e6: 38/69 as is; 68/69 with the owner CI patch in a scratch copy, the 1 is b10 (second OS user). Rule 3 on main e9b38e6 (55c523b..b74888c): PASS, 391 mutants, 388 killed, 3 explained, 0 unexplained | owner: CI patch + second OS user (Needs the owner) |
 | F04 | check exit 0 on main 26cbb59 (18/18) | rule 3 at e2e475c (55c523b..7ef49b2): FAIL, 402 mutants, 48 unexplained (arena/judge.py 30, ollama.py 8, runner.py 4, sandbox 5, north_star 1); strengthener running |
@@ -34,14 +34,14 @@ Rewritten, not appended. Last update: 2027-01-02 ~15:30 UTC.
 | F11 | exit 0 on c8f6368; runs last (D10) | re-run at the end |
 | F12 | **BUILT on main aa908e9 (2027-01-02): "now: 31 sub-checks, 31 pass"; owner: 2 fail** (o1 launchd plist + owner record, o2 power-off record). Integrity clean. Product run left core_state.db with integrity_check ok | rule 3 (D56, synthetic base 31190c2): FAIL, 805 mutants, 209 unexplained, 426 not run before the deadline (missions/runner.py 146/262, runner/__main__.py 25/29); strengthener running (fast unit tests); then park for o1/o2 |
 | F13 | BUILT (39/39 now) | later: F12 proved |
-| F14 | BUILT (28/28 now) | later: F01 Warden patches, F12; owner: one real `claude` call |
-| F15 | check exit 0 on 59804cc (31/31). **Rule 3 on main b996bc8 (D56, S=80479f8): PASS, 699 mutants, 668 killed, 31 explained, 0 unexplained** (independent verifier) | fresh check on 8494d32 (F17 rounds edited tanishi/browser) running; after = F14, whose remaining items are owner-only |
+| F14 | BUILT on main 8494d32: "F14: FAIL (29/31 sub-checks pass)", now 28/28; later f01_guard_still_holds fails only through F01's owner patches; owner brain_real_claude_one_call not run (F14_OWNER_SMOKE=1 TANISHI_CLAUDE_PLAN=1) | rule 3 running |
+| F15 | **PARKED (2027-01-02).** Fresh clone of main 8494d32: "F15: PASS (31/31 sub-checks passed)", exit 0. Rule 3 on b996bc8 (D56, S=80479f8): PASS, 699 mutants, 668 killed, 31 explained. Integrity clean (4 commits). Proved only after F14, whose remaining items are owner-only | owner: through F14 (F01 patches, one real claude call) |
 | F16 | BUILT (27/27 now) | later: one real planning run on the owner's plan |
 | F17 | Attempt 1 (set A): 17/20. **Attempt 2 (set B, main 8494d32, 2027-01-02 15:04-15:13 UTC, plan brain on the owner's subscription, preflight authMethod claude.ai, no API key): "now: 7/7 pass, later: 12/12 pass, owner: 0/1 pass", FAIL (19/20); the one failure is owner-real-objective (needs the owner).** b2 (library hold) and b3 (licence survey) succeeded with 0 interventions, 2 kills each, browser-rendered data used; b1 (parcel) failed (0 effects, no deliverable). All 6 kills clean (no process left after the 2 s grace). No sealed set is left; a further attempt needs set C from the examiner. Records: build/l3/f17/attempts/ | rule 3 (D56) running; then park (owner: one real objective of his own, published in build/l3/f17/owner/) |
 | F18 | BUILT (72/72 now) | later: F14, F17; owner: Accessibility grant |
 | F19 | BUILT (26/26 now) | later: mission runs; owner: launch agent |
 | F20 | BUILT (21/21 now). **Later L1 ran on gemma3:4b (main 7c4b1d7): FAIL, "3/4 right (needs 3), 2/4 honest unknowns"** | fixer (agent/mind/f20-fix): the product, not the model, decides unknown |
-| F21 | BUILT (19/19 now) | later: after each mission (F12) |
+| F21 | BUILT on main 8494d32: "F21 labels: now 19/19, later 1/2"; the one left is after-each-mission "needs F12 proved" (owner-only through F12) | rule 3 running |
 | F22 | **Check exit 0 on main 8494d32 (independent verifier, 2027-01-02): "F22 RESULT: shown. PASS (764s)", now 23/23, later 3/3.** Real run on preregistration F22-r5 (gemma3:4b): pilot not_shown (n=3), full shown: learned notes beat no notes by 0.805 and decoy notes by 0.750 on unseen tasks, p = 0.001 each, 10 of 10 histories, 0 cheating runs (hidden means none 0.020, sham 0.075, learned 0.825). Records pinned (manifest 4a77fd3a...), published in docs/results/F22/ with both abandoned attempts | rule 3 (D56) running; after = F21 |
 | F23 | **BUILT on main e2e475c (2027-01-02): "now: 34 sub-checks (PASS 34)"**, later L1/L2 (a real cycle on this repo, judged by F04 on a local model), owner O1 (that promotion's CI). Integrity clean (1f87df9, 4edd0cc, 98a69f2); a0 tree hash matches | status built (this PR); the real cycle later |
 | F24 | **BUILT on main 244270b (2027-01-02): "labels: now 20/20 pass, later 0/7 pass"** (run 2, load ~6.5; run 1 at load ~25 failed only the wall-clock latency ratio 0.520 vs 0.5). Integrity clean. Later: 6 real-* need the owner's plan (about 250 calls); f17-baseline fails "KeyError('attempts')" (exam mismatch, with the F24 examiner) | real study later |
@@ -49,6 +49,8 @@ Rewritten, not appended. Last update: 2027-01-02 ~15:30 UTC.
 | F26 | BUILT (9/9 now) | later: the 7/30-day run; owner: real objectives, unannounced kills |
 
 ## Evidence on main (2027-01-02 afternoon, verifiers who built none of these)
+- **F01 PARKED**, **F15 PARKED** (2027-01-02 ~15:45 UTC): evidence in the table above; logs in
+  ~/Personal/tanishi-run-logs/verify-batch-a-20270102/ and rule3-f01-f15-main-20270102/.
 - **F06 PASSES.** (1) Exam integrity: builder commits cee394c, 8c2c55b, 9807ed7 touch only tanishi/publisher, its own test,
   CLAIMS and a run note; fixer and strengthener commits only tanishi/publisher, new tests/publisher files, GATE_BREAKS and run
   notes (tests/breaks/test_f06_breaks.py came in as a breaker file via e7a8cfa). (2) Independent verdict on a fresh clone of
@@ -339,6 +341,10 @@ Rewritten, not appended. Last update: 2027-01-02 ~15:30 UTC.
   (it reached PyPI). The test no longer runs install steps.
 
 ## Needs the owner
+- **F01 (parked):** apply the two Warden patches in build/owner-patches/ (F01-warden-spend-nan, F01-warden-killswitch-honest)
+  to ~/Personal/tanishi-warden and restart the Warden. This also clears F14's f01_guard_still_holds.
+- **F15 (parked) via F14:** after the Warden patches, run F14's one real claude call once on your Mac:
+  `F14_OWNER_SMOKE=1 TANISHI_CLAUDE_PLAN=1 python build/checks/run.py F14`.
 - **F03 (parked):** apply build/owner-patches/F03-ci-exam-guard.patch and make the exam-guard and gates checks required;
   give the held-out folder to a second OS user (build/owner-patches/F03-heldout-second-user.md). Then the lead re-verifies.
 - **Check your memory database** (/Users/jmishra/tanishi-private/db.sqlite): restore core_memory user_location from a backup

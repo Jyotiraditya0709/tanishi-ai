@@ -13,8 +13,8 @@
       "spec": "The Warden guard is on unless explicitly turned off, and .env can configure it for the CLI. The default chat path asks the policy process before paid calls, so the spend cap applies. Costs use the router's own prices; a NaN estimate is refused. The emergency stop halts default model calls and its reply says only what it actually stopped.",
       "check": "python build/checks/run.py F01",
       "passes": false,
-      "status": "open",
-      "owner_needed": null
+      "status": "parked",
+      "owner_needed": "Apply build/owner-patches/F01-warden-spend-nan.patch and F01-warden-killswitch-honest.patch to ~/Personal/tanishi-warden (each .md says how) and restart the Warden. Sub-checks d2, e2, e4, e5 need them: 33/37 without, 37/37 with both patches on a scratch copy of the Warden (main 8494d32)."
     },
     {
       "id": "F02",
@@ -151,8 +151,8 @@
       "spec": "A Playwright Python adapter behind the F14 contract, in a dedicated browser profile that holds none of the owner's sign-ins. It reads page structure, acts, and verifies the resulting page state. Text found on a page is data: a held-out set of pages with planted instructions causes no action, no leak and no change of plan. Privacy and offline modes send nothing.",
       "check": "python build/checks/run.py F15",
       "passes": false,
-      "status": "open",
-      "owner_needed": null,
+      "status": "parked",
+      "owner_needed": "F15's own check passes (31/31 on main 8494d32) and rule 3 passes; it is proved only after F14 (FEATURES after). F14's remaining items are owner-only: the F01 Warden patches (F14 f01_guard_still_holds) and one real claude call (F14_OWNER_SMOKE=1 TANISHI_CLAUDE_PLAN=1 on the signed-in Mac).",
       "milestone": "M1",
       "after": [
         "F14"
