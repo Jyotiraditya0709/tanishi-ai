@@ -145,25 +145,9 @@ class MissionContext:
     history: list[Entry] = field(default_factory=list)  # every result of the mission, never cleared
 
 
-MIN_REPEAT = 24  # a line shorter than this is not worth a marker
-
-
-def _entry_text(i: int, e: Entry, seen: set[str] | None = None) -> str:
+def _entry_text(i: int, e: Entry) -> str:
     head = f"[result {i}] {e.tool} {json.dumps(e.input, sort_keys=True)}"
-    text = e.text if e.ok else "ERROR: " + e.text
-    if seen is not None:  # clearing: a line an earlier result already showed word for word is not shown again
-        kept, skipped = [], 0
-        for line in text.split("\n"):
-            key = line.strip()
-            if len(key) >= MIN_REPEAT and key in seen:
-                skipped += 1
-                continue
-            seen.add(key)
-            kept.append(line)
-        if skipped:
-            kept.append(f"({skipped} line{'s' if skipped > 1 else ''} repeated from an earlier result, left out)")
-        text = "\n".join(kept)
-    return f"{head}\n{text}"
+    return f"{head}\n{e.text if e.ok else 'ERROR: ' + e.text}"
 
 
 def _tail(cfg: Config) -> str:
@@ -183,8 +167,7 @@ def build_prompt(cfg: Config, ctx: MissionContext, capabilities_json: str) -> st
              f"{ctx.notes}\n\n" if cfg.clearing and ctx.notes.strip() else "")
     results = ""
     if ctx.entries:
-        seen = set() if cfg.clearing else None
-        results = "Results so far:\n" + "\n".join(_entry_text(ctx.dropped + 1 + i, e, seen)
+        results = "Results so far:\n" + "\n".join(_entry_text(ctx.dropped + 1 + i, e)
                                                    for i, e in enumerate(ctx.entries)) + "\n\n"
     if cfg.caching:  # everything that differs between missions comes after the shared front
         return (manual(cfg) + "\nCapabilities you may choose from (JSON):\n" + capabilities_json
