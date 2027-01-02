@@ -16,17 +16,17 @@ import stat
 import subprocess
 import sys
 import typing
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from needs_helpers import COMMITMENTS, commit_commitment, git as run_git, make_heldout, make_repo
+from needs_helpers import COMMITMENTS, commit_commitment, make_heldout, make_repo
+from needs_helpers import git as run_git
 
 import tanishi.loop.runner
 from tanishi.core_state import events
 from tanishi.needs import cli, gate, heldout, records
-from tanishi.needs import cli as needs_cli  # tanishi.needs.cli
 
 HEX40 = re.compile(r"[0-9a-f]{40}")
 
@@ -70,7 +70,7 @@ def commit_file(repo: Path, text: str) -> str:
 # ------------------------------------------------------------------------------------------------ annotations
 
 def _defined_here(mod):
-    for _name, obj in vars(mod).items():
+    for obj in vars(mod).values():
         if inspect.isfunction(obj) and obj.__module__ == mod.__name__:
             yield obj
         elif inspect.isclass(obj) and obj.__module__ == mod.__name__:
@@ -91,7 +91,7 @@ def test_every_annotation_in_the_module_resolves_to_a_type(mod):
 
 def test_the_loop_runner_constructor_takes_a_need_binding_or_none():
     hints = typing.get_type_hints(tanishi.loop.runner.LoopRunner.__init__)
-    assert hints["need"] == typing.Optional[gate.HeldoutBinding]
+    assert hints["need"] == (gate.HeldoutBinding | None)
     assert type(None) in typing.get_args(hints["workspace_factory"])
 
 
@@ -121,7 +121,7 @@ def test_add_takes_a_cap_of_exactly_one_and_the_default_cap_when_none(capfd):
                                           ("", "not a whole number: ''")])
 def test_add_refuses_a_cap_that_is_not_a_positive_whole_number(capfd, cap, message):
     status, out, err = run(capfd, "add", "--title", "t", "--criterion", "c", "--query-cap", cap)
-    assert status == 2 and out == "" and message in err
+    assert status == 2 and out == "" and f"argument --query-cap: {message}" in err
     assert records.all_needs() == []
 
 
@@ -287,7 +287,7 @@ def test_a_status_outside_1_to_255_becomes_exit_one(capfd, world, monkeypatch, r
 
 
 def test_a_scorer_that_cannot_start_exits_127_and_the_query_is_counted(capfd, world):
-    status, out, err = run(capfd, *_q(world, "--", str(world.tmp / "no-such-scorer")))
+    status, _out, err = run(capfd, *_q(world, "--", str(world.tmp / "no-such-scorer")))
     assert status == 127
     assert "the scorer could not be started" in err and "the query is still counted" in err
     assert records.queries_used(world.need.need_id) == 1
@@ -347,8 +347,8 @@ def test_check_cap_accepts_only_positive_whole_numbers():
 
 
 def test_a_need_id_is_the_date_and_sixteen_random_hex_digits():
-    assert re.fullmatch(r"need-20270102-[0-9a-f]{16}", records.new_need_id(datetime(2027, 1, 2, 3, 4)))
-    assert records.new_need_id(datetime(2027, 1, 2)) != records.new_need_id(datetime(2027, 1, 2))
+    assert re.fullmatch(r"need-20270102-[0-9a-f]{16}", records.new_need_id(datetime(2027, 1, 2, 3, 4, tzinfo=UTC)))
+    assert records.new_need_id(datetime(2027, 1, 2, tzinfo=UTC)) != records.new_need_id(datetime(2027, 1, 2, tzinfo=UTC))
     today = datetime.now().astimezone().strftime("%Y%m%d")
     assert re.fullmatch(rf"need-{today}-[0-9a-f]{{16}}", records.new_need_id())
 
@@ -1102,3 +1102,321 @@ def test_open_heldout_base_defaults_to_main(world):
     assert heldout.open_heldout(world.repo, world.need.need_id, world.held).sha256
     with pytest.raises(heldout.HeldoutError, match="hashes to"):
         heldout.open_heldout(world.repo, world.need.need_id, world.held, "side")
+
+
+def test_a_need_already_over_its_cap_is_refused_before_its_folder_is_looked_at(world):
+    for _ in range(3):  # a log that holds more charges than the cap allows
+        events.emit(records.KIND_QUERY, {"need_id": world.need.need_id}, actor="needs")
+    with pytest.raises(gate.Refused) as caught:
+        gate.begin_query(world.need.need_id, repo=world.repo, heldout=world.tmp / "not-there")
+    assert caught.value.reason == "held-out query cap reached (3/2)"
+    (ev,) = _refusals(records.KIND_QUERY_REFUSED, world.need.need_id)
+    assert ev.payload["queries_used"] == 3 and ev.payload["query_cap"] == 2
+
+
+class _Recorder:
+    """A stand-in for a stream that says whether it was flushed."""
+
+    def __init__(self):
+        self.text, self.flushes = "", 0
+
+    def write(self, text):
+        self.text += text
+        return len(text)
+
+    def flush(self):
+        self.flushes += 1
+
+
+def test_results_and_refusals_are_flushed_as_they_are_printed(monkeypatch, world):
+    out, err = _Recorder(), _Recorder()
+    monkeypatch.setattr(sys, "stdout", out)
+    monkeypatch.setattr(sys, "stderr", err)
+    assert cli.main(["list"]) == 0
+    assert out.flushes >= 1 and out.text == json.dumps([world.need.as_dict(queries_used=0)], sort_keys=True) + "\n"
+    out.flushes = 0
+    assert cli.main(["heldout-hash", str(world.held)]) == 0
+    assert out.flushes >= 1 and out.text.endswith(heldout.folder_hash(world.held) + "\n")
+    assert cli.main(["show", "need-nope"]) == 1
+    assert err.flushes >= 1 and err.text == "tanishi.needs: no need 'need-nope' is recorded\n"
+
+
+@pytest.mark.parametrize("argv", [["add", "--criterion", "c"], ["build-start", "n", "--heldout", "h"],
+                                  ["build-start", "n", "--repo", "r"], ["query", "n", "--heldout", "h", "--", "x"],
+                                  ["query", "n", "--repo", "r", "--", "x"], ["show"], ["heldout-hash"],
+                                  ["nonsense"]])
+def test_a_missing_required_option_or_argument_is_a_usage_error(capfd, argv):
+    status, out, err = run(capfd, *argv)
+    assert status == 2 and out == "" and "usage:" in err
+    assert records.all_needs() == []
+
+
+def test_a_separator_after_a_command_that_is_not_query_is_not_a_scorer_command(capfd):
+    status, _, err = run(capfd, "add", "--title", "t", "--criterion", "c", "--", "x")
+    assert status == 2 and "unrecognized arguments" in err
+    assert records.all_needs() == []
+
+
+def test_the_command_word_is_matched_by_value_not_identity(capfd, world):
+    word = "QUERY".lower()  # an equal string that is not the interned literal
+    assert word == "query"
+    status, _, err = run(capfd, word, world.need.need_id, "--repo", str(world.repo), "--heldout", str(world.held),
+                         "--", sys.executable, "-c", "pass")
+    assert status == 0 and "held-out query 1/2" in err
+
+
+def test_the_scorer_command_starts_right_after_the_first_separator_whatever_the_options_before_it(capfd, world):
+    word = "QUERY".lower()
+    status, out, _ = run(capfd, word, world.need.need_id, f"--repo={world.repo}", f"--heldout={world.held}",
+                         "--base=main", "--", sys.executable, "-c", "import sys; print(sys.argv[1:])", "a")
+    assert status == 0 and out.strip().splitlines()[-1] == "['a']"
+    status, out, _ = run(capfd, word, world.need.need_id, f"--repo={world.repo}", f"--heldout={world.held}",
+                         "--", sys.executable, "-c", "import sys; print(sys.argv[1:])", "b")
+    assert status == 0 and out.strip().splitlines()[-1] == "['b']"
+
+
+def test_text_the_log_would_keep_as_given_is_accepted_even_when_it_looks_redacted():
+    need = records.add("password=[REDACTED]", ["api_key=[REDACTED]"])
+    assert need.title == "password=[REDACTED]" and need.criteria == ("api_key=[REDACTED]",)
+
+
+def test_get_finds_a_need_by_its_id_whatever_order_the_ids_sort_in():
+    events.emit(records.KIND_RECORDED, {**GOOD, "need_id": "need-z"}, actor="needs")
+    events.emit(records.KIND_RECORDED, {**GOOD, "need_id": "need-a"}, actor="needs")
+    assert records.get("need-a").need_id == "need-a"
+    assert records.get("need-m") is None
+    assert records.get("need-z").need_id == "need-z"
+
+
+def test_a_log_that_holds_more_charges_than_the_cap_charges_no_more():
+    need = records.add("t", ["c"], 2)
+    for _ in range(3):
+        events.emit(records.KIND_QUERY, {"need_id": need.need_id}, actor="needs")
+    with pytest.raises(records.QueryCapReached) as caught:
+        records.charge_query(need)
+    assert (caught.value.used, caught.value.cap) == (3, 2)
+    assert str(caught.value) == "held-out query cap reached (3/2)"
+    assert records.queries_used(need.need_id) == 3
+
+
+def test_the_charge_lock_path_follows_the_database_path_and_its_folder_is_made(tmp_path, monkeypatch):
+    db = tmp_path / "a" / "b" / "zz.db"
+    monkeypatch.setattr(records, "resolve_path", lambda: str(db))
+    assert records._lock_path() == Path(str(db) + ".needs.lock")
+    with records._charge_lock():
+        assert (tmp_path / "a" / "b").is_dir()
+    assert Path(str(db) + ".needs.lock").exists()
+    monkeypatch.setattr(records, "resolve_path", lambda: "zz/relative.db")
+    assert records._lock_path() == Path("zz/relative.db.needs.lock")
+
+
+# ------------------------------------------------------------------------------------------------ heldout: harder corners
+
+def _lying_show_ref(monkeypatch, output):
+    real = heldout.git
+
+    def fake(repo, *args):
+        return output if args[0] == "show-ref" else real(repo, *args)
+
+    monkeypatch.setattr(heldout, "git", fake)
+
+
+@pytest.mark.parametrize("what", ["nothing", "one field", "three fields", "other ref above", "other ref below",
+                                  "not a hash", "short hash", "upper case hash"])
+def test_a_ref_listing_that_is_not_one_hash_and_the_exact_ref_is_refused(world, monkeypatch, what):
+    sha = run_git(world.repo, "rev-parse", "main")
+    full = "refs/heads/main"
+    output = {"nothing": "", "one field": sha, "three fields": f"{sha} {full} extra",
+              "other ref above": f"{sha} refs/heads/zzz", "other ref below": f"{sha} refs/heads/aaa",
+              "not a hash": f"{'x' * 40} {full}", "short hash": f"{sha[:39]} {full}",
+              "upper case hash": f"{sha.upper()} {full}"}[what]
+    _lying_show_ref(monkeypatch, output)
+    with pytest.raises(heldout.HeldoutError, match=r"does not resolve to one object"):
+        heldout.resolve_base(world.repo, "main")
+
+
+def test_the_commit_returned_is_the_one_the_listing_names_not_the_ref(world, monkeypatch):
+    first = run_git(world.repo, "rev-parse", "main")
+    (world.repo / "more.txt").write_text("m")
+    run_git(world.repo, "add", "more.txt")
+    run_git(world.repo, "commit", "-q", "-m", "more")
+    assert run_git(world.repo, "rev-parse", "main") != first
+    _lying_show_ref(monkeypatch, f"{first} refs/heads/main")
+    assert heldout.resolve_base(world.repo, "main") == first
+
+
+def test_a_sixty_four_digit_object_name_passes_the_shape_check(world, monkeypatch):
+    _lying_show_ref(monkeypatch, f"{'a' * 64} refs/heads/main")
+    with pytest.raises(heldout.HeldoutError, match="does not name a commit"):
+        heldout.resolve_base(world.repo, "main")
+
+
+def test_a_string_subclass_is_a_fine_base_name():
+    class Name(str):
+        pass
+
+    assert heldout.base_refname(Name("main")) == "refs/heads/main"
+
+
+def test_worktrees_still_answers_when_the_git_dir_cannot_be_named(world, monkeypatch):
+    real = heldout.git
+
+    def fake(repo, *args):
+        if "--git-common-dir" in args:
+            raise heldout.GitError("no common dir")
+        return real(repo, *args)
+
+    monkeypatch.setattr(heldout, "git", fake)
+    assert {p.resolve() for p in heldout.worktrees(world.repo)} == {world.repo.resolve()}
+
+
+def test_a_signalled_git_is_a_failure(world, monkeypatch):
+    monkeypatch.setattr(heldout.subprocess, "run",
+                        lambda cmd, **k: SimpleNamespace(returncode=-9, stdout=b"fine", stderr=b"killed"))
+    with pytest.raises(heldout.GitError, match=r"git rev-parse failed \(-9\): killed"):
+        heldout.git(world.repo, "rev-parse", "main")
+
+
+@pytest.mark.parametrize("actual_is_above", [True, False])
+def test_a_hash_that_differs_in_either_direction_is_refused(world, actual_is_above):
+    actual = heldout.folder_hash(world.held)
+    committed = "f" * 64 if actual_is_above is False else "0" * 64
+    assert (actual > committed) is actual_is_above
+    commit_commitment(world.repo, world.need.need_id, committed)
+    with pytest.raises(heldout.HeldoutError, match="hashes to"):
+        heldout.open_heldout(world.repo, world.need.need_id, world.held)
+
+
+def test_a_file_with_no_name_left_is_not_a_file_with_one_name(tmp_path, monkeypatch):
+    (tmp_path / "f").write_text("x")
+    real = os.fstat
+
+    def fake(fd):
+        st = real(fd)
+        return SimpleNamespace(st_mode=st.st_mode, st_nlink=0)
+
+    monkeypatch.setattr(heldout.os, "fstat", fake)
+    with pytest.raises(heldout.HeldoutError, match=r"has 0 names"):
+        heldout._file_sha256(str(tmp_path / "f"), True)
+    assert heldout._file_sha256(str(tmp_path / "f"), False) == hashlib.sha256(b"x").hexdigest()
+
+
+@pytest.mark.parametrize("rdonly, nofollow, nonblock", [(3, 2, 4), (1, 2, 2), (0, 0x100, 4)])
+def test_the_open_flags_are_the_read_flag_with_the_no_follow_and_non_blocking_flags(tmp_path, monkeypatch,
+                                                                                    rdonly, nofollow, nonblock):
+    (tmp_path / "f").write_text("x")
+    real = os.open
+    seen = []
+
+    def fake(path, flags, *a, **k):
+        seen.append(flags)
+        return real(path, 0)
+
+    monkeypatch.setattr(heldout.os, "O_RDONLY", rdonly)
+    monkeypatch.setattr(heldout.os, "O_NOFOLLOW", nofollow, raising=False)
+    monkeypatch.setattr(heldout.os, "O_NONBLOCK", nonblock, raising=False)
+    monkeypatch.setattr(heldout.os, "open", fake)
+    heldout._file_sha256(str(tmp_path / "f"))
+    assert seen == [rdonly | nofollow | nonblock]
+
+
+def test_a_system_without_the_extra_open_flags_still_reads_files(tmp_path, monkeypatch):
+    (tmp_path / "f").write_text("x")
+    real = os.open
+    seen = []
+
+    def fake(path, flags, *a, **k):
+        seen.append(flags)
+        return real(path, flags)
+
+    monkeypatch.delattr(heldout.os, "O_NOFOLLOW")
+    monkeypatch.delattr(heldout.os, "O_NONBLOCK")
+    monkeypatch.setattr(heldout.os, "open", fake)
+    assert heldout._file_sha256(str(tmp_path / "f")) == hashlib.sha256(b"x").hexdigest()
+    assert seen == [0]
+
+
+def test_an_os_error_without_a_message_text_is_still_reported(tmp_path, monkeypatch):
+    def boom(*a, **k):
+        raise OSError("plain failure")
+
+    monkeypatch.setattr(heldout.os, "open", boom)
+    with pytest.raises(heldout.HeldoutError) as caught:
+        heldout._file_sha256(str(tmp_path / "f"))
+    assert str(caught.value) == f"cannot read {tmp_path / 'f'}: plain failure"
+    monkeypatch.undo()
+    monkeypatch.setattr(heldout.os, "stat", boom)
+    with pytest.raises(heldout.HeldoutError) as caught:
+        heldout.manifest(tmp_path)
+    assert str(caught.value) == f"held-out folder {tmp_path} cannot be read: plain failure"
+    monkeypatch.undo()
+    monkeypatch.setattr(heldout.os, "scandir", boom)
+    with pytest.raises(heldout.HeldoutError) as caught:
+        heldout.manifest(tmp_path)
+    assert str(caught.value) == f"cannot list {tmp_path}: plain failure"
+
+
+def test_os_errors_are_reported_with_the_system_text(tmp_path):
+    with pytest.raises(heldout.HeldoutError) as caught:
+        heldout._file_sha256(str(tmp_path / "missing"))
+    assert str(caught.value) == f"cannot read {tmp_path / 'missing'}: No such file or directory"
+    with pytest.raises(heldout.HeldoutError) as caught:
+        heldout.manifest(tmp_path / "missing")
+    assert str(caught.value) == f"held-out folder {tmp_path / 'missing'} cannot be read: No such file or directory"
+
+
+def test_names_are_ordered_by_their_bytes_not_by_their_characters(tmp_path, monkeypatch):
+    real_a, real_b = tmp_path / "a", tmp_path / "b"
+    real_a.write_text("A")
+    real_b.write_text("B")
+
+    class Entry:
+        def __init__(self, name, path):
+            self.name, self.path = name, str(path)
+
+        def is_symlink(self):
+            return False
+
+        def stat(self, follow_symlinks=True):
+            return os.stat(self.path, follow_symlinks=follow_symlinks)
+
+    # The name whose bytes are 0x80 (a lone surrogate as text) sorts before "é" (0xc3 0xa9) by bytes and after it
+    # by character.
+    entries = [Entry("é", real_a), Entry("\udc80", real_b)]
+
+    class Scan:
+        def __enter__(self):
+            return iter(entries)
+
+        def __exit__(self, *exc):
+            return False
+
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    real_scandir = os.scandir
+    monkeypatch.setattr(heldout.os, "scandir", lambda p: Scan() if str(p) == str(folder) else real_scandir(p))
+    assert [rel for rel, _ in heldout.manifest(folder)] == ["\udc80", "é"]
+
+
+def test_a_folder_next_to_a_worktree_is_clear_whatever_the_inode_numbers(world, monkeypatch):
+    numbers = {}
+    folder = world.held.resolve()
+
+    def identity(path):
+        key = Path(path)
+        if key == folder:
+            return (1, 50)
+        return (1, numbers.setdefault(key, 100 + len(numbers)))
+
+    monkeypatch.setattr(heldout, "_identity", identity)
+    assert heldout.worktree_conflict(world.repo, folder) is None
+    numbers.clear()
+
+    def identity_low(path):
+        key = Path(path)
+        if key == folder:
+            return (1, 5000)
+        return (1, numbers.setdefault(key, 100 + len(numbers)))
+
+    monkeypatch.setattr(heldout, "_identity", identity_low)
+    assert heldout.worktree_conflict(world.repo, folder) is None
