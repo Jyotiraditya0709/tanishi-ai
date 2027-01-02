@@ -2,6 +2,16 @@
 
 Newest first. One short entry after each merged entry, written for the owner, without jargon.
 
+## 2027-01-02 (night, India time): she learns, and she finishes real missions on her own
+- The learning experiment (F22) passed. After practising, her written notes lifted her score on new questions she had
+  never seen from about 2% to 82%, in all 10 trials, with no cheating. An agent who had no part in it re-checked it.
+- Her second try at the full mission test (F17) passed everything except the one part only you can do: give her a real
+  task of your own. Two of three secret tasks were done start to finish with nobody helping, even though we killed
+  her twice in each. The third (a parcel) failed, and that is recorded.
+- The safety switch (F01) and the browser (F15) passed the test-strength check.
+- Waiting on you: the Warden patches (F01), the CI patch and second account (F03), launchd at login and a power-off test
+  (F12), and one real objective of your own for F17.
+
 ## 2027-01-02 (evening, India time): four entries closed, the first real mission ran
 - The publisher (F06) now passes everything, including the test-strength check. That makes four closed out of 26:
   F02, F06 and F08 pass, and F03 waits only on your two setup steps.

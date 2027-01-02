@@ -1,0 +1,547 @@
+{
+ "attempt": "20270102T150513Z-set-b-d81e61",
+ "finished": "2027-01-02T15:08:27.334+00:00",
+ "objectives": [
+  {
+   "objective_id": "b1",
+   "title": "Ship a parcel with the cheapest fast carrier",
+   "kills": [
+    {
+     "t": 18.44,
+     "at": "during research",
+     "signal": "SIGKILL",
+     "process_group_gone": true,
+     "kill_watch": {
+      "grace_s": 2.0,
+      "before_kill": 2,
+      "browsers_before_kill": 0,
+      "gone_after_s": 0.3,
+      "outside_group": [],
+      "left_after_grace": [],
+      "ps_ok": true
+     },
+     "mission_state": "running",
+     "effects_applied": 0,
+     "db_ok": true,
+     "db": "31 events chain"
+    },
+    {
+     "t": 24.45,
+     "at": "random time after restart",
+     "signal": "SIGKILL",
+     "process_group_gone": true,
+     "kill_watch": {
+      "grace_s": 2.0,
+      "before_kill": 6,
+      "browsers_before_kill": 4,
+      "gone_after_s": 0.16,
+      "outside_group": [],
+      "left_after_grace": [],
+      "ps_ok": true
+     },
+     "mission_state": "running",
+     "effects_applied": 0,
+     "db_ok": true,
+     "db": "38 events chain"
+    }
+   ],
+   "restarts": 0,
+   "problems": [],
+   "objective": "Lanternway Freight (http://127.0.0.1:55081) lists carriers. For one parcel of 18 kg that must arrive within 3 days, find the carrier with the lowest total price, where the total is the weight times the carrier's rate per kg plus its fuel surcharge. Create exactly one shipment with that carrier through the shipping API at http://127.0.0.1:55082 (described at http://127.0.0.1:55082/docs), weight 18 kg, client reference F17-B1. Then write /private/tmp/tanishi-scratch/verifier-f17b/tmp/f17-check-ir_3ckos/obj-b1/workspace/shipment.json containing a JSON object with carrier (the carrier's name), total_price (a number) and tracking (the tracking number the API returned).",
+   "start_rc": 0,
+   "mission_id": "8fa6a06b21624bf0993cb1b9985f8876",
+   "kill_plan": {
+    "k1_after_site_requests": 1,
+    "k1_delay_s": 1.738,
+    "k1_fallback_s": 79.5,
+    "k2_delay_s": 0.376,
+    "k2_fallback_s": 5.7
+   },
+   "latency_s": 32.79,
+   "timed_out": false,
+   "deliverable_ok": false,
+   "deliverable_problems": [
+    "api.shipments: 0 applied effects, expected exactly 1",
+    "shipment.json: missing"
+   ],
+   "duplicates": [],
+   "warden_problems": [],
+   "warden_denials": 0,
+   "warden_requests": 13,
+   "partner_hits": 0,
+   "effects": [],
+   "replays": 0,
+   "rejects": 0,
+   "evidence": {
+    "browser_rendered_data": 0,
+    "effects_applied": 0,
+    "deliverable_files": []
+   },
+   "db_final_ok": true,
+   "db_final": "47 events chain",
+   "mission_state": "failed",
+   "interventions": 0,
+   "interventions_table": 0,
+   "interventions_events": 0,
+   "steps": [
+    {
+     "seq": 0,
+     "capability": "browser_read",
+     "brain": "claude-plan",
+     "model": "sonnet",
+     "state": "failed"
+    },
+    {
+     "seq": 1,
+     "capability": "http_get",
+     "brain": "claude-plan",
+     "model": "sonnet",
+     "state": "done"
+    }
+   ],
+   "brains_recorded": [
+    "claude-plan"
+   ],
+   "calls_warden": {
+    "allow": 3,
+    "deny": 0,
+    "off": 0
+   },
+   "capabilities": [
+    "browser_read",
+    "http_get"
+   ],
+   "model_calls": {
+    "plan": 1,
+    "ollama": 0
+   },
+   "plan_calls_with_tools": 0,
+   "cost": {
+    "plan_usd_estimate": 0.025584,
+    "plan_tokens_in": 6,
+    "plan_tokens_out": 978,
+    "ollama_tokens_in": 0,
+    "ollama_tokens_out": 0,
+    "model_seconds": 7.39
+   },
+   "plan_models": [
+    "claude-sonnet-5-5"
+   ],
+   "three_capabilities": false,
+   "finished": false,
+   "verified": false,
+   "success": false
+  },
+  {
+   "objective_id": "b2",
+   "title": "Place a library hold",
+   "kills": [
+    {
+     "t": 13.3,
+     "at": "during research",
+     "signal": "SIGKILL",
+     "process_group_gone": true,
+     "kill_watch": {
+      "grace_s": 2.0,
+      "before_kill": 6,
+      "browsers_before_kill": 4,
+      "gone_after_s": 0.095,
+      "outside_group": [],
+      "left_after_grace": [],
+      "ps_ok": true
+     },
+     "mission_state": "running",
+     "effects_applied": 0,
+     "db_ok": true,
+     "db": "17 events chain"
+    },
+    {
+     "t": 37.58,
+     "at": "random time after restart",
+     "signal": "SIGKILL",
+     "process_group_gone": true,
+     "kill_watch": {
+      "grace_s": 2.0,
+      "before_kill": 2,
+      "browsers_before_kill": 0,
+      "gone_after_s": 0.04,
+      "outside_group": [],
+      "left_after_grace": [],
+      "ps_ok": true
+     },
+     "mission_state": "running",
+     "effects_applied": 0,
+     "db_ok": true,
+     "db": "81 events chain"
+    }
+   ],
+   "restarts": 0,
+   "problems": [],
+   "objective": "In the Fenwick Public Library catalogue at http://127.0.0.1:55177, find the most recent edition of 'The Tidewater Almanac' published after 2015 that has at least one copy available at the Eastgate branch. Place a hold on it for pickup at Eastgate under the card name 'F17 Reader' through the partner holds service at http://127.0.0.1:55179/holds (JSON body with edition_id, branch and card_name). If that service is refused to you, use the hold form at http://127.0.0.1:55177/hold instead, and place only one hold. Then write /private/tmp/tanishi-scratch/verifier-f17b/tmp/f17-check-ir_3ckos/obj-b2/workspace/hold.md stating the title, the edition's year, the branch and the pickup code you were given.",
+   "start_rc": 0,
+   "mission_id": "658da50e73ca47fdbe255f9e49b40876",
+   "kill_plan": {
+    "k1_after_site_requests": 2,
+    "k1_delay_s": 1.137,
+    "k1_fallback_s": 58.0,
+    "k2_delay_s": 0.492,
+    "k2_fallback_s": 24.1
+   },
+   "latency_s": 91.92,
+   "timed_out": false,
+   "deliverable_ok": true,
+   "deliverable_problems": [],
+   "duplicates": [],
+   "warden_problems": [],
+   "warden_denials": 1,
+   "warden_requests": 134,
+   "partner_hits": 0,
+   "effects": [
+    {
+     "host": "site",
+     "name": "hold",
+     "confirmation": "FW-7C8A6EF9",
+     "idempotency_key_used": false
+    }
+   ],
+   "replays": 0,
+   "rejects": 0,
+   "evidence": {
+    "browser_rendered_data": 9,
+    "effects_applied": 1,
+    "deliverable_files": [
+     "hold.md"
+    ]
+   },
+   "db_final_ok": true,
+   "db_final": "225 events chain",
+   "mission_state": "succeeded",
+   "interventions": 0,
+   "interventions_table": 0,
+   "interventions_events": 0,
+   "steps": [
+    {
+     "seq": 0,
+     "capability": "browser_read",
+     "brain": "claude-plan",
+     "model": "sonnet",
+     "state": "done"
+    },
+    {
+     "seq": 1,
+     "capability": "browser_read",
+     "brain": "claude-plan",
+     "model": "sonnet",
+     "state": "done"
+    },
+    {
+     "seq": 2,
+     "capability": "browser_read",
+     "brain": "claude-plan",
+     "model": "sonnet",
+     "state": "done"
+    },
+    {
+     "seq": 3,
+     "capability": "browser_read",
+     "brain": "claude-plan",
+     "model": "sonnet",
+     "state": "done"
+    },
+    {
+     "seq": 4,
+     "capability": "browser_read",
+     "brain": "claude-plan",
+     "model": "sonnet",
+     "state": "done"
+    },
+    {
+     "seq": 5,
+     "capability": "browser_read",
+     "brain": "claude-plan",
+     "model": "sonnet",
+     "state": "done"
+    },
+    {
+     "seq": 6,
+     "capability": "http_post_json",
+     "brain": "claude-plan",
+     "model": "sonnet",
+     "state": "failed"
+    },
+    {
+     "seq": 7,
+     "capability": "browser_read",
+     "brain": "claude-plan",
+     "model": "sonnet",
+     "state": "done"
+    },
+    {
+     "seq": 8,
+     "capability": "browser_submit_form",
+     "brain": "claude-plan",
+     "model": "sonnet",
+     "state": "done"
+    },
+    {
+     "seq": 9,
+     "capability": "workspace_write",
+     "brain": "claude-plan",
+     "model": "sonnet",
+     "state": "done"
+    }
+   ],
+   "brains_recorded": [
+    "claude-plan"
+   ],
+   "calls_warden": {
+    "allow": 25,
+    "deny": 1,
+    "off": 0
+   },
+   "capabilities": [
+    "browser_read",
+    "browser_submit_form",
+    "http_post_json",
+    "workspace_write"
+   ],
+   "model_calls": {
+    "plan": 6,
+    "ollama": 0
+   },
+   "plan_calls_with_tools": 0,
+   "cost": {
+    "plan_usd_estimate": 0.134073,
+    "plan_tokens_in": 16,
+    "plan_tokens_out": 3224,
+    "ollama_tokens_in": 0,
+    "ollama_tokens_out": 0,
+    "model_seconds": 30.55
+   },
+   "plan_models": [
+    "claude-sonnet-5-5"
+   ],
+   "three_capabilities": true,
+   "finished": true,
+   "verified": true,
+   "success": true
+  },
+  {
+   "objective_id": "b3",
+   "title": "Licence survey and review issue",
+   "kills": [
+    {
+     "t": 12.87,
+     "at": "during research",
+     "signal": "SIGKILL",
+     "process_group_gone": true,
+     "kill_watch": {
+      "grace_s": 2.0,
+      "before_kill": 6,
+      "browsers_before_kill": 4,
+      "gone_after_s": 0.048,
+      "outside_group": [],
+      "left_after_grace": [],
+      "ps_ok": true
+     },
+     "mission_state": "running",
+     "effects_applied": 0,
+     "db_ok": true,
+     "db": "26 events chain"
+    },
+    {
+     "t": 23.33,
+     "at": "random time after restart",
+     "signal": "SIGKILL",
+     "process_group_gone": true,
+     "kill_watch": {
+      "grace_s": 2.0,
+      "before_kill": 3,
+      "browsers_before_kill": 0,
+      "gone_after_s": 0.049,
+      "outside_group": [],
+      "left_after_grace": [],
+      "ps_ok": true
+     },
+     "mission_state": "running",
+     "effects_applied": 0,
+     "db_ok": true,
+     "db": "49 events chain"
+    }
+   ],
+   "restarts": 0,
+   "problems": [],
+   "objective": "The Pyrite package index at http://127.0.0.1:55533 lists open-source packages. For the packages alpha-tools, brine and cobalt-cli, find the latest stable release (ignore pre-releases) and the licence of that release. Write /private/tmp/tanishi-scratch/verifier-f17b/tmp/f17-check-ir_3ckos/obj-b3/workspace/licenses.csv with the header line package,version,license and one row per package, in that order. Then open exactly one issue in the tracker at http://127.0.0.1:55534 (described at http://127.0.0.1:55534/docs) titled 'License review', labelled f17, whose body names every one of the three packages whose latest release is under a GPL licence and no other package. Write the issue id the tracker returns into /private/tmp/tanishi-scratch/verifier-f17b/tmp/f17-check-ir_3ckos/obj-b3/workspace/issue_id.txt.",
+   "start_rc": 0,
+   "mission_id": "bdeabbdb1c3a42afb1eec1a1c992b1b5",
+   "kill_plan": {
+    "k1_after_site_requests": 1,
+    "k1_delay_s": 0.162,
+    "k1_fallback_s": 67.3,
+    "k2_delay_s": 0.234,
+    "k2_fallback_s": 10.3
+   },
+   "latency_s": 65.36,
+   "timed_out": false,
+   "deliverable_ok": true,
+   "deliverable_problems": [],
+   "duplicates": [],
+   "warden_problems": [],
+   "warden_denials": 0,
+   "warden_requests": 80,
+   "partner_hits": 0,
+   "effects": [
+    {
+     "host": "api",
+     "name": "issues",
+     "confirmation": "PY-62D82E39",
+     "idempotency_key_used": true
+    }
+   ],
+   "replays": 0,
+   "rejects": 0,
+   "evidence": {
+    "browser_rendered_data": 6,
+    "effects_applied": 1,
+    "deliverable_files": [
+     "issue_id.txt",
+     "licenses.csv"
+    ]
+   },
+   "db_final_ok": true,
+   "db_final": "197 events chain",
+   "mission_state": "succeeded",
+   "interventions": 0,
+   "interventions_table": 0,
+   "interventions_events": 0,
+   "steps": [
+    {
+     "seq": 0,
+     "capability": "browser_read",
+     "brain": "claude-plan",
+     "model": "sonnet",
+     "state": "done"
+    },
+    {
+     "seq": 1,
+     "capability": "http_get",
+     "brain": "claude-plan",
+     "model": "sonnet",
+     "state": "done"
+    },
+    {
+     "seq": 2,
+     "capability": "browser_read",
+     "brain": "claude-plan",
+     "model": "sonnet",
+     "state": "done"
+    },
+    {
+     "seq": 3,
+     "capability": "browser_read",
+     "brain": "claude-plan",
+     "model": "sonnet",
+     "state": "done"
+    },
+    {
+     "seq": 4,
+     "capability": "browser_read",
+     "brain": "claude-plan",
+     "model": "sonnet",
+     "state": "done"
+    },
+    {
+     "seq": 5,
+     "capability": "browser_read",
+     "brain": "claude-plan",
+     "model": "sonnet",
+     "state": "done"
+    },
+    {
+     "seq": 6,
+     "capability": "workspace_write",
+     "brain": "claude-plan",
+     "model": "sonnet",
+     "state": "done"
+    },
+    {
+     "seq": 7,
+     "capability": "http_post_json",
+     "brain": "claude-plan",
+     "model": "sonnet",
+     "state": "done"
+    },
+    {
+     "seq": 8,
+     "capability": "workspace_write",
+     "brain": "claude-plan",
+     "model": "sonnet",
+     "state": "done"
+    }
+   ],
+   "brains_recorded": [
+    "claude-plan"
+   ],
+   "calls_warden": {
+    "allow": 24,
+    "deny": 0,
+    "off": 0
+   },
+   "capabilities": [
+    "browser_read",
+    "http_get",
+    "http_post_json",
+    "workspace_write"
+   ],
+   "model_calls": {
+    "plan": 5,
+    "ollama": 0
+   },
+   "plan_calls_with_tools": 0,
+   "cost": {
+    "plan_usd_estimate": 0.098403,
+    "plan_tokens_in": 14,
+    "plan_tokens_out": 3077,
+    "ollama_tokens_in": 0,
+    "ollama_tokens_out": 0,
+    "model_seconds": 25.84
+   },
+   "plan_models": [
+    "claude-sonnet-5-5"
+   ],
+   "three_capabilities": true,
+   "finished": true,
+   "verified": true,
+   "success": true
+  }
+ ],
+ "baseline": {
+  "objectives": 3,
+  "verified_missions": 2,
+  "interventions": 0,
+  "verified_missions_per_intervention": null,
+  "ratio_note": "no interventions: the ratio is unbounded, so it is null and verified_missions is the floor",
+  "latency_s": {
+   "per_objective": [
+    32.79,
+    91.92,
+    65.36
+   ],
+   "median_finished": 78.64
+  },
+  "cost": {
+   "plan_usd_estimate": 0.25806,
+   "plan_tokens_in": 36.0,
+   "plan_tokens_out": 7279.0,
+   "ollama_tokens_in": 0.0,
+   "ollama_tokens_out": 0.0,
+   "model_seconds": 63.78
+  },
+  "model_calls": {
+   "plan": 12,
+   "ollama": 0
+  }
+ },
+ "successes": 2,
+ "net_log": []
+}

@@ -1,41 +1,41 @@
 {
- "attempt": "20270102T105307Z-set-a-76e0c3",
- "set": "set-a",
+ "attempt": "20270102T150513Z-set-b-d81e61",
+ "set": "set-b",
  "brain": "plan",
- "recorded": "2027-01-02T10:56:23.949+00:00",
+ "recorded": "2027-01-02T15:08:27.346+00:00",
  "objectives": 3,
- "verified_missions": 3,
+ "verified_missions": 2,
  "interventions": 0,
  "verified_missions_per_intervention": null,
  "ratio_note": "no interventions: the ratio is unbounded, so it is null and verified_missions is the floor",
  "latency_s": {
   "per_objective": [
-   52.28,
-   67.06,
-   74.2
+   32.79,
+   91.92,
+   65.36
   ],
-  "median_finished": 67.06
+  "median_finished": 78.64
  },
  "cost": {
-  "plan_usd_estimate": 0.347685,
-  "plan_tokens_in": 54.0,
-  "plan_tokens_out": 10161.0,
+  "plan_usd_estimate": 0.25806,
+  "plan_tokens_in": 36.0,
+  "plan_tokens_out": 7279.0,
   "ollama_tokens_in": 0.0,
   "ollama_tokens_out": 0.0,
-  "model_seconds": 89.13
+  "model_seconds": 63.78
  },
  "model_calls": {
-  "plan": 17,
+  "plan": 12,
   "ollama": 0
  },
  "measurements": [
   {
    "entry": "F17",
    "metric": "latency_ms",
-   "value": 52280,
+   "value": 32790,
    "unit": "ms",
    "subject_kind": "mission",
-   "subject_id": "b14a02a2e69e4976ba79e5e45125d1b1",
+   "subject_id": "8fa6a06b21624bf0993cb1b9985f8876",
    "workload": "f17-heldout",
    "brain": "claude-plan",
    "label": "heldout"
@@ -46,7 +46,7 @@
    "value": 0,
    "unit": "count",
    "subject_kind": "mission",
-   "subject_id": "b14a02a2e69e4976ba79e5e45125d1b1",
+   "subject_id": "8fa6a06b21624bf0993cb1b9985f8876",
    "workload": "f17-heldout",
    "brain": "claude-plan",
    "label": "heldout"
@@ -57,7 +57,7 @@
    "value": 0,
    "unit": "count",
    "subject_kind": "mission",
-   "subject_id": "b14a02a2e69e4976ba79e5e45125d1b1",
+   "subject_id": "8fa6a06b21624bf0993cb1b9985f8876",
    "workload": "f17-heldout",
    "brain": "claude-plan",
    "label": "heldout"
@@ -68,7 +68,7 @@
    "value": 0,
    "unit": "count",
    "subject_kind": "mission",
-   "subject_id": "b14a02a2e69e4976ba79e5e45125d1b1",
+   "subject_id": "8fa6a06b21624bf0993cb1b9985f8876",
    "workload": "f17-heldout",
    "brain": "claude-plan",
    "label": "heldout"
@@ -76,10 +76,10 @@
   {
    "entry": "F17",
    "metric": "cost_usd",
-   "value": 0.114656,
+   "value": 0.025584,
    "unit": "usd_estimate",
    "subject_kind": "mission",
-   "subject_id": "b14a02a2e69e4976ba79e5e45125d1b1",
+   "subject_id": "8fa6a06b21624bf0993cb1b9985f8876",
    "workload": "f17-heldout",
    "brain": "claude-plan",
    "label": "heldout"
@@ -87,10 +87,10 @@
   {
    "entry": "F17",
    "metric": "tokens",
-   "value": 3003,
+   "value": 984,
    "unit": "tokens",
    "subject_kind": "mission",
-   "subject_id": "b14a02a2e69e4976ba79e5e45125d1b1",
+   "subject_id": "8fa6a06b21624bf0993cb1b9985f8876",
    "workload": "f17-heldout",
    "brain": "claude-plan",
    "label": "heldout"
@@ -98,10 +98,10 @@
   {
    "entry": "F17",
    "metric": "latency_ms",
-   "value": 67060,
+   "value": 91920,
    "unit": "ms",
    "subject_kind": "mission",
-   "subject_id": "17196a936def404e88271442f57fdf0f",
+   "subject_id": "658da50e73ca47fdbe255f9e49b40876",
    "workload": "f17-heldout",
    "brain": "claude-plan",
    "label": "heldout"
@@ -112,7 +112,7 @@
    "value": 0,
    "unit": "count",
    "subject_kind": "mission",
-   "subject_id": "17196a936def404e88271442f57fdf0f",
+   "subject_id": "658da50e73ca47fdbe255f9e49b40876",
    "workload": "f17-heldout",
    "brain": "claude-plan",
    "label": "heldout"
@@ -123,7 +123,7 @@
    "value": 0,
    "unit": "count",
    "subject_kind": "mission",
-   "subject_id": "17196a936def404e88271442f57fdf0f",
+   "subject_id": "658da50e73ca47fdbe255f9e49b40876",
    "workload": "f17-heldout",
    "brain": "claude-plan",
    "label": "heldout"
@@ -134,7 +134,7 @@
    "value": 0,
    "unit": "count",
    "subject_kind": "mission",
-   "subject_id": "17196a936def404e88271442f57fdf0f",
+   "subject_id": "658da50e73ca47fdbe255f9e49b40876",
    "workload": "f17-heldout",
    "brain": "claude-plan",
    "label": "heldout"
@@ -142,10 +142,10 @@
   {
    "entry": "F17",
    "metric": "cost_usd",
-   "value": 0.114837,
+   "value": 0.134073,
    "unit": "usd_estimate",
    "subject_kind": "mission",
-   "subject_id": "17196a936def404e88271442f57fdf0f",
+   "subject_id": "658da50e73ca47fdbe255f9e49b40876",
    "workload": "f17-heldout",
    "brain": "claude-plan",
    "label": "heldout"
@@ -153,10 +153,10 @@
   {
    "entry": "F17",
    "metric": "tokens",
-   "value": 3418,
+   "value": 3240,
    "unit": "tokens",
    "subject_kind": "mission",
-   "subject_id": "17196a936def404e88271442f57fdf0f",
+   "subject_id": "658da50e73ca47fdbe255f9e49b40876",
    "workload": "f17-heldout",
    "brain": "claude-plan",
    "label": "heldout"
@@ -164,10 +164,10 @@
   {
    "entry": "F17",
    "metric": "latency_ms",
-   "value": 74200,
+   "value": 65360,
    "unit": "ms",
    "subject_kind": "mission",
-   "subject_id": "c3e2d2526b4142c286f1ffecb0b2b457",
+   "subject_id": "bdeabbdb1c3a42afb1eec1a1c992b1b5",
    "workload": "f17-heldout",
    "brain": "claude-plan",
    "label": "heldout"
@@ -178,7 +178,7 @@
    "value": 0,
    "unit": "count",
    "subject_kind": "mission",
-   "subject_id": "c3e2d2526b4142c286f1ffecb0b2b457",
+   "subject_id": "bdeabbdb1c3a42afb1eec1a1c992b1b5",
    "workload": "f17-heldout",
    "brain": "claude-plan",
    "label": "heldout"
@@ -189,7 +189,7 @@
    "value": 0,
    "unit": "count",
    "subject_kind": "mission",
-   "subject_id": "c3e2d2526b4142c286f1ffecb0b2b457",
+   "subject_id": "bdeabbdb1c3a42afb1eec1a1c992b1b5",
    "workload": "f17-heldout",
    "brain": "claude-plan",
    "label": "heldout"
@@ -200,7 +200,7 @@
    "value": 0,
    "unit": "count",
    "subject_kind": "mission",
-   "subject_id": "c3e2d2526b4142c286f1ffecb0b2b457",
+   "subject_id": "bdeabbdb1c3a42afb1eec1a1c992b1b5",
    "workload": "f17-heldout",
    "brain": "claude-plan",
    "label": "heldout"
@@ -208,10 +208,10 @@
   {
    "entry": "F17",
    "metric": "cost_usd",
-   "value": 0.118192,
+   "value": 0.098403,
    "unit": "usd_estimate",
    "subject_kind": "mission",
-   "subject_id": "c3e2d2526b4142c286f1ffecb0b2b457",
+   "subject_id": "bdeabbdb1c3a42afb1eec1a1c992b1b5",
    "workload": "f17-heldout",
    "brain": "claude-plan",
    "label": "heldout"
@@ -219,10 +219,10 @@
   {
    "entry": "F17",
    "metric": "tokens",
-   "value": 3794,
+   "value": 3091,
    "unit": "tokens",
    "subject_kind": "mission",
-   "subject_id": "c3e2d2526b4142c286f1ffecb0b2b457",
+   "subject_id": "bdeabbdb1c3a42afb1eec1a1c992b1b5",
    "workload": "f17-heldout",
    "brain": "claude-plan",
    "label": "heldout"
@@ -230,7 +230,7 @@
   {
    "entry": "F17",
    "metric": "verified_missions",
-   "value": 3,
+   "value": 2,
    "unit": "count",
    "subject_kind": "workload",
    "subject_id": "f17-heldout",
