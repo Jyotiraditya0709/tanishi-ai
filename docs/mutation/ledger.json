@@ -1017,6 +1017,33 @@
       "after": "scored.sort(key=lambda s: (-s[0], s[ 0]))",
       "verdict": "equivalent",
       "reason": "scored is built in increasing document index and list.sort is stable, so documents with an equal score stay in index order whatever the second key is; the key (-score, score) orders exactly as (-score, index)"
+    },
+    {
+      "id": "d1c609e551f9",
+      "module": "tanishi/capabilities/store.py",
+      "function": "persist_contracts",
+      "before": "latest_v = row[0] if row else None",
+      "after": "latest_v = row[ -1] if row else None",
+      "verdict": "equivalent",
+      "reason": "the query is SELECT MAX(version) ..., an aggregate with no GROUP BY, so fetchone() always returns a one-element tuple (a NULL when the contract is new); row[-1] and row[0] are the same element"
+    },
+    {
+      "id": "a33d502f6250",
+      "module": "tanishi/capabilities/core.py",
+      "function": "register_capability",
+      "before": "contract = store.persist_contracts([contract])[0]",
+      "after": "contract = store.persist_contracts([contract])[ -1]",
+      "verdict": "equivalent",
+      "reason": "persist_contracts is called with a one-element list here and returns one stored contract per contract, in order, so the list has exactly one element and [-1] and [0] are the same element"
+    },
+    {
+      "id": "f617196caa3d",
+      "module": "tanishi/capabilities/core.py",
+      "function": "call",
+      "before": "for attempt in range(1, c.retry.max_attempts + 1):",
+      "after": "for attempt in range(1, c.retry.max_attempts + 2):",
+      "verdict": "equivalent",
+      "reason": "every pass of the loop ends at a break once attempt reaches c.retry.max_attempts (again needs attempt < max_attempts, and a result that is not again breaks), so the pass with attempt max_attempts + 1 that range(1, max_attempts + 2) would add is never reached"
     }
   ]
 }
