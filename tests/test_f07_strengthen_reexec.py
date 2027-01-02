@@ -1,14 +1,13 @@
 """F07 strengthener (rule 3): definitions that only run when a module is imported.
 
 A changed default, decorator or annotation on a `def` line executes once, at import, so a test that imports the module
-at the top of its file never runs that line itself. These tests run the source of tanishi.core.brain and
-tanishi.core.chat_context again, into a fresh namespace and inside the test, and check the definitions it makes. The
-modules the rest of the suite uses are not touched."""
+at the top of its file never runs that line itself. These tests reload tanishi.core.brain and
+tanishi.core.chat_context inside the test, read the definitions the reload made, and then put the module's names back
+exactly as they were, so nothing else in the suite sees a second copy of a class."""
 from __future__ import annotations
 
 import importlib
 import inspect
-import runpy
 import typing
 
 brain = importlib.import_module("tanishi.core.brain")
@@ -17,13 +16,20 @@ manager = importlib.import_module("tanishi.memory.manager")
 
 
 def _fresh(module) -> dict:
-    return runpy.run_path(module.__file__, run_name="f07_fresh_copy_of_" + module.__name__.replace(".", "_"))
+    """The names a reload of `module` defines. The module's own names are restored afterwards."""
+    saved = dict(vars(module))
+    try:
+        importlib.reload(module)
+        return dict(vars(module))
+    finally:
+        vars(module).clear()
+        vars(module).update(saved)
 
 
 def test_brain_definitions_made_at_import():
     ns = _fresh(brain)
     cls = ns["TanishiBrain"]
-    assert cls is not brain.TanishiBrain
+    assert cls is not brain.TanishiBrain and brain.TanishiBrain is not None
     assert inspect.signature(cls._build_messages).parameters["for_cloud"].default is False
     for name in ("_learn_skill", "_history_for_cloud", "_response_ok_for_skill_learning", "_needs_realtime_tools"):
         assert isinstance(inspect.getattr_static(cls, name), staticmethod), name
