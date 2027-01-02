@@ -6,8 +6,11 @@ turn is real: F03's intake and gates, F06's receipt format and base-gate verdict
 """
 from __future__ import annotations
 
+import dataclasses
 import importlib
+import importlib.util
 import inspect
+import io
 import json
 import os
 import shutil
@@ -81,6 +84,37 @@ def test_constants():
     assert pkg_mod.__all__ == ["DEFAULT_SEEDS", "RehearsalError", "TurnResult", "run_turn"]
     assert t.README.startswith("REHEARSAL\n\n# Rehearsal turns of the loop\n")
     assert issubclass(Failed, RuntimeError) and issubclass(Usage, ValueError)
+
+
+def _fresh_copy(module):
+    """Run the module's source again, as a second copy under another name, so its module-level lines run inside
+    the test (the harness only selects tests that run a changed line). Nothing global is touched."""
+    name = "_f10_copy_" + module.__name__.rsplit(".", 1)[-1]
+    spec = importlib.util.spec_from_file_location(name, module.__file__)
+    copy = importlib.util.module_from_spec(spec)
+    sys.modules[name] = copy
+    try:
+        spec.loader.exec_module(copy)
+    finally:
+        sys.modules.pop(name, None)
+    return copy
+
+
+def test_a_fresh_copy_of_the_module_has_the_same_annotations_and_frozen_records():
+    copy = _fresh_copy(turn_mod)
+    assert typing.get_type_hints(copy.parse_seeds) == {"text": str | None, "return": list[int]}
+    hints = typing.get_type_hints(copy.run_turn)
+    assert hints["controls"] == copy.Sequence[str | os.PathLike] and hints["seeds"] == copy.Sequence[int] | None
+    assert hints["repo"] == str | os.PathLike and hints["return"] is copy.TurnResult
+    result = copy.TurnResult("t", "n", "e", "b", "tt", [])
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        result.turn_id = "x"
+    cand = copy.Candidate("n", b"x", None, True)
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        cand.name = "y"
+    assert result == copy.TurnResult("t", "n", "e", "b", "tt", []) and hash(cand) == hash(copy.Candidate("n", b"x", None, True))
+    for mod in (_fresh_copy(cli_mod), _fresh_copy(step_mod)):
+        assert typing.get_type_hints(mod.main) == {"argv": turn_mod.Sequence[str] | None, "return": int}
 
 
 def test_turn_result_as_dict_is_the_cli_json():
@@ -229,8 +263,7 @@ def test_read_config(tmp_path):
     assert data == p.read_bytes() and c.name == "x" and c.model == "gemma3:4b"
     with pytest.raises(Usage) as e:
         turn_mod._read_config(tmp_path / "none.json", "--baseline", "gemma3:4b")
-    assert str(e.value).startswith(f"--baseline {tmp_path / 'none.json'} cannot be read: ")
-    assert "No such file" in str(e.value)
+    assert str(e.value) == f"--baseline {tmp_path / 'none.json'} cannot be read: No such file or directory"
     bad = tmp_path / "bad.json"
     bad.write_text("[]")
     with pytest.raises(Usage, match=rf"^--control 1 {bad} is not a candidate config: "):
@@ -407,6 +440,11 @@ def test_add_commitment(tmp_path):
     turn_mod._add_commitment(tmp_path, "N3", "s3")
     data = json.loads(path.read_text())
     assert data["other"] == 1 and list(data["commitments"]) == ["N3", "F"]
+    path.write_text(json.dumps({"commitments": {"é": {"source": "git"}}}, ensure_ascii=False), encoding="utf-8")
+    turn_mod._add_commitment(tmp_path, "N5", "s5")
+    assert "é" in path.read_text(encoding="utf-8") and "\\u00e9" not in path.read_text(encoding="utf-8")
+    fresh_repo = tmp_path / "not" / "yet" / "a" / "repo"  # parents are created
+    assert turn_mod._add_commitment(fresh_repo, "N1", "s1") == rel and (fresh_repo / rel).is_file()
     path.write_text("{bad")
     with pytest.raises(Failed, match=rf"^exam: {rel} is not JSON: "):
         turn_mod._add_commitment(tmp_path, "N4", "s")
@@ -524,6 +562,15 @@ def test_copy_tree(tmp_path):
     with pytest.raises(Failed) as e:
         turn_mod._copy_tree(src, dst)
     assert str(e.value) == "publish: dst already exists"
+    deep = tmp_path / "no" / "such" / "parent" / "dst"  # the parents are made
+    turn_mod._copy_tree(src, deep)
+    assert (deep / "b" / "deep" / "f.bin").read_bytes() == b"deep" and (deep / "empty").is_dir()
+    outside = tmp_path / "outside.txt"
+    outside.write_text("target")
+    os.symlink(outside, src / "link")  # a link is copied as a link, never followed
+    linked = tmp_path / "linked"
+    turn_mod._copy_tree(src, linked)
+    assert (linked / "link").is_symlink() and os.readlink(linked / "link") == str(outside)
 
 
 def _rows_fixture(score_b=(0.25, 0.5), score_c=(1.0, 0.5)):
@@ -633,6 +680,25 @@ def test_cli_run_passes_every_option_through(cli_calls, capsys):
     assert err == ""
     log("hello")
     assert capsys.readouterr().err == "rehearsal: hello\n"
+
+
+class _FlushCounter(io.StringIO):
+    flushes = 0
+
+    def flush(self):
+        type(self).flushes += 1
+        super().flush()
+
+
+def test_cli_flushes_its_log_lines_and_its_result(cli_calls, monkeypatch):
+    out, err = _FlushCounter(), _FlushCounter()
+    monkeypatch.setattr(sys, "stdout", out)
+    monkeypatch.setattr(sys, "stderr", err)
+    _FlushCounter.flushes = 0
+    assert cli_mod.main(["run", *REQUIRED]) == 0
+    assert _FlushCounter.flushes == 1 and out.getvalue().endswith("}\n")  # the result line
+    cli_calls[0]["log"]("msg")
+    assert _FlushCounter.flushes == 2 and err.getvalue() == "rehearsal: msg\n"
 
 
 def test_cli_defaults(cli_calls, capsys):
@@ -947,7 +1013,7 @@ def test_a_whole_turn_leaves_the_documented_record(env, monkeypatch):
                      "rehearsal_stage"]
 
     assert logs[0] == f"need {res.need_id} recorded"
-    assert logs[1].startswith("exam committed on main at ") and logs[1].endswith(" and pushed; build gate open")
+    assert logs[1] == f"exam committed on main at {git(env.repo, 'rev-parse', 'origin/main')[:12]} and pushed; build gate open"
     assert logs[2] == f"built 3 candidate commit(s) on rehearsal/{tid}"
     assert logs[3:] == ["judging attempt 1 (built-1)", "attempt 1: rejected", "judging attempt 2 (good)",
                         "attempt 2: accepted", "judging attempt 3 (bad)", "attempt 3: rejected",
@@ -1066,7 +1132,8 @@ def test_a_whole_turn_leaves_the_documented_record(env, monkeypatch):
     assert rows[0]["attempt"] == 1 and rows[0]["arm"] == "baseline" and rows[0]["prompt"] == "First question?"
     assert rows[1]["prompt"] == "Second question?" and rows[1]["reply"] == ""
     assert rows[0]["reply"] == "built-1 baseline q1 é"
-    assert "é" in (clone / turn["transcript"]).read_text(encoding="utf-8").splitlines()[0]
+    first = (clone / turn["transcript"]).read_text(encoding="utf-8").splitlines()[0]
+    assert "é" in first and first.startswith('{"attempt": 1, "arm": "baseline", "commit": "' + mainc + '", "task_id": "q1"')
     assert (clone / turn["transcript"]).read_bytes().endswith(b"}\n")
     assert need_heldout.folder_hash(clone / turn["heldout"]) == sha
     assert (clone / turn["heldout"] / "salt.txt").read_text(encoding="utf-8") == "salt é\n"
@@ -1087,6 +1154,7 @@ def test_four_candidates_unnamed_controls_and_the_seed_limits(env, tmp_path):
     turn = json.loads(git(env.repo, "show", f"HEAD:{res.turn}"))
     assert [a["name"] for a in turn["attempts"]] == ["built-1", "built-2", "built-3", "built-4", "good", "control-2"]
     assert len(res.receipts) == 6
+    assert turn["counts"] == {"built": 4, "controls": 2, "accepted": 1, "rejected": 5, "built_rejected": 4}
     assert [json.loads(c["cand"])["options"].get("temperature") for c in env.judge_calls[:4]] == [0.5, 0.0, 0.3, 1.0]
     assert next(iter(events.iter_events("need_recorded"))).payload["query_cap"] == 6
     log = git(env.repo, "log", "-1", "--format=%s", "HEAD~1")
@@ -1168,9 +1236,35 @@ def test_run_turn_refuses_more_attempts_than_the_need_cap(env, monkeypatch):
         go(env, controls=[env.good, env.bad])
     assert str(e.value) == "3 attempts exceed the judge's per-need cap of 2"
     go(env, controls=[env.good])  # exactly at the cap is fine
+    git(env.repo, "checkout", "-q", "main")  # the turn that ran left the clone on its branch
     monkeypatch.setenv("TANISHI_JUDGE_MAX_PER_NEED", "junk")
-    with pytest.raises(Usage):
+    with pytest.raises(Usage) as e:
         go(env)
+    assert type(e.value) is Usage
+    assert str(e.value) == "TANISHI_JUDGE_MAX_PER_NEED='junk' is not a whole number, so the attempt limit is unknown"
+
+
+def test_heldout_errors_from_the_gate_helpers_are_usage_errors(env, monkeypatch):
+    err = turn_mod.need_heldout.HeldoutError("no worktree")
+
+    def boom(*a):
+        raise err
+
+    monkeypatch.setattr(turn_mod.need_heldout, "worktree_conflict", boom)
+    with pytest.raises(Usage) as e:
+        go(env)
+    assert type(e.value) is Usage and str(e.value) == "--heldout: no worktree"
+    monkeypatch.undo()
+    monkeypatch.setattr(turn_mod.need_heldout, "worktree_conflict", lambda repo, folder: None)
+    monkeypatch.setattr(turn_mod.need_heldout, "folder_hash", boom)
+    with pytest.raises(Usage) as e:
+        go(env)
+    assert type(e.value) is Usage and str(e.value) == "--heldout: no worktree"
+    monkeypatch.setattr(turn_mod.need_heldout, "folder_hash", lambda p: "0" * 64)
+    monkeypatch.setattr(turn_mod.need_heldout, "worktree_conflict", lambda repo, folder: "it is inside")
+    with pytest.raises(Usage) as e:
+        go(env)
+    assert str(e.value) == "--heldout: it is inside"
 
 
 def test_run_turn_refuses_a_bad_endpoint_a_missing_sandbox_and_a_silent_model(env, monkeypatch):
