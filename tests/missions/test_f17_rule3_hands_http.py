@@ -70,7 +70,7 @@ def test_http_error_status_is_a_result_with_its_body(srv):
     srv.routes[("GET", "/e")] = (404, {"Content-Type": "application/json"}, '{"error": "nope"}')
     assert hands._http("GET", srv.origin + "/e") == (404, "application/json", '{"error": "nope"}')
     srv.routes[("GET", "/n")] = (500, {}, "")
-    status, ctype, text = hands._http("GET", srv.origin + "/n")
+    status, _ctype, text = hands._http("GET", srv.origin + "/n")
     assert (status, text) == (500, "")
 
 
