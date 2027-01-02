@@ -593,7 +593,7 @@ class PlanRunner(Runner):
             capability, args = self._denied_new.pop(0)
             try:
                 store.note_denied(self.conn, mid, capability, args)
-            except Exception:  # noqa: BLE001 - the note is an aid: the refusal itself stands
+            except Exception:  # noqa: BLE001, S110 - the note is an aid: the refusal itself stands
                 pass
 
     def _pause(self, mid: str, code: str, reason: str) -> int:
