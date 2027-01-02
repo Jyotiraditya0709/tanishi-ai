@@ -512,6 +512,7 @@ class HostedLearner:
                 out, err = proc.communicate(payload, timeout=LEARNER_TIMEOUT_S)
             except subprocess.TimeoutExpired:
                 raise LearnerFailed("the learner timed out") from None
+            self._collect(Path(job["context"]["workdir"]), job["files"])
             if proc.returncode != 0:
                 raise LearnerFailed(f"the learner process exited with {proc.returncode}: "
                                     f"{err.decode(errors='replace')[-300:]}")
@@ -527,6 +528,27 @@ class HostedLearner:
             if scratch:
                 shutil.rmtree(scratch, ignore_errors=True)
 
+    real_workdir: Path | None = None
+
+    def _collect(self, work: Path, staged: dict[str, str]) -> None:
+        """Copy what the learner wrote in its work folder back to the history's own learner folder (small text
+        files only), so its notes-keeping files persist from one call to the next."""
+        if self.real_workdir is None or not work.is_dir():
+            return
+        for f in work.rglob("*"):
+            rel = f.relative_to(work).as_posix()
+            if f.is_symlink() or not f.is_file() or f.stat().st_size > 1_000_000:
+                continue
+            try:
+                text = f.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                continue
+            if staged.get(rel) == text:
+                continue
+            dest = self.real_workdir / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(text, encoding="utf-8")
+
     def check(self) -> None:
         job = {"sys_path": self._sys_path(), "module": self.module, "check": True, "files": {},
                "context": {"workdir": ""}, "record": {}, "notes": []}
@@ -536,7 +558,15 @@ class HostedLearner:
             raise Refusal("the learner module does not import or has no learn_step") from None
 
     def __call__(self, context: dict[str, Any], record: dict[str, Any], notes: list[str]) -> list[str]:
-        files: dict[str, str] = {"baseline.json": Path(context["baseline"]).read_text(encoding="utf-8")}
+        self.real_workdir = Path(context["workdir"])
+        files: dict[str, str] = {}
+        for f in sorted(self.real_workdir.rglob("*")) if self.real_workdir.is_dir() else []:
+            if f.is_file() and not f.is_symlink() and f.stat().st_size <= 1_000_000:
+                try:
+                    files[f.relative_to(self.real_workdir).as_posix()] = f.read_text(encoding="utf-8")
+                except (OSError, UnicodeDecodeError):
+                    pass
+        files["baseline.json"] = Path(context["baseline"]).read_text(encoding="utf-8")
         slot_dir = self.root / context["phase"] / f"h{context['slot']}"
         for f in _task_files(slot_dir / "practice"):
             files[f"practice/{f.name}"] = f.read_text(encoding="utf-8")
