@@ -19,7 +19,11 @@ def parse_ts(value: Any) -> datetime | None:
     return t if t.tzinfo else t.replace(tzinfo=UTC)
 
 
-def _check_spec(spec: Any, where: str, catalog: set[str], out: list[str]) -> None:
+MAX_TASKS = 500  # tasks in one plan, so a runaway reply cannot fill the goal tree
+
+
+def _check_spec(spec: Any, where: str, catalog: set[str], out: list[str], readonly: set[str] | None = None) -> None:
+    """A done-check: a capability of the catalog that only reads (`readonly`), with an `expect` that says something."""
     if not isinstance(spec, dict):
         out.append(f"{where} must be an object with capability, args and expect")
         return
@@ -28,9 +32,12 @@ def _check_spec(spec: Any, where: str, catalog: set[str], out: list[str]) -> Non
         out.append(f"{where} has no capability")
     elif cap not in catalog:
         out.append(f"{where} names capability {cap!r}, which is not in the catalog")
-    for field in ("args", "expect"):
-        if field in spec and not isinstance(spec[field], dict):
-            out.append(f"{where}: {field} must be an object")
+    elif readonly is not None and cap not in readonly:
+        out.append(f"{where} names capability {cap!r}, which acts: a done-check may only read")
+    if "args" in spec and not isinstance(spec["args"], dict):
+        out.append(f"{where}: args must be an object")
+    if not isinstance(spec.get("expect"), dict) or not spec["expect"]:
+        out.append(f"{where} has no expect: say which keys of the output must have which values")
 
 
 def _cyclic(graph: dict[str, set[str]]) -> bool:
@@ -47,7 +54,7 @@ def _cyclic(graph: dict[str, set[str]]) -> bool:
 
 
 def problems(reply: Any, *, mode: str, catalog: set[str], deadline: str | None, known_deps: dict[str, list[str]] | None = None,
-             known_projects: set[str] | None = None) -> list[str]:
+             known_projects: set[str] | None = None, readonly: set[str] | None = None) -> list[str]:
     """Defects of a brain reply. `mode` is "plan" (a first plan) or "replan".
 
     `known_deps` maps the key of every task already in the plan to the keys it depends on, so a replan can name them.
@@ -61,12 +68,14 @@ def problems(reply: Any, *, mode: str, catalog: set[str], deadline: str | None, 
         if "objective_check" not in reply or reply["objective_check"] in (None, {}):
             out.append("the plan has no objective_check")
         else:
-            _check_spec(reply["objective_check"], "objective_check", catalog, out)
+            _check_spec(reply["objective_check"], "objective_check", catalog, out, readonly)
     tasks = reply.get("tasks", [])
     if not isinstance(tasks, list):
         return [*out, "tasks must be a list"]
     if mode == "plan" and not tasks:
         out.append("the plan has no tasks")
+    if len(tasks) + len(known) > MAX_TASKS:
+        return [*out, f"the plan would hold more than {MAX_TASKS} tasks"]
     projects = reply.get("projects") or []
     if not isinstance(projects, list):
         out.append("projects must be a list")
@@ -97,7 +106,7 @@ def problems(reply: Any, *, mode: str, catalog: set[str], deadline: str | None, 
         if not t.get("done_check"):
             out.append(f"task {k} has no done_check")
         else:
-            _check_spec(t["done_check"], f"task {k} done_check", catalog, out)
+            _check_spec(t["done_check"], f"task {k} done_check", catalog, out, readonly)
         deps = t.get("depends_on", [])
         if not isinstance(deps, list) or not all(isinstance(d, str) for d in deps):
             out.append(f"task {k}: depends_on must be a list of keys")
