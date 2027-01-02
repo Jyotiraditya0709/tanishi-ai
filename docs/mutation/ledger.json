@@ -945,6 +945,51 @@
       "after": "args = {\"ref\": refs[ -1]}",
       "verdict": "equivalent",
       "reason": "_advance returns early when `not refs or len(refs) != 1`, so refs holds exactly one ref at the line building args and refs[0] and refs[-1] are the same element"
+    },
+    {
+      "id": "8efbaa4740f1",
+      "module": "tanishi/publisher/receipt.py",
+      "function": "rehearsal_receipts_dir",
+      "before": "if (len(parts) >= 4 and parts[0] == REHEARSAL_DIR and parts[2] == RECEIPTS_DIR and path.endswith(\".json\")",
+      "after": "if (len(parts) >= 3 and parts[0] == REHEARSAL_DIR and parts[2] == RECEIPTS_DIR and path.endswith(\".json\")",
+      "verdict": "equivalent",
+      "reason": "a path with exactly 3 parts passes the other conditions only if parts[2] == RECEIPTS_DIR (\"receipts\") and path.endswith(\".json\"), but then the last part would have to both equal \"receipts\" and end in \".json\", which is impossible; so len(parts) >= 3 and len(parts) >= 4 accept the same paths"
+    },
+    {
+      "id": "3cc20940d47a",
+      "module": "tanishi/publisher/receipt.py",
+      "function": "receipt_files",
+      "before": "continue",
+      "after": "break",
+      "verdict": "equivalent",
+      "reason": "the loop runs over (RECEIPTS_DIR, extra_dir) and only extra_dir can be None, so the `folder is None` branch is taken only on the last iteration; continue and break both end the loop there"
+    },
+    {
+      "id": "2f911285077d",
+      "module": "tanishi/rehearsal/turn.py",
+      "function": "run_turn",
+      "before": "for i, (c, result) in enumerate(zip(committed, judged, strict=True), 1):",
+      "after": "for i, (c, result) in enumerate(zip(committed, judged, strict=False), 1):",
+      "verdict": "equivalent",
+      "reason": "judged gets exactly one entry for each entry of committed (the judge loop appends once per candidate, or raises), so the two lists always have the same length and strict never has a mismatch to refuse"
+    },
+    {
+      "id": "6c98297f03cd",
+      "module": "tanishi/rehearsal/turn.py",
+      "function": "run_turn",
+      "before": "for s, b, x in zip(seed_list, base_scores, cand_scores, strict=True)],",
+      "after": "for s, b, x in zip(seed_list, base_scores, cand_scores, strict=False)],",
+      "verdict": "equivalent",
+      "reason": "base_scores and cand_scores are list comprehensions over seed_list, so all three sequences always have the same length and strict never has a mismatch to refuse"
+    },
+    {
+      "id": "76fad5303847",
+      "module": "tanishi/rehearsal/turn.py",
+      "function": "_copy_tree",
+      "before": "(dst / rel).mkdir(parents=True, exist_ok=True)",
+      "after": "(dst / rel).mkdir(parents=True, exist_ok=False)",
+      "verdict": "equivalent",
+      "reason": "_copy_tree refuses up front when dst exists, and os.walk yields each source folder once with a distinct relative path, so (dst / rel) never exists when mkdir runs and exist_ok is never consulted"
     }
   ]
 }

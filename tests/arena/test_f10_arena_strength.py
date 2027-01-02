@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import importlib
+import importlib.util
+import sys
 from collections.abc import Callable
 
 import pytest
@@ -32,9 +34,24 @@ def test_a_run_keeps_the_reply_only_when_it_is_text(monkeypatch):
     assert [r.seed for r in res.results] == [0, 1, 2, 3, 4, 5]
 
 
+def _fresh_copy(module):
+    """The module's source run again as a second copy under another name, so that its module-level lines (the
+    signature of judge) run inside this test. Nothing global is touched."""
+    name = "_f10_copy_" + module.__name__.rsplit(".", 1)[-1]
+    spec = importlib.util.spec_from_file_location(name, module.__file__)
+    copy = importlib.util.module_from_spec(spec)
+    sys.modules[name] = copy
+    try:
+        spec.loader.exec_module(copy)
+    finally:
+        sys.modules.pop(name, None)
+    return copy
+
+
 def test_on_run_annotation_is_a_callable_or_none():
     # get_type_hints cannot resolve every name of judge() here, so compare the annotation text and evaluate it.
-    ann = judge_mod.judge.__annotations__["on_run"]
+    ann = _fresh_copy(judge_mod).judge.__annotations__["on_run"]
+    assert ann == judge_mod.judge.__annotations__["on_run"]
     assert ann == "Callable[[str, int, runner.RunResult], None] | None"
     value = eval(ann, {"Callable": Callable, "runner": runner_mod})
     assert value == Callable[[str, int, runner_mod.RunResult], None] | None
