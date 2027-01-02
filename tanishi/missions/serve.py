@@ -39,6 +39,7 @@ TICK_S = 300.0
 MAX_UNMET = 8  # research, then the effect, then the deliverable: each is a round of "not met yet, here is what ran"
 MAX_PARALLEL = 2
 _OBJECTIVES = "SELECT session_id FROM events WHERE kind='objective_set'"
+OPEN_WEB = ("web_search", "fetch_webpage")  # replaced, for an objective, by browser_read and http_get on its origins
 
 
 def plan_brain_chosen() -> bool:
@@ -167,6 +168,9 @@ def _registry_for(obj: dict[str, Any]) -> tuple[Any, hands.Hands | None]:
     text = f"{obj.get('title') or ''}\n{obj.get('detail') or ''}"
     h = hands.Hands(hands.origins_in(text))
     h.register(registry)
+    for name in OPEN_WEB:  # the objective's hands reach only its own origins; these would reach the open web
+        registry.contracts.pop(name, None)
+        registry.tools.pop(name, None)
     return registry, h
 
 
