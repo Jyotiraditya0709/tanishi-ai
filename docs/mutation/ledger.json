@@ -1314,6 +1314,51 @@
       "after": "def c(name: str, desc: str, schema: dict, /, adapter: str, permission, idem, timeout_s: float, verify: str):",
       "verdict": "equivalent",
       "reason": "`c` is a local helper of contracts(): its name, desc and schema are passed positionally and every other parameter by keyword at all call sites, so making the parameters before the bare `*` positional-only (`/` in its place) changes nothing any call can observe"
+    },
+    {
+      "id": "a540bea30cf7",
+      "module": "tanishi/memory/store.py",
+      "function": "_bm25",
+      "before": "avg = sum(len(t) for _, t in docs) / n or 1.0",
+      "after": "avg = sum(len(t) for _, t in docs) / n or 2.0",
+      "verdict": "equivalent",
+      "reason": "avg is only read for a document that shares a query word, and such a document has at least one token, so the sum of the lengths is positive and `sum(...) / n` is never 0.0: the `or` fallback is never taken, whatever its value"
+    },
+    {
+      "id": "49c9b73b1831",
+      "module": "tanishi/memory/store.py",
+      "function": "_bm25",
+      "before": "avg = sum(len(t) for _, t in docs) / n or 1.0",
+      "after": "avg = sum(len(t) for _, t in docs) / n or 0.0",
+      "verdict": "equivalent",
+      "reason": "avg is only read for a document that shares a query word, and such a document has at least one token, so the sum of the lengths is positive and `sum(...) / n` is never 0.0: the `or` fallback is never taken, whatever its value"
+    },
+    {
+      "id": "014f1514ce02",
+      "module": "tanishi/memory/store.py",
+      "function": "_covers",
+      "before": "return word in terms or (len(word) >= 5 and any(t.startswith(word[:5]) or word.startswith(t[:5])",
+      "after": "return word in terms or (len(word) >= 5 and any(t.startswith(word[: 6]) or word.startswith(t[:5])",
+      "verdict": "equivalent",
+      "reason": "inside any(...) both len(word) >= 5 and len(t) >= 5 hold, so t.startswith(word[:k]) for k >= 5 means t[:5] == word[:5], which the second alternative word.startswith(t[:5]) already accepts: the first alternative adds nothing, so widening its slice to six letters changes no result"
+    },
+    {
+      "id": "bb93427ded10",
+      "module": "tanishi/memory/store.py",
+      "function": "_covers",
+      "before": "return word in terms or (len(word) >= 5 and any(t.startswith(word[:5]) or word.startswith(t[:5])",
+      "after": "return word in terms or (len(word) >= 5 and any(t.startswith(word[:5]) or word.startswith(t[: 6])",
+      "verdict": "equivalent",
+      "reason": "inside any(...) both len(word) >= 5 and len(t) >= 5 hold, so word.startswith(t[:k]) for k >= 5 means word[:5] == t[:5], which the first alternative t.startswith(word[:5]) already accepts: widening this slice to six letters only removes matches the first alternative still makes"
+    },
+    {
+      "id": "c0fc80026bf8",
+      "module": "tanishi/memory/store.py",
+      "function": "_covers",
+      "before": "return word in terms or (len(word) >= 5 and any(t.startswith(word[:5]) or word.startswith(t[:5])",
+      "after": "return word in terms or (len(word) >= 5 and any(t.startswith(word[:5]) and word.startswith(t[:5])",
+      "verdict": "equivalent",
+      "reason": "inside any(...) both len(word) >= 5 and len(t) >= 5 hold, so t.startswith(word[:5]) and word.startswith(t[:5]) are both the test t[:5] == word[:5]: joining them with and instead of or gives the same result"
     }
   ]
 }
