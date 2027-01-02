@@ -8,6 +8,7 @@ State, minus those revoked. Nothing here decides whether a lesson is good: F21 a
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -122,10 +123,8 @@ def _families_in(folder: str) -> set[str]:
 
     found: set[str] = set()
     for f in sorted(Path(folder).glob("*.yaml")):
-        try:
+        with contextlib.suppress(Exception):  # a file that does not load names no family
             found.add(load_task(f).family)
-        except Exception:  # noqa: BLE001 - a file that does not load names no family
-            continue
     return found
 
 

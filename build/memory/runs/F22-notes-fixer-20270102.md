@@ -16,3 +16,7 @@
    unit fact) still teaches nothing; now it says so in failures.jsonl.
 4. Next agent: the slow tests are the three end-to-end ones in tests/arena/test_notes_learner_learns.py (~5 min).
    The world needs `learner_packages` naming the grader package, or promotion's judge gets ModuleNotFoundError.
+
+5. Update (contract r4): the lookup cause the examiner found is real and fixed: `judge_sets_of` now matches the judge
+   folder by the `family` of its task files (family is `<phase>-h<slot>-<unit>`, folder `<unit>`); no match = not promoted,
+   recorded in failures.jsonl. My earlier 'single set fallback' was dropped. The wording tolerance stays (extra, untested against the real grader).
