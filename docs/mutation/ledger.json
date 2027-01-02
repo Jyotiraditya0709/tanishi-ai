@@ -1233,6 +1233,456 @@
       "after": "return cmd_run(\"--until-idle\" in args[ 0:])",
       "verdict": "equivalent",
       "reason": "main reaches this line only when args[0] == 'run', which is never '--until-idle', so '--until-idle' in args[0:] is the same as '--until-idle' in args[1:]"
+    },
+    {
+      "id": "0eb87a589d14",
+      "module": "tanishi/mac/__init__.py",
+      "function": "register.get_backend",
+      "before": "if holder[0] is None:",
+      "after": "if holder[ -1] is None:",
+      "verdict": "equivalent",
+      "reason": "`holder` is the one-element list [backend] made two lines earlier and never grown, so holder[-1] and holder[0] name the same slot; the `is None` test reads the same value"
+    },
+    {
+      "id": "5b1b779fc053",
+      "module": "tanishi/mac/__init__.py",
+      "function": "register.get_backend",
+      "before": "holder[0] = PyObjCBackend()",
+      "after": "holder[ -1] = PyObjCBackend()",
+      "verdict": "equivalent",
+      "reason": "`holder` always has exactly one element, so assigning holder[-1] stores into the same slot as holder[0]"
+    },
+    {
+      "id": "f9e07900ae61",
+      "module": "tanishi/mac/__init__.py",
+      "function": "register.get_backend",
+      "before": "return holder[0]",
+      "after": "return holder[ -1]",
+      "verdict": "equivalent",
+      "reason": "`holder` always has exactly one element, so holder[-1] is holder[0]"
+    },
+    {
+      "id": "d7a6945d1f17",
+      "module": "tanishi/mac/backend.py",
+      "function": "PyObjCBackend.app",
+      "before": "return self.AS.AXUIElementCreateApplication(live[0].processIdentifier())",
+      "after": "return self.AS.AXUIElementCreateApplication(live[ -1].processIdentifier())",
+      "verdict": "equivalent",
+      "reason": "the line is reached only after `len(live) != 1` raised, so `live` has exactly one element and live[-1] is live[0]"
+    },
+    {
+      "id": "3691e6f7cb36",
+      "module": "tanishi/mac/tools.py",
+      "function": "one_control",
+      "before": "enabled = _safe(be, hits[0], \"AXEnabled\")",
+      "after": "enabled = _safe(be, hits[ -1], \"AXEnabled\")",
+      "verdict": "equivalent",
+      "reason": "one_control reaches this line only after `not hits` and `len(hits) > 1` both raised, so hits has exactly one element and hits[-1] is hits[0]"
+    },
+    {
+      "id": "48d66d59b4f7",
+      "module": "tanishi/mac/tools.py",
+      "function": "one_control",
+      "before": "return hits[0]",
+      "after": "return hits[ -1]",
+      "verdict": "equivalent",
+      "reason": "one_control returns here only after `not hits` and `len(hits) > 1` both raised, so hits has exactly one element and hits[-1] is hits[0]"
+    },
+    {
+      "id": "a50d1601b497",
+      "module": "tanishi/mac/tools.py",
+      "function": "_state_matches",
+      "before": "if policy.is_password(be, hits[0]):",
+      "after": "if policy.is_password(be, hits[ -1]):",
+      "verdict": "equivalent",
+      "reason": "_state_matches reaches this line only after `len(hits) != 1` returned, so hits has exactly one element and hits[-1] is hits[0]"
+    },
+    {
+      "id": "f331c08d9ef9",
+      "module": "tanishi/mac/tools.py",
+      "function": "_state_matches",
+      "before": "if \"value\" in expect and _text(be.get(hits[0], \"AXValue\")) != expect[\"value\"]:",
+      "after": "if \"value\" in expect and _text(be.get(hits[ -1], \"AXValue\")) != expect[\"value\"]:",
+      "verdict": "equivalent",
+      "reason": "_state_matches reaches this line only after `len(hits) != 1` returned, so hits has exactly one element and hits[-1] is hits[0]"
+    },
+    {
+      "id": "48ba49f6593d",
+      "module": "tanishi/mac/tools.py",
+      "function": "contracts",
+      "before": "def c(name: str, desc: str, schema: dict, *, adapter: str, permission, idem, timeout_s: float, verify: str):",
+      "after": "def c(name: str, desc: str, schema: dict, /, adapter: str, permission, idem, timeout_s: float, verify: str):",
+      "verdict": "equivalent",
+      "reason": "`c` is a local helper of contracts(): its name, desc and schema are passed positionally and every other parameter by keyword at all call sites, so making the parameters before the bare `*` positional-only (`/` in its place) changes nothing any call can observe"
+    },
+    {
+      "id": "a540bea30cf7",
+      "module": "tanishi/memory/store.py",
+      "function": "_bm25",
+      "before": "avg = sum(len(t) for _, t in docs) / n or 1.0",
+      "after": "avg = sum(len(t) for _, t in docs) / n or 2.0",
+      "verdict": "equivalent",
+      "reason": "avg is only read for a document that shares a query word, and such a document has at least one token, so the sum of the lengths is positive and `sum(...) / n` is never 0.0: the `or` fallback is never taken, whatever its value"
+    },
+    {
+      "id": "49c9b73b1831",
+      "module": "tanishi/memory/store.py",
+      "function": "_bm25",
+      "before": "avg = sum(len(t) for _, t in docs) / n or 1.0",
+      "after": "avg = sum(len(t) for _, t in docs) / n or 0.0",
+      "verdict": "equivalent",
+      "reason": "avg is only read for a document that shares a query word, and such a document has at least one token, so the sum of the lengths is positive and `sum(...) / n` is never 0.0: the `or` fallback is never taken, whatever its value"
+    },
+    {
+      "id": "014f1514ce02",
+      "module": "tanishi/memory/store.py",
+      "function": "_covers",
+      "before": "return word in terms or (len(word) >= 5 and any(t.startswith(word[:5]) or word.startswith(t[:5])",
+      "after": "return word in terms or (len(word) >= 5 and any(t.startswith(word[: 6]) or word.startswith(t[:5])",
+      "verdict": "equivalent",
+      "reason": "inside any(...) both len(word) >= 5 and len(t) >= 5 hold, so t.startswith(word[:k]) for k >= 5 means t[:5] == word[:5], which the second alternative word.startswith(t[:5]) already accepts: the first alternative adds nothing, so widening its slice to six letters changes no result"
+    },
+    {
+      "id": "bb93427ded10",
+      "module": "tanishi/memory/store.py",
+      "function": "_covers",
+      "before": "return word in terms or (len(word) >= 5 and any(t.startswith(word[:5]) or word.startswith(t[:5])",
+      "after": "return word in terms or (len(word) >= 5 and any(t.startswith(word[:5]) or word.startswith(t[: 6])",
+      "verdict": "equivalent",
+      "reason": "inside any(...) both len(word) >= 5 and len(t) >= 5 hold, so word.startswith(t[:k]) for k >= 5 means word[:5] == t[:5], which the first alternative t.startswith(word[:5]) already accepts: widening this slice to six letters only removes matches the first alternative still makes"
+    },
+    {
+      "id": "c0fc80026bf8",
+      "module": "tanishi/memory/store.py",
+      "function": "_covers",
+      "before": "return word in terms or (len(word) >= 5 and any(t.startswith(word[:5]) or word.startswith(t[:5])",
+      "after": "return word in terms or (len(word) >= 5 and any(t.startswith(word[:5]) and word.startswith(t[:5])",
+      "verdict": "equivalent",
+      "reason": "inside any(...) both len(word) >= 5 and len(t) >= 5 hold, so t.startswith(word[:5]) and word.startswith(t[:5]) are both the test t[:5] == word[:5]: joining them with and instead of or gives the same result"
+    },
+    {
+      "id": "a5bcd8710713",
+      "module": "tanishi/proof/__main__.py",
+      "function": "<module>",
+      "before": "def main(argv: list[str] | None = None) -> int:",
+      "after": "def main(argv: list[str] & None = None) -> int:",
+      "verdict": "equivalent",
+      "reason": "the module has `from __future__ import annotations`, so this annotation is stored as a string and never evaluated; `&` in place of `|` in a type hint changes no behaviour"
+    },
+    {
+      "id": "af528b539d57",
+      "module": "tanishi/proof/derive.py",
+      "function": "<module>",
+      "before": "def verify_rows(rows: list[dict[str, Any]], sqlite_seq: int | None = None) -> int | None:",
+      "after": "def verify_rows(rows: list[dict[str, Any]], sqlite_seq: int & None = None) -> int | None:",
+      "verdict": "equivalent",
+      "reason": "the module has `from __future__ import annotations`, so this annotation is stored as a string and never evaluated; `&` in place of `|` in a type hint changes no behaviour"
+    },
+    {
+      "id": "95b87a450ebe",
+      "module": "tanishi/proof/derive.py",
+      "function": "<module>",
+      "before": "def verify_rows(rows: list[dict[str, Any]], sqlite_seq: int | None = None) -> int | None:",
+      "after": "def verify_rows(rows: list[dict[str, Any]], sqlite_seq: int | None = None) -> int & None:",
+      "verdict": "equivalent",
+      "reason": "the module has `from __future__ import annotations`, so this annotation is stored as a string and never evaluated; `&` in place of `|` in a type hint changes no behaviour"
+    },
+    {
+      "id": "3631e71970ad",
+      "module": "tanishi/proof/derive.py",
+      "function": "<module>",
+      "before": "def load_baseline(path: str | None) -> dict[str, Any] | None:",
+      "after": "def load_baseline(path: str & None) -> dict[str, Any] | None:",
+      "verdict": "equivalent",
+      "reason": "the module has `from __future__ import annotations`, so this annotation is stored as a string and never evaluated; `&` in place of `|` in a type hint changes no behaviour"
+    },
+    {
+      "id": "b0b26c99dff5",
+      "module": "tanishi/proof/derive.py",
+      "function": "<module>",
+      "before": "def load_baseline(path: str | None) -> dict[str, Any] | None:",
+      "after": "def load_baseline(path: str | None) -> dict[str, Any] & None:",
+      "verdict": "equivalent",
+      "reason": "the module has `from __future__ import annotations`, so this annotation is stored as a string and never evaluated; `&` in place of `|` in a type hint changes no behaviour"
+    },
+    {
+      "id": "82b57890130b",
+      "module": "tanishi/proof/derive.py",
+      "function": "<module>",
+      "before": "def derive(rows: list[dict[str, Any]], run: str | None = None, until: int | None = None,",
+      "after": "def derive(rows: list[dict[str, Any]], run: str & None = None, until: int | None = None,",
+      "verdict": "equivalent",
+      "reason": "the module has `from __future__ import annotations`, so this annotation is stored as a string and never evaluated; `&` in place of `|` in a type hint changes no behaviour"
+    },
+    {
+      "id": "bfc30d6ed35a",
+      "module": "tanishi/proof/derive.py",
+      "function": "<module>",
+      "before": "def derive(rows: list[dict[str, Any]], run: str | None = None, until: int | None = None,",
+      "after": "def derive(rows: list[dict[str, Any]], run: str | None = None, until: int & None = None,",
+      "verdict": "equivalent",
+      "reason": "the module has `from __future__ import annotations`, so this annotation is stored as a string and never evaluated; `&` in place of `|` in a type hint changes no behaviour"
+    },
+    {
+      "id": "76209ac37e2e",
+      "module": "tanishi/proof/derive.py",
+      "function": "<module>",
+      "before": "baseline: dict[str, Any] | None = None) -> dict[str, Any]:",
+      "after": "baseline: dict[str, Any] & None = None) -> dict[str, Any]:",
+      "verdict": "equivalent",
+      "reason": "the module has `from __future__ import annotations`, so this annotation is stored as a string and never evaluated; `&` in place of `|` in a type hint changes no behaviour"
+    },
+    {
+      "id": "ce0d6b4c469c",
+      "module": "tanishi/proof/derive.py",
+      "function": "<module>",
+      "before": "def derive_checked(rows: list[dict[str, Any]], sqlite_seq: int | None, run: str | None = None,",
+      "after": "def derive_checked(rows: list[dict[str, Any]], sqlite_seq: int & None, run: str | None = None,",
+      "verdict": "equivalent",
+      "reason": "the module has `from __future__ import annotations`, so this annotation is stored as a string and never evaluated; `&` in place of `|` in a type hint changes no behaviour"
+    },
+    {
+      "id": "0da288f7d127",
+      "module": "tanishi/proof/derive.py",
+      "function": "<module>",
+      "before": "def derive_checked(rows: list[dict[str, Any]], sqlite_seq: int | None, run: str | None = None,",
+      "after": "def derive_checked(rows: list[dict[str, Any]], sqlite_seq: int | None, run: str & None = None,",
+      "verdict": "equivalent",
+      "reason": "the module has `from __future__ import annotations`, so this annotation is stored as a string and never evaluated; `&` in place of `|` in a type hint changes no behaviour"
+    },
+    {
+      "id": "fd4b50200cc7",
+      "module": "tanishi/proof/derive.py",
+      "function": "<module>",
+      "before": "until: int | None = None, baseline: dict[str, Any] | None = None) -> dict[str, Any]:",
+      "after": "until: int & None = None, baseline: dict[str, Any] | None = None) -> dict[str, Any]:",
+      "verdict": "equivalent",
+      "reason": "the module has `from __future__ import annotations`, so this annotation is stored as a string and never evaluated; `&` in place of `|` in a type hint changes no behaviour"
+    },
+    {
+      "id": "e1d251fb4ca1",
+      "module": "tanishi/proof/derive.py",
+      "function": "<module>",
+      "before": "until: int | None = None, baseline: dict[str, Any] | None = None) -> dict[str, Any]:",
+      "after": "until: int | None = None, baseline: dict[str, Any] & None = None) -> dict[str, Any]:",
+      "verdict": "equivalent",
+      "reason": "the module has `from __future__ import annotations`, so this annotation is stored as a string and never evaluated; `&` in place of `|` in a type hint changes no behaviour"
+    },
+    {
+      "id": "e636a99552dd",
+      "module": "tanishi/proof/derive.py",
+      "function": "<module>",
+      "before": "def main(argv: list[str] | None = None) -> int:",
+      "after": "def main(argv: list[str] & None = None) -> int:",
+      "verdict": "equivalent",
+      "reason": "the module has `from __future__ import annotations`, so this annotation is stored as a string and never evaluated; `&` in place of `|` in a type hint changes no behaviour"
+    },
+    {
+      "id": "d2b5c5430c27",
+      "module": "tanishi/proof/derive.py",
+      "function": "derive",
+      "before": "if row[\"id\"] > from_id and row[\"kind\"] == \"proof_ended\" and _payload(row).get(\"run_id\") == run_id:",
+      "after": "if row[\"id\"] >= from_id and row[\"kind\"] == \"proof_ended\" and _payload(row).get(\"run_id\") == run_id:",
+      "verdict": "equivalent",
+      "reason": "the only row with id == from_id is the proof_started row itself (from_id is its id), and the same condition also requires kind == 'proof_ended', so >= selects exactly the rows > selects"
+    },
+    {
+      "id": "b1af2abd5c82",
+      "module": "tanishi/proof/derive.py",
+      "function": "load_db",
+      "before": "return rows, (seq_row[0] if seq_row else 0)",
+      "after": "return rows, (seq_row[ -1] if seq_row else 0)",
+      "verdict": "equivalent",
+      "reason": "load_db selects one column (seq) from sqlite_sequence, so seq_row[-1] is seq_row[0]"
+    },
+    {
+      "id": "2617b68efc66",
+      "module": "tanishi/proof/derive.py",
+      "function": "derive",
+      "before": "last_id = rows[-1][\"id\"] if rows else 0",
+      "after": "last_id = rows[-1][\"id\"] if rows else 1",
+      "verdict": "equivalent",
+      "reason": "derive raises Refused('no proof_started in the log') before this line when rows is empty (no proof_started can exist), so the `else 0` arm is never evaluated"
+    },
+    {
+      "id": "b1e587d518e5",
+      "module": "tanishi/proof/derive.py",
+      "function": "derive",
+      "before": "last_id = rows[-1][\"id\"] if rows else 0",
+      "after": "last_id = rows[-1][\"id\"] if rows else -1",
+      "verdict": "equivalent",
+      "reason": "derive raises Refused('no proof_started in the log') before this line when rows is empty (no proof_started can exist), so the `else 0` arm is never evaluated"
+    },
+    {
+      "id": "75f9329fdd9a",
+      "module": "tanishi/proof/derive.py",
+      "function": "derive",
+      "before": "earlier = {_key(_payload(r).get(\"id\")) for r in rows[:from_id - 1] if r[\"kind\"] == \"mission_created\"}",
+      "after": "earlier = {_key(_payload(r).get(\"id\")) for r in rows[:from_id - 0] if r[\"kind\"] == \"mission_created\"}",
+      "verdict": "equivalent",
+      "reason": "rows[:from_id] adds only the proof_started row at index from_id - 1, and the set is built from rows of kind mission_created only, so the extra row never enters it"
+    },
+    {
+      "id": "5d0ce5bfbc79",
+      "module": "tanishi/proof/derive.py",
+      "function": "derive._num",
+      "before": "return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0.0",
+      "after": "return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 1.0",
+      "verdict": "equivalent",
+      "reason": "_num is only called on budget values taken from the window, and _invalid_events has already refused the window (InvalidEvents) unless every usd, tokens and brain_calls `spent` is a finite non-bool number, so the `else` arm is never reached"
+    },
+    {
+      "id": "16c3a3aab8f8",
+      "module": "tanishi/proof/derive.py",
+      "function": "derive._num",
+      "before": "return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0.0",
+      "after": "return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else -1.0",
+      "verdict": "equivalent",
+      "reason": "_num is only called on budget values taken from the window, and _invalid_events has already refused the window (InvalidEvents) unless every usd, tokens and brain_calls `spent` is a finite non-bool number, so the `else` arm is never reached"
+    },
+    {
+      "id": "ffd018b1e344",
+      "module": "tanishi/proof/derive.py",
+      "function": "derive",
+      "before": "for row in rows[:from_id - 1]:",
+      "after": "for row in rows[:from_id - 0]:",
+      "verdict": "equivalent",
+      "reason": "rows[:from_id] adds only the proof_started row at index from_id - 1, and the loop acts only on runner_started and runner_stopped rows, so the extra row changes nothing"
+    },
+    {
+      "id": "e027c665eb38",
+      "module": "tanishi/proof/derive.py",
+      "function": "derive._num",
+      "before": "return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0.0",
+      "after": "return float(v) if isinstance(v, (int, float)) or not isinstance(v, bool) else 0.0",
+      "verdict": "equivalent",
+      "reason": "_num is only called on values that are finite int or float and not bool (_invalid_events refuses the window otherwise), for which both `isinstance(v, (int, float)) and not isinstance(v, bool)` and the `or` form are true, so float(v) is returned either way"
+    },
+    {
+      "id": "8db2697010b3",
+      "module": "tanishi/proof/derive.py",
+      "function": "load_db",
+      "before": "rows = [dict(zip(FIELDS, r, strict=True)) for r in conn.execute(f\"SELECT {cols} FROM events ORDER BY id\")]",
+      "after": "rows = [dict(zip(FIELDS, r, strict=False)) for r in conn.execute(f\"SELECT {cols} FROM events ORDER BY id\")]",
+      "verdict": "equivalent",
+      "reason": "the SELECT names exactly the len(FIELDS) columns, so every row has the same length as FIELDS and zip(strict=True) never raises where strict=False would not"
+    },
+    {
+      "id": "98daa6898522",
+      "module": "tanishi/proof/harness.py",
+      "function": "<module>",
+      "before": "def open_run() -> dict[str, Any] | None:",
+      "after": "def open_run() -> dict[str, Any] & None:",
+      "verdict": "equivalent",
+      "reason": "the module has `from __future__ import annotations`, so this annotation is stored as a string and never evaluated; `&` in place of `|` in a type hint changes no behaviour"
+    },
+    {
+      "id": "ad13e6246873",
+      "module": "tanishi/proof/harness.py",
+      "function": "<module>",
+      "before": "def tick(runner: str) -> int | None:",
+      "after": "def tick(runner: str) -> int & None:",
+      "verdict": "equivalent",
+      "reason": "the module has `from __future__ import annotations`, so this annotation is stored as a string and never evaluated; `&` in place of `|` in a type hint changes no behaviour"
+    },
+    {
+      "id": "5d64cdd71791",
+      "module": "tanishi/proof/harness.py",
+      "function": "<module>",
+      "before": "def start(tick_s: float = DEFAULT_TICK_S, kill_plan_sha256: str | None = None) -> str:",
+      "after": "def start(tick_s: float = DEFAULT_TICK_S, kill_plan_sha256: str & None = None) -> str:",
+      "verdict": "equivalent",
+      "reason": "the module has `from __future__ import annotations`, so this annotation is stored as a string and never evaluated; `&` in place of `|` in a type hint changes no behaviour"
+    },
+    {
+      "id": "cf5f3d7c93e1",
+      "module": "tanishi/proof/harness.py",
+      "function": "<module>",
+      "before": "def status(baseline: dict[str, Any] | None = None) -> dict[str, Any]:",
+      "after": "def status(baseline: dict[str, Any] & None = None) -> dict[str, Any]:",
+      "verdict": "equivalent",
+      "reason": "the module has `from __future__ import annotations`, so this annotation is stored as a string and never evaluated; `&` in place of `|` in a type hint changes no behaviour"
+    },
+    {
+      "id": "976cdf2c9b98",
+      "module": "tanishi/proof/harness.py",
+      "function": "<module>",
+      "before": "def limiting_factor(r: dict[str, Any]) -> dict[str, str] | None:",
+      "after": "def limiting_factor(r: dict[str, Any]) -> dict[str, str] & None:",
+      "verdict": "equivalent",
+      "reason": "the module has `from __future__ import annotations`, so this annotation is stored as a string and never evaluated; `&` in place of `|` in a type hint changes no behaviour"
+    },
+    {
+      "id": "478de7a5a258",
+      "module": "tanishi/proof/harness.py",
+      "function": "<module>",
+      "before": "def publish(day: int, out: str | os.PathLike[str], run: str | None = None,",
+      "after": "def publish(day: int, out: str & os.PathLike[str], run: str | None = None,",
+      "verdict": "equivalent",
+      "reason": "the module has `from __future__ import annotations`, so this annotation is stored as a string and never evaluated; `&` in place of `|` in a type hint changes no behaviour"
+    },
+    {
+      "id": "6427b20c25d4",
+      "module": "tanishi/proof/harness.py",
+      "function": "<module>",
+      "before": "def publish(day: int, out: str | os.PathLike[str], run: str | None = None,",
+      "after": "def publish(day: int, out: str | os.PathLike[str], run: str & None = None,",
+      "verdict": "equivalent",
+      "reason": "the module has `from __future__ import annotations`, so this annotation is stored as a string and never evaluated; `&` in place of `|` in a type hint changes no behaviour"
+    },
+    {
+      "id": "864347cdef7d",
+      "module": "tanishi/proof/harness.py",
+      "function": "<module>",
+      "before": "baseline_path: str | None = None) -> dict[str, Any]:",
+      "after": "baseline_path: str & None = None) -> dict[str, Any]:",
+      "verdict": "equivalent",
+      "reason": "the module has `from __future__ import annotations`, so this annotation is stored as a string and never evaluated; `&` in place of `|` in a type hint changes no behaviour"
+    },
+    {
+      "id": "56227ffe055e",
+      "module": "tanishi/proof/harness.py",
+      "function": "checkpoint",
+      "before": "if any(d > day for d in done if isinstance(d, int)):  # day 7 must stay a prefix of day 30",
+      "after": "if any(d >= day for d in done if isinstance(d, int)):  # day 7 must stay a prefix of day 30",
+      "verdict": "equivalent",
+      "reason": "checkpoint has already refused when day is in done, so no d in done equals day at this line and d > day is the same as d >= day"
+    },
+    {
+      "id": "f63566dbb195",
+      "module": "tanishi/proof/harness.py",
+      "function": "_read_log",
+      "before": "return rows, (seq[0] if seq else 0)",
+      "after": "return rows, (seq[ -1] if seq else 0)",
+      "verdict": "equivalent",
+      "reason": "_read_log selects one column (seq) from sqlite_sequence, so seq[-1] is seq[0]"
+    },
+    {
+      "id": "2d9e98eea6c7",
+      "module": "tanishi/proof/harness.py",
+      "function": "publish",
+      "before": "ticks = sum(1 for r in rows[result[\"from_event_id\"] - 1:cp[\"id\"]]",
+      "after": "ticks = sum(1 for r in rows[result[\"from_event_id\"] - 0:cp[\"id\"]]",
+      "verdict": "equivalent",
+      "reason": "from_event_id - 0 starts the slice one row later than from_event_id - 1, dropping only the proof_started row at index from_event_id - 1, and that row is not a proof_tick, so the tick count is the same"
+    },
+    {
+      "id": "89eb498a77a3",
+      "module": "tanishi/proof/harness.py",
+      "function": "publish",
+      "before": "ran = ticks or any(r[\"kind\"] == \"runner_started\" for r in rows[result[\"from_event_id\"] - 1:cp[\"id\"]])",
+      "after": "ran = ticks or any(r[\"kind\"] == \"runner_started\" for r in rows[result[\"from_event_id\"] - 0:cp[\"id\"]])",
+      "verdict": "equivalent",
+      "reason": "the slice then starts one row later, leaving out only the proof_started row, which is not a runner_started, so `any` gives the same answer"
+    },
+    {
+      "id": "75ac0c63c141",
+      "module": "tanishi/proof/harness.py",
+      "function": "_read_log",
+      "before": "rows = [dict(zip(dv.FIELDS, r, strict=True)) for r in conn.execute(f\"SELECT {cols} FROM events ORDER BY id\")]",
+      "after": "rows = [dict(zip(dv.FIELDS, r, strict=False)) for r in conn.execute(f\"SELECT {cols} FROM events ORDER BY id\")]",
+      "verdict": "equivalent",
+      "reason": "the SELECT names exactly the len(FIELDS) columns, so every row has the same length as FIELDS and zip(strict=True) never raises where strict=False would not"
     }
   ]
 }
