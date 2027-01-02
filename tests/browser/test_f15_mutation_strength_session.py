@@ -538,7 +538,8 @@ class Route:
         self.fulfilled.append(kw)
 
 
-def _route_of(s, url, chain=(Resp(),), nav=False, page="main"):
+def _route_of(s, url, chain=None, nav=False, page="main"):
+    chain = chain or (Resp(),)
     return Route(Req(url, s._page if page == "main" else page, nav), chain)
 
 
