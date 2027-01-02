@@ -218,13 +218,14 @@
     "F16": {
       "source": "dir",
       "path": "/Users/jmishra/Personal/tanishi-heldout/F16",
-      "tree_sha256": "c1345efe5e97703f149e254160fb1ec13cbc1b8e783061273bfd90794af122e1",
+      "tree_sha256": "0245c888fe18f93b9ee650c5febc50f523bd82de8cc8cc310039306d8fdf280f",
       "files": {
         "manifest.json": "c39e045b7a9bf9d7ab5ebc5574637ba04cd9c0bc87ecd8da30dd8a4b5c25b882",
         "objectives.json": "5352566856b64604caa7aa6ef75a76d66c21793b641d0cd71701de2bc32d1bd3",
+        "r2.json": "bec4a7b506402277e34d7454eb7cc31cc6f321d8edcd01de82bc363af71c152d",
         "scenarios.json": "b38d587e9ac46e4b60d70315216007bbe3759c329ad3276015914c1998d9ded9"
       },
-      "note": "Held out: builders never read this folder. tree_sha256 is sha256 of the lines '<sha256>  <relative path>\\n' for every file, sorted by path, __pycache__ excluded. Plan shapes for the scripted brain and objectives for the real-brain run. Shape: docs/contracts/F16.md."
+      "note": "Held out: builders never read this folder. tree_sha256 is sha256 of the lines '<sha256>  <relative path>\\n' for every file, sorted by path, __pycache__ excluded. Plan shapes for the scripted brain (r2.json: the F16 breaker's breaks) and objectives for the real-brain run. Shape: docs/contracts/F16.md."
     },
     "F17": {
       "source": "dir",
