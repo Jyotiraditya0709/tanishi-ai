@@ -816,6 +816,14 @@ class Runner:
             res = lookup_dict(self.adapters.get(step.capability), step.idem_key)
         status = res["status"]
         self._point("after_lookup", step)
+        if status == "done" and self._contracted(step.capability):
+            self._recheck(step, ("unknown", "intent"))  # a stale runner makes no call, not even a verify
+            proof = self._verify_after_lookup(step)
+            if proof is not None:  # the contract's own verify inspected the service: that is the proof
+                ver = proof
+                output = {"lookup": "done", "evidence": safe_json(proof.evidence)}
+                self._commit_done(step, output, ver, ("unknown", "intent"), resolved="done")
+                return
         if status == "done":
             output = safe_json(res.get("output")) if isinstance(res.get("output"), dict) else {"value": safe_json(res.get("output"))}
             ver = l3.Verification(ok=True, checked="lookup by idempotency key",
@@ -835,6 +843,23 @@ class Runner:
                 if m["state"] in ("pending", "running"):
                     self._mission_state(step.mission_id, m["state"], "paused", pause_code="owner_needed",
                                         reason=f"step {step.seq} ({step.capability}) may have happened and cannot be checked")
+
+    def _verify_after_lookup(self, step: Step) -> l3.Verification | None:
+        """Run the contract's verify on the state the lookup says exists. None when it cannot or does not say ok."""
+        entry = self._entry_of(step.capability)
+        if entry is None or entry.verify is None:
+            return None
+        try:
+            from tanishi.tools.registry import ToolResult
+            res = ToolResult(success=True, output="", tool_name=step.capability)
+            raw = entry.verify(dict(step.input), None, res)
+            if inspect.isawaitable(raw):
+                raw = self._loop.run_until_complete(raw)
+            ver = _verification(raw, l3.now_iso())
+        except Exception as exc:  # noqa: BLE001 - the lookup already answered: keep its answer without a proof
+            logger.warning("verify after lookup failed: %s", type(exc).__name__)
+            return None
+        return ver if ver.ok else None
 
     def _commit_done(self, step: Step, output: dict[str, Any], ver: l3.Verification, states: tuple[str, ...],
                      resolved: str | None = None) -> None:
