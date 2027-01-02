@@ -156,44 +156,59 @@ def _verdict(effect):
     return Verdict(True, effect, 0.01, 0.05, 5, 5, "a real gain")
 
 
-def _landing(tmp_path, effect=0.2):
-    repo = _make_repo(tmp_path / "repo", FILES)
+def _landing(monkeypatch, effect=0.2, summary="raise it"):
+    """_land with git stood in for: what it would commit is captured, so the test is instant."""
+    seen = {}
+
+    def fake_land(repo, parent, changes, extra_files, branch, message):
+        seen.update(repo=repo, parent=parent, changes=changes, extra=extra_files, branch=branch, message=message)
+        return "c0ffee"
+
+    monkeypatch.setattr(R.git_land, "land", fake_land)
     obj = _bare()
-    obj.repo = repo
+    obj.repo = Path("/nowhere/repo")
     run = R._Run(run_id="loop-land-1", failure=dict(FAILURE))
-    run.parent, run.candidate_sha, run.summary, run.cost = git(repo, "rev-parse", "HEAD"), "d" * 64, "raise it", 0.5
+    run.parent, run.candidate_sha, run.summary, run.cost = "p" * 40, "d" * 64, summary, 0.5
     run.analysis = {"diagnosis": "d", "hypothesis": "h", "predicted_gain": 0.1}
     change = W.Change("app/core.py", "edit", W.Entry(W.MODE_FILE, b"LEVEL = 2\n"))
-    sealed = Verdict(False, -0.0, 0.02, 0.05, 5, 5, "no drop")
-    return repo, obj, run, (lambda: obj._land(run, [change], "accepted: ok", _verdict(effect), _verdict(effect), sealed,
-                                              0.3))
+    sealed = Verdict(False, -0.3, 0.02, 0.05, 5, 5, "no drop")
+    return seen, run, (lambda: obj._land(run, [change], "accepted: ok", _verdict(effect), _verdict(effect), sealed, 0.3))
 
 
-def _commit_title(tmp_path, summary):
-    repo, _, run, land = _landing(tmp_path)
-    run.summary = summary
+def _commit_title(monkeypatch, summary):
+    seen, _, land = _landing(monkeypatch, summary=summary)
     land()
-    return git(repo, "log", "-1", "--format=%s", run.commit)
+    return seen["message"].splitlines()[0]
 
 
-def test_the_committed_evidence_is_two_space_indented_sorted_json(tmp_path):
-    repo, _, run, land = _landing(tmp_path)
+def test_the_committed_evidence_is_two_space_indented_sorted_json(monkeypatch):
+    seen, run, land = _landing(monkeypatch)
     land()
-    assert run.branch == "loop/loop-land-1" and run.evidence_path == "build/loop/loop-land-1.json"
-    text = git(repo, "show", f"{run.commit}:{run.evidence_path}")
+    assert (run.branch, run.commit, run.evidence_path) == ("loop/loop-land-1", "c0ffee", "build/loop/loop-land-1.json")
+    assert seen["branch"] == "loop/loop-land-1" and seen["parent"] == "p" * 40
+    assert list(seen["extra"]) == ["build/loop/loop-land-1.json"]
+    text = seen["extra"]["build/loop/loop-land-1.json"].decode()
     data = json.loads(text)
-    assert text == json.dumps(data, indent=2, sort_keys=True)
+    assert text == json.dumps(data, indent=2, sort_keys=True) + "\n"
     assert text.startswith('{\n  "candidate_sha"') and '\n    "' in text
     assert data["human_minutes"] == 0 and data["effect"] == 0.2 and data["tuned_task"]["effect"] == 0.3
+    assert data["tuned_task"] == {"task_id": "p-2", "effect": 0.3, "in_verdict": False}
+    assert data["sealed"]["effect"] == 0.3  # the drop is reported as a positive number
     assert (data["diagnosis"], data["hypothesis"], data["predicted_gain"]) == ("d", "h", 0.1)  # r.analysis is spread in
-    assert git(repo, "rev-parse", run.branch) == run.commit
 
 
-def test_evidence_that_is_not_plain_json_lands_nothing(tmp_path):
-    repo, _, run, land = _landing(tmp_path, effect=float("nan"))
+def test_evidence_that_is_not_plain_json_lands_nothing(monkeypatch):
+    seen, run, land = _landing(monkeypatch, effect=float("nan"))
     with pytest.raises(ValueError):
         land()
-    assert git(repo, "branch", "--list", "loop/*") == "" and run.branch is None
+    assert seen == {} and run.branch is None
+
+
+def test_the_commit_title_is_the_first_summary_line_cut_at_72_characters(monkeypatch):
+    assert _commit_title(monkeypatch, "first line\nsecond line") == "loop: first line"
+    assert _commit_title(monkeypatch, "x" * 100) == "loop: " + "x" * 72
+    assert _commit_title(monkeypatch, "y" * 72) == "loop: " + "y" * 72
+    assert _commit_title(monkeypatch, "") == "loop: candidate"
 
 
 # ---------------------------------------------------------------- _finish: the row every run leaves
@@ -254,7 +269,7 @@ def test_every_ledger_row_holds_the_score_of_the_arm_it_is_labelled_with(tmp_pat
         (ws / "app/core.py").write_text(text)
     obj = _bare()
     obj.seeds, obj.confirm_seeds = [1, 2], [3]
-    obj.practice_tasks = ["p-1", "p:2", "p-2"]
+    obj.practice_tasks, obj.frontier_tasks = ["p-1", "p:2", "p-2"], ["f-1", "p-2"]  # a frontier task named like the tuned one
     seen = []
 
     def scorer(arm, slice_, task, seed, ws):
@@ -281,7 +296,12 @@ def test_every_ledger_row_holds_the_score_of_the_arm_it_is_labelled_with(tmp_pat
     assert by_label == {"loop-score-1/parent@x": {0.5}, "loop-score-1/candidate@y": {0.7},
                         "loop-score-1/parent@x#tuned": {0.5}, "loop-score-1/candidate@y#tuned": {0.7}}
     assert tuned == {"parent": {1: 0.5, 2: 0.5, 3: 0.5}, "candidate": {1: 0.7, 2: 0.7, 3: 0.7}}
-    assert {t for _, _, t in rows} >= {"practice:p:2", "frontier:f-1"}
+    assert {t for _, _, t in rows} >= {"practice:p:2", "frontier:f-1", "frontier:p-2"}
+    tasks_of = {}
+    for label, _, task in rows:
+        tasks_of.setdefault(label, set()).add(task)
+    assert tasks_of["loop-score-1/parent@x#tuned"] == {"practice:p-2"} == tasks_of["loop-score-1/candidate@y#tuned"]
+    assert tasks_of["loop-score-1/parent@x"] == {"practice:p-1", "practice:p:2", "frontier:f-1", "frontier:p-2"}
 
 
 # ---------------------------------------------------------------- refusals that name paths
@@ -387,13 +407,6 @@ def test_a_summary_that_cannot_be_plain_json_is_never_stored(monkeypatch):
     assert summary("loop-nan-run") is None
 
 
-def test_the_commit_title_is_the_first_summary_line_cut_at_72_characters(tmp_path):
-    assert _commit_title(tmp_path / "a", "first line\nsecond line") == "loop: first line"
-    assert _commit_title(tmp_path / "b", "x" * 100) == "loop: " + "x" * 72
-    assert _commit_title(tmp_path / "c", "y" * 72) == "loop: " + "y" * 72
-    assert _commit_title(tmp_path / "d", "") == "loop: candidate"
-
-
 # ---------------------------------------------------------------- _finish: what the summary holds for a change
 
 
@@ -497,3 +510,32 @@ def test_a_confidence_outside_zero_to_one_falls_back_to_the_default(confidence, 
     finally:
         conn.close()
     assert got == stored
+
+
+def test_a_prediction_is_resolved_with_the_measured_gain_when_the_run_ends():
+    from tanishi.core_state import predictions
+
+    obj = _bare()
+    run = R._Run(run_id="loop-pred-1", failure=dict(FAILURE))
+    run.prediction_id = predictions.predict_value("loop:p-2", {"gain": 0.1}, 0.5)
+    run.effect, run.confirm_effect = 0.25, 0.2
+    obj._finish(run, False, "why")
+    conn = open_db()
+    try:
+        ((actual, resolved),) = conn.execute("SELECT actual, resolved_at FROM predictions WHERE id = ?",
+                                             (run.prediction_id,)).fetchall()
+    finally:
+        conn.close()
+    assert json.loads(actual) == {"gain": 0.25, "confirm_gain": 0.2} and resolved is not None
+
+
+def test_a_run_with_no_prediction_resolves_nothing():
+    obj = _bare()
+    run = R._Run(run_id="loop-pred-2", failure=dict(FAILURE))
+    assert run.prediction_id is None
+    obj._finish(run, False, "why")  # must not look for a prediction to resolve
+    conn = open_db()
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM predictions").fetchone() == (0,)
+    finally:
+        conn.close()
