@@ -264,6 +264,13 @@ Rewritten, not appended. Last update: 2027-01-01, Level 3 setup (no agents ran; 
 - D54 (F13): a step's timeout applies to its act; past it the act is an unknown outcome (look up, else pause). Heartbeats
   never keep a hung act alive past its timeout, and run_until_idle(max_wall_s) always returns.
 - D55 (F13): every mission has caps; one created without caps gets the policy's default caps, stored as budgets rows.
+- D56 (2027-01-02, amended): rule 3 for a Level 3 entry built on the moving landing branch uses a synthetic, local-only
+  base commit in the verifier's clone: the entry's head with the entry's own product paths restored to the builder's base.
+  `f09.py --changed <synthetic>..<entry head>` then mutates exactly the entry's product changes (F09_ONLY and --changed
+  cannot be combined).
+- Check correction (F12, 2027-01-02): n22's capability declared no arguments, so F14's call() refused every call as
+  invalid_args before the adapter ran; the examiner fixed the check and documented the contract row (bcdd5c8 on
+  agent/exam/f12-r2). Held-out material unchanged.
 
 ## Incidents
 - 2027-01-02: the F25 builder grepped lines from other entries' checks in build/checks/ (their TANISHI_GUARD=0 settings)
