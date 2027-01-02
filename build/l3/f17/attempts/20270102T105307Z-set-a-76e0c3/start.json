@@ -1,0 +1,18 @@
+{
+ "schema": "tanishi.f17.attempt/v1",
+ "attempt": "20270102T105307Z-set-a-76e0c3",
+ "set": "set-a",
+ "set_tree_sha256": "896a8cc1b8a84be358859c9d9f8673539df7919db18adbe45da447b7c9277d83",
+ "objectives": [
+  "a1",
+  "a2",
+  "a3"
+ ],
+ "brain": "plan",
+ "claude_sha256_16": "366bea1a9845844a",
+ "commit": "aa386ab013062a0e2d26ec74c7247547acc1306c",
+ "started": "2027-01-02T10:53:07.527+00:00",
+ "kill_seed": 4171314662,
+ "budget_s_per_objective": 1500.0,
+ "practice": false
+}
