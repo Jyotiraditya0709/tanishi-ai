@@ -425,7 +425,7 @@
         "F22",
         "F22-r4"
       ],
-      "records_manifest_sha256": null,
+      "records_manifest_sha256": "4a77fd3a6b67dd2e7091e88fdb54dbe8f799ba272fc16e6b9dc2478dbce2efe3",
       "note": "F22 exam r5: the third preregistration and its new synthetic tasks (same design: 3 pilot and 10 full history slots, each 20 practice, 20 hidden and 16 judge-set tasks, 728 task files), new units never used before, new seed_salt; its prereg names both abandoned ones. Committed before any run. Entry F22-r4 (prereg ae906fa98e43) was piloted on 2027-01-02 and passed, but the check deleted its records, so it is abandoned; its tree moved unchanged to /Users/jmishra/Personal/tanishi-heldout/F22-attempt2. records_manifest_sha256 stays null until the real run: then set it to the MANIFEST.json sha256 the check prints (records in tanishi-run-logs/f22-records/<prereg sha12>/), so the kept records can be re-audited. tree_sha256 as in entry F22. Shape: docs/contracts/F22.md."
     }
   }
