@@ -348,10 +348,10 @@ def test_checkpoint_of_another_run_does_not_block_this_one(monkeypatch):
 # ------------------------------------------------------------------------------------------ limiting_factor
 
 def res(**kw):
-    r = dict(reached_10x=False, policy_breaches=0, duplicated_effects=0, lost_confirmed_steps=0,
-             baseline={"verified_missions_per_intervention": 1.0}, missions=5, verified_missions=0,
-             interventions=0, unverified_successes=0, failures=0, unfinished=0,
-             verified_missions_per_intervention=0.0)
+    r = {"reached_10x": False, "policy_breaches": 0, "duplicated_effects": 0, "lost_confirmed_steps": 0,
+             "baseline": {"verified_missions_per_intervention": 1.0}, "missions": 5, "verified_missions": 0,
+             "interventions": 0, "unverified_successes": 0, "failures": 0, "unfinished": 0,
+             "verified_missions_per_intervention": 0.0}
     r.update(kw)
     return r
 
@@ -427,15 +427,15 @@ def test_limiting_factor_with_nothing_to_blame_falls_back_to_the_verified_count(
 # ------------------------------------------------------------------------------------------ report.md
 
 def rep(**kw):
-    r = dict(day=7, run_id="RUN", from_event_id=2, until_event_id=99, started_at="S", until_at="U",
-             window_s=7 * DAY, until_hash="HASH", events_file="events.jsonl", events_sha256="SHA",
-             baseline={"verified_missions": 1, "interventions": 1}, missions=3,
-             missions_by_origin={"owner": 2, "proposal": 1}, verified_missions=1, failures=0,
-             unverified_successes=1, unfinished=1, interventions=2,
-             interventions_by_kind={"message": 2}, verified_missions_per_intervention=0.5, multiple=2.5,
-             revoked_skills=1, promotions=2, rollbacks=3, cost={"usd": 1.5}, uptime_s=12.4, sleeps=4,
-             planned_sleeps=5, planned_restarts=6, clean_stops=7, unclean_stops=8, policy_breaches=9,
-             duplicated_effects=10, lost_confirmed_steps=11, reached_10x=False, limiting_factor=None)
+    r = {"day": 7, "run_id": "RUN", "from_event_id": 2, "until_event_id": 99, "started_at": "S", "until_at": "U",
+             "window_s": 7 * DAY, "until_hash": "HASH", "events_file": "events.jsonl", "events_sha256": "SHA",
+             "baseline": {"verified_missions": 1, "interventions": 1}, "missions": 3,
+             "missions_by_origin": {"owner": 2, "proposal": 1}, "verified_missions": 1, "failures": 0,
+             "unverified_successes": 1, "unfinished": 1, "interventions": 2,
+             "interventions_by_kind": {"message": 2}, "verified_missions_per_intervention": 0.5, "multiple": 2.5,
+             "revoked_skills": 1, "promotions": 2, "rollbacks": 3, "cost": {"usd": 1.5}, "uptime_s": 12.4, "sleeps": 4,
+             "planned_sleeps": 5, "planned_restarts": 6, "clean_stops": 7, "unclean_stops": 8, "policy_breaches": 9,
+             "duplicated_effects": 10, "lost_confirmed_steps": 11, "reached_10x": False, "limiting_factor": None}
     r["pass"] = False
     r.update(kw)
     return r
