@@ -1017,6 +1017,222 @@
       "after": "scored.sort(key=lambda s: (-s[0], s[ 0]))",
       "verdict": "equivalent",
       "reason": "scored is built in increasing document index and list.sort is stable, so documents with an equal score stay in index order whatever the second key is; the key (-score, score) orders exactly as (-score, index)"
+    },
+    {
+      "id": "2b0e48d7f602",
+      "module": "tanishi/core_state/db.py",
+      "function": "apply_durable",
+      "before": "sync, full = conn.execute(\"PRAGMA synchronous\").fetchone()[0], conn.execute(\"PRAGMA fullfsync\").fetchone()[0]",
+      "after": "sync, full = conn.execute(\"PRAGMA synchronous\").fetchone()[0], conn.execute(\"PRAGMA fullfsync\").fetchone()[ -1]",
+      "verdict": "equivalent",
+      "reason": "PRAGMA fullfsync returns one column, so fetchone()[0] and fetchone()[-1] are the same value"
+    },
+    {
+      "id": "c6b8520ec3da",
+      "module": "tanishi/core_state/db.py",
+      "function": "apply_durable",
+      "before": "sync, full = conn.execute(\"PRAGMA synchronous\").fetchone()[0], conn.execute(\"PRAGMA fullfsync\").fetchone()[0]",
+      "after": "sync, full = conn.execute(\"PRAGMA synchronous\").fetchone()[ -1], conn.execute(\"PRAGMA fullfsync\").fetchone()[0]",
+      "verdict": "equivalent",
+      "reason": "PRAGMA synchronous returns one column, so fetchone()[0] and fetchone()[-1] are the same value"
+    },
+    {
+      "id": "0b15d7624687",
+      "module": "tanishi/core_state/events.py",
+      "function": "append",
+      "before": "id_ = max(head[0] if head else 0, seq[0] if seq else 0) + 1",
+      "after": "id_ = max(head[0] if head else 0, seq[ -1] if seq else 0) + 1",
+      "verdict": "equivalent",
+      "reason": "SELECT seq FROM sqlite_sequence returns one column, so seq[0] and seq[-1] are the same value"
+    },
+    {
+      "id": "5749e88f3d7d",
+      "module": "tanishi/core_state/events.py",
+      "function": "append",
+      "before": "id_ = max(head[0] if head else 0, seq[0] if seq else 0) + 1",
+      "after": "id_ = max(head[0] if head else -1, seq[0] if seq else 0) + 1",
+      "verdict": "equivalent",
+      "reason": "the default 0 or -1 only matters when the events table is empty; then seq is None too, so the second max() argument is 0 and max(-1, 0) and max(0, 0) are both 0 and the id is 1. When head exists its id is at least 1 and beats either default"
+    },
+    {
+      "id": "dec833e8165c",
+      "module": "tanishi/core_state/events.py",
+      "function": "flush",
+      "before": "if row is not None and row[0] == digest:  # committed (a rolled-back id may be reused by another row)",
+      "after": "if row is not None and row[ -1] == digest:  # committed (a rolled-back id may be reused by another row)",
+      "verdict": "equivalent",
+      "reason": "SELECT hash returns one column, so row[0] and row[-1] are the same value"
+    },
+    {
+      "id": "ef64dbd43c70",
+      "module": "tanishi/core_state/events.py",
+      "function": "append",
+      "before": "id_ = max(head[0] if head else 0, seq[0] if seq else 0) + 1",
+      "after": "id_ = max(head[0] if head else 0, seq[0] if seq else -1) + 1",
+      "verdict": "equivalent",
+      "reason": "seq is None only when no event was ever inserted, and then head is None as well (an event row cannot be deleted), so max(0, -1) + 1 and max(0, 0) + 1 are both 1"
+    },
+    {
+      "id": "00df33a20cb8",
+      "module": "tanishi/missions/runner.py",
+      "function": "Runner._close_hold",
+      "before": "if key not in hold and amount > 0:",
+      "after": "if key not in hold and amount >= 0:",
+      "verdict": "equivalent",
+      "reason": "amount >= 0 also charges an amount of exactly 0, but budget.charge returns at once for any amount that is not above zero, so nothing changes"
+    },
+    {
+      "id": "013ee6577f75",
+      "module": "tanishi/missions/runner.py",
+      "function": "Runner._recover",
+      "before": "step = self._step(rows[0])",
+      "after": "step = self._step(rows[ -1])",
+      "verdict": "equivalent",
+      "reason": "the recovery UPDATE ... WHERE id = (SELECT ... LIMIT 1) RETURNING returns at most one row, so rows[0] and rows[-1] are the same row"
+    },
+    {
+      "id": "11f0a3017c5b",
+      "module": "tanishi/missions/runner.py",
+      "function": "Runner._close_hold",
+      "before": "if key not in hold and amount > 0:",
+      "after": "if key not in hold and amount > -1:",
+      "verdict": "equivalent",
+      "reason": "amount > -1 also charges an amount of exactly 0, but budget.charge returns at once for any amount that is not above zero, so nothing changes"
+    },
+    {
+      "id": "44d2bbc236d5",
+      "module": "tanishi/missions/runner.py",
+      "function": "Runner._movable.ok",
+      "before": "memo[sid] = st == \"ready\" and all(graph[d][0] in (\"done\", \"dropped\") or (graph[d][0] == \"ready\" and ok(d))",
+      "after": "memo[sid] = st == \"ready\" and all(graph[d][0] in (\"done\", \"dropped\") or (graph[d][ 1] == \"ready\" and ok(d))",
+      "verdict": "equivalent",
+      "reason": "graph[d][1] is the dependency list, never the string 'ready', so the clause is always false; it only ever contributed ok(sid) for a step whose ready dependency is itself ok, and that dependency is asked on its own inside any(), so the result of any() is unchanged"
+    },
+    {
+      "id": "4ceacfc7f621",
+      "module": "tanishi/missions/runner.py",
+      "function": "Runner._close_hold",
+      "before": "used = {\"tokens\": est.get(\"tokens\", 0), \"usd\": est.get(\"usd\", 0.0), \"seconds\": est.get(\"seconds\", 0.0),",
+      "after": "used = {\"tokens\": est.get(\"tokens\", 0), \"usd\": est.get(\"usd\", -1.0), \"seconds\": est.get(\"seconds\", 0.0),",
+      "verdict": "equivalent",
+      "reason": "the default only applies when the estimate has no usd; that amount is then never in the hold and is charged only when above zero, and max(-1.0, reported) equals max(0.0, reported) for a reported value of zero or more, so -1.0 and 0.0 behave the same"
+    },
+    {
+      "id": "5139a7040e45",
+      "module": "tanishi/missions/runner.py",
+      "function": "Runner._claim",
+      "before": "step = self._step(rows[0])",
+      "after": "step = self._step(rows[ -1])",
+      "verdict": "equivalent",
+      "reason": "_CLAIM is UPDATE ... WHERE id = (SELECT ... LIMIT 1) RETURNING, which returns at most one row, so rows[0] and rows[-1] are the same row"
+    },
+    {
+      "id": "5c7f81dea2b4",
+      "module": "tanishi/missions/runner.py",
+      "function": "Runner._act",
+      "before": "yes = {\"left\": 1}",
+      "after": "yes = {\"left\": 2}",
+      "verdict": "equivalent",
+      "reason": "approve_once sets yes['left'] to 0 on its first use, so an initial 2 and an initial 1 both allow exactly one approval"
+    },
+    {
+      "id": "5ee12b741399",
+      "module": "tanishi/missions/runner.py",
+      "function": "Runner._close_hold",
+      "before": "if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0:",
+      "after": "if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= -1:",
+      "verdict": "equivalent",
+      "reason": "a reported usage value between -1 and 0 would only be let through as max(used[key], v), and used[key] is never negative, so max(used[key], v) is used[key] either way"
+    },
+    {
+      "id": "6f3176ce6608",
+      "module": "tanishi/missions/runner.py",
+      "function": "Runner._close_hold",
+      "before": "used = {\"tokens\": est.get(\"tokens\", 0), \"usd\": est.get(\"usd\", 0.0), \"seconds\": est.get(\"seconds\", 0.0),",
+      "after": "used = {\"tokens\": est.get(\"tokens\", -1), \"usd\": est.get(\"usd\", 0.0), \"seconds\": est.get(\"seconds\", 0.0),",
+      "verdict": "equivalent",
+      "reason": "the default only applies when the estimate has no tokens; that amount is then never in the hold (a hold key needs an estimate above zero) and is charged only when above zero, and max(-1, reported) equals max(0, reported) for a reported value of zero or more, so -1 and 0 behave the same"
+    },
+    {
+      "id": "756376bd9413",
+      "module": "tanishi/missions/runner.py",
+      "function": "Runner._movable.ok",
+      "before": "memo[sid] = st == \"ready\" and all(graph[d][0] in (\"done\", \"dropped\") or (graph[d][0] == \"ready\" and ok(d))",
+      "after": "memo[sid] = st == \"ready\" and all(graph[d][0] in (\"done\", \"dropped\") or (graph[d][0] != \"ready\" and ok(d))",
+      "verdict": "equivalent",
+      "reason": "ok(d) is true only for a ready step, so 'state != ready and ok(d)' is always false; the original clause adds a true only for a ready step whose ready dependency d is ok, and d is itself a ready step that any() asks about on its own, so the result of any() is the same"
+    },
+    {
+      "id": "7e0dacb2198a",
+      "module": "tanishi/missions/runner.py",
+      "function": "Runner._close_hold",
+      "before": "used = {\"tokens\": est.get(\"tokens\", 0), \"usd\": est.get(\"usd\", 0.0), \"seconds\": est.get(\"seconds\", 0.0),",
+      "after": "used = {\"tokens\": est.get(\"tokens\", 0), \"usd\": est.get(\"usd\", 0.0), \"seconds\": est.get(\"seconds\", -1.0),",
+      "verdict": "equivalent",
+      "reason": "used['seconds'] is immediately replaced by max(used['seconds'], took_s) and took_s is never negative, so max(-1.0, took_s) and max(0.0, took_s) are the same value"
+    },
+    {
+      "id": "98df90887e23",
+      "module": "tanishi/missions/runner.py",
+      "function": "Runner._movable.ok",
+      "before": "memo[sid] = st == \"ready\" and all(graph[d][0] in (\"done\", \"dropped\") or (graph[d][0] == \"ready\" and ok(d))",
+      "after": "memo[sid] = st == \"ready\" and all(graph[d][0] in (\"done\", \"dropped\") or (graph[d][ -1] == \"ready\" and ok(d))",
+      "verdict": "equivalent",
+      "reason": "graph[d][-1] is the dependency list, never the string 'ready', so the clause is always false; it only ever contributed ok(sid) for a step whose ready dependency is itself ok, and that dependency is asked on its own inside any(), so the result of any() is unchanged"
+    },
+    {
+      "id": "a35eabd90673",
+      "module": "tanishi/missions/runner.py",
+      "function": "Runner._close_hold",
+      "before": "\"brain_calls\": est.get(\"brain_calls\", 0)}",
+      "after": "\"brain_calls\": est.get(\"brain_calls\", -1)}",
+      "verdict": "equivalent",
+      "reason": "the default only applies when the estimate has no brain_calls; that amount is then never in the hold and is charged only when above zero, and max(-1, reported) equals max(0, reported) for a reported value of zero or more, so -1 and 0 behave the same"
+    },
+    {
+      "id": "fc8c381f1d11",
+      "module": "tanishi/missions/runner.py",
+      "function": "Runner._close_hold",
+      "before": "if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0:",
+      "after": "if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v > 0:",
+      "verdict": "equivalent",
+      "reason": "a reported usage value of exactly 0 is accepted by >= 0 and only ignored by > 0, but it is used as max(used[key], v) and used[key] is never negative, so max(used[key], 0) is used[key] either way"
+    },
+    {
+      "id": "093769877002",
+      "module": "tanishi/missions/store.py",
+      "function": "connect",
+      "before": "conn.execute(\"PRAGMA synchronous\").fetchone()[0], conn.execute(\"PRAGMA fullfsync\").fetchone()[0])",
+      "after": "conn.execute(\"PRAGMA synchronous\").fetchone()[ -1], conn.execute(\"PRAGMA fullfsync\").fetchone()[0])",
+      "verdict": "equivalent",
+      "reason": "PRAGMA synchronous returns one column, so fetchone()[0] and fetchone()[-1] are the same value"
+    },
+    {
+      "id": "c4855c208d7c",
+      "module": "tanishi/missions/store.py",
+      "function": "connect",
+      "before": "got = (conn.execute(\"PRAGMA journal_mode\").fetchone()[0].lower(),",
+      "after": "got = (conn.execute(\"PRAGMA journal_mode\").fetchone()[ -1].lower(),",
+      "verdict": "equivalent",
+      "reason": "PRAGMA journal_mode returns one column, so fetchone()[0] and fetchone()[-1] are the same value"
+    },
+    {
+      "id": "db649b1afcf9",
+      "module": "tanishi/missions/store.py",
+      "function": "connect",
+      "before": "conn.execute(\"PRAGMA synchronous\").fetchone()[0], conn.execute(\"PRAGMA fullfsync\").fetchone()[0])",
+      "after": "conn.execute(\"PRAGMA synchronous\").fetchone()[0], conn.execute(\"PRAGMA fullfsync\").fetchone()[ -1])",
+      "verdict": "equivalent",
+      "reason": "PRAGMA fullfsync returns one column, so fetchone()[0] and fetchone()[-1] are the same value"
+    },
+    {
+      "id": "0de75524ae74",
+      "module": "tanishi/runner/__main__.py",
+      "function": "main",
+      "before": "return cmd_run(\"--until-idle\" in args[1:])",
+      "after": "return cmd_run(\"--until-idle\" in args[ 0:])",
+      "verdict": "equivalent",
+      "reason": "main reaches this line only when args[0] == 'run', which is never '--until-idle', so '--until-idle' in args[0:] is the same as '--until-idle' in args[1:]"
     }
   ]
 }
