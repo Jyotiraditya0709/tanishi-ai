@@ -1,3 +1,4 @@
+# ruff: noqa: RUF012, S110, BLE001
 """Shared bits for the F12 rule-3 strengthening tests: a temp Core State, a PRAGMA-lying connection, fast fakes.
 
 Nothing here starts a process, sleeps or touches the real ~/.tanishi.
@@ -50,3 +51,146 @@ def rows(path, sql, *args):
         return c.execute(sql, args).fetchall()
     finally:
         c.close()
+
+
+# ---------------------------------------------------------------- the runner world
+
+import asyncio
+import types
+
+import pytest
+
+from tanishi.core_state import db, events
+from tanishi.missions import create_mission, runner
+from tanishi.missions.store import connect
+from tanishi.tools.registry import ToolResult
+
+
+class FakeBeat:
+    """Stands in for the heartbeat worker thread: remembers what the runner told it."""
+
+    made: list = []
+
+    def __init__(self, db_path, lease_ms):
+        self.db_path, self.lease_ms = db_path, lease_ms
+        self.watched, self.cleared, self.closed = [], 0, 0
+        FakeBeat.made.append(self)
+
+    def watch(self, step_id, fence, timeout_s):
+        self.watched.append((step_id, fence, timeout_s))
+
+    def clear(self):
+        self.cleared += 1
+
+    def close(self):
+        self.closed += 1
+
+
+class FakeTool(types.SimpleNamespace):
+    pass
+
+
+class FakeReg:
+    """The least a Runner needs from a ToolRegistry, with a programmable execute()."""
+
+    def __init__(self):
+        self.tools, self.contracts, self.calls = {}, {}, []
+        self.behave = {}
+        self._approval_callback = None
+
+    def add(self, name, handler=None, **attrs):
+        self.tools[name] = types.SimpleNamespace(name=name, handler=handler or (lambda **kw: "x"),
+                                                 requires_approval=attrs.pop("requires_approval", False),
+                                                 timeout_override=attrs.pop("timeout_override", 0), **attrs)
+        return self.tools[name]
+
+    def register(self, tool):
+        self.tools[tool.name] = tool
+
+    async def execute(self, name, tool_input, actor="", session_id=None):
+        self.calls.append((name, dict(tool_input), actor, session_id, self._approval_callback))
+        out = self.behave[name](name, tool_input) if name in self.behave else ToolResult(True, "{}", name)
+        if asyncio.iscoroutine(out):
+            out = await out
+        return out
+
+
+def ok_result(name="t", output="{}"):
+    return ToolResult(success=True, output=output, tool_name=name)
+
+
+def fail_result(error="nope", kind="", name="t"):
+    return ToolResult(success=False, output="", tool_name=name, error=error, failure_kind=kind)
+
+
+class World:
+    def __init__(self, tmp_path):
+        self.tmp = tmp_path
+        self.db_path = str(tmp_path / "w.db")
+        self.runners = []
+
+    def runner(self, registry=None, **kw):
+        kw.setdefault("db_path", self.db_path)
+        r = runner.Runner(registry if registry is not None else FakeReg(), **kw)
+        self.runners.append(r)
+        return r
+
+    def open(self, registry=None, **kw):
+        """A runner with its connection open (no lock, no recovery): enough to call its step methods."""
+        r = self.runner(registry, **kw)
+        r.conn = connect(self.db_path)
+        return r
+
+    def mission(self, steps=None, **kw):
+        return create_mission(kw.pop("objective", "r3"), steps or [{"capability": "c", "input": {"n": 0}}],
+                              **kw)
+
+    def q(self, sql, *args):
+        c = sqlite3.connect(self.db_path)
+        c.row_factory = sqlite3.Row
+        try:
+            return c.execute(sql, args).fetchall()
+        finally:
+            c.close()
+
+    def close(self):
+        for r in self.runners:
+            try:
+                r.close()
+            except Exception:
+                pass
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    monkeypatch.setenv("TANISHI_HOME", str(tmp_path))
+    monkeypatch.setenv("TANISHI_CORE_STATE_DB", str(tmp_path / "w.db"))
+    monkeypatch.setenv("TANISHI_GUARD", "0")
+    monkeypatch.delenv("TANISHI_RUNNER_LEASE_MS", raising=False)
+    monkeypatch.delenv("TANISHI_RUNNER_PAUSE_AT", raising=False)
+    monkeypatch.setattr(db, "_durable", db._durable)
+    monkeypatch.setattr(runner, "require_safe_sqlite", lambda: "3.99.0")
+    monkeypatch.setattr(runner, "HeartbeatWorker", FakeBeat)
+    FakeBeat.made = []
+    events._pending_notify.clear()
+    w = World(tmp_path)
+    yield w
+    w.close()
+
+
+class FakeTime:
+    """A clock the test moves: monotonic() and sleep() for the runner module only."""
+
+    def __init__(self, now=1000.0, limit=200):
+        self.now, self.sleeps, self.limit, self.on_sleep = now, [], limit, None
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        if len(self.sleeps) > self.limit:
+            raise AssertionError("the runner would sleep forever")
+        self.now += seconds
+        if self.on_sleep:
+            self.on_sleep(len(self.sleeps))
