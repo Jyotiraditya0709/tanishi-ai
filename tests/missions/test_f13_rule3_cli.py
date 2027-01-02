@@ -62,7 +62,7 @@ def test_a_command_is_required_and_the_required_options_are():
 def test_start_prints_the_mission_id_and_flushes(monkeypatch, io_):
     out, _, _ = io_()
     seen = []
-    import tanishi.missions.objective as objective
+    from tanishi.missions import objective
 
     def fake_start(path, *, origin, personal):
         seen.append((path, origin, personal))
@@ -80,7 +80,7 @@ def test_start_prints_the_mission_id_and_flushes(monkeypatch, io_):
 @pytest.mark.parametrize("exc", [OSError("no such file"), ValueError("empty objective")])
 def test_start_refuses_a_bad_objective_with_exit_two(monkeypatch, io_, exc):
     out, err, _ = io_()
-    import tanishi.missions.objective as objective
+    from tanishi.missions import objective
 
     def boom(*a, **k):
         raise exc
@@ -92,7 +92,7 @@ def test_start_refuses_a_bad_objective_with_exit_two(monkeypatch, io_, exc):
 
 
 def test_start_lets_an_unexpected_error_through(monkeypatch, io_):
-    import tanishi.missions.objective as objective
+    from tanishi.missions import objective
 
     def boom(*a, **k):
         raise RuntimeError("bug")
@@ -103,7 +103,7 @@ def test_start_lets_an_unexpected_error_through(monkeypatch, io_):
 
 
 def test_run_hands_over_to_the_one_runner_and_returns_its_code(monkeypatch, io_):
-    import tanishi.missions.serve as serve
+    from tanishi.missions import serve
 
     calls = []
     monkeypatch.setattr(serve, "main", lambda *, until_idle: calls.append(until_idle) or 7)
