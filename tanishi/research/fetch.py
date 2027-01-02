@@ -14,6 +14,7 @@ What comes back is text to be read as data. Nothing here interprets it.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -26,6 +27,7 @@ from tanishi.tools.registry import ToolDefinition, ToolFailure, ToolRegistry
 TOOL_NAME = "fetch_webpage"
 DEFAULT_MAX_BYTES = 1_000_000
 TIMEOUT_S = 15.0
+TOTAL_S = 30.0  # the whole fetch, so a page that drips bytes cannot hold the tick lock
 USER_AGENT = "tanishi-research-scout/1 (+reads primary sources; text is data)"
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 
@@ -66,7 +68,7 @@ def _make_handler(allowed: frozenset[tuple[str, str, int]]):
         # One Warden request covers one fetch, so the handler makes exactly one request: no redirect is followed and
         # nothing here raises (the registry would retry a raised error without asking the Warden again).
         try:
-            async with httpx.AsyncClient(timeout=TIMEOUT_S, follow_redirects=False, trust_env=False,
+            async with asyncio.timeout(TOTAL_S), httpx.AsyncClient(timeout=TIMEOUT_S, follow_redirects=False, trust_env=False,
                                          headers={"User-Agent": USER_AGENT}) as client, \
                     client.stream("GET", url) as resp:
                 if 300 <= resp.status_code < 400:
