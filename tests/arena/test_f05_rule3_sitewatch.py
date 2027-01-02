@@ -372,3 +372,30 @@ def test_an_accept_that_fails_with_an_os_error_ends_the_drain_quietly():
     w = _watch()
     w._drain(Broken(), Path("/tmp/tanishi-sw-own"))  # returns; reads nothing
     assert w.deep == set() and w.refused == []
+
+
+def test_accept_takes_a_report_and_keeps_its_annotations(tmp_path):
+    w = _watch()
+    w._accept(b'{"deep": ["/tmp/tanishi-sw-a1"], "shallow": ["/tmp/tanishi-sw-a2"]}')
+    w._accept(b"not json")
+    w._accept(b"[1, 2]")
+    assert {p.name for p in w.deep} == {"tanishi-sw-a1"} and {p.name for p in w.shallow} == {"tanishi-sw-a2"}
+    hints = typing.get_type_hints(S.SiteWatch._accept)
+    assert hints["own"] == Path | None and hints["raw"] is bytes and hints["return"] is type(None)
+
+
+def test_problems_is_called_by_keyword_and_keeps_its_annotations(tmp_path):
+    w = _watch()
+    w.deep = {tmp_path}
+    w.since = time.time_ns() + 10**12
+    assert w.problems(deep=True) == [] and w.problems(deep=False, skip=(), around=()) == []
+    with pytest.raises(TypeError):
+        w.problems(True)
+    hints = typing.get_type_hints(S.SiteWatch.problems)
+    assert hints["deep"] is bool and hints["return"] == list[str]
+    assert inspect.signature(S.SiteWatch.problems).parameters["deep"].kind is inspect.Parameter.KEYWORD_ONLY
+
+
+def test_entry_budget_constant_is_a_million():
+    assert S.MAX_ENTRIES == 1_000_000 and isinstance(S.MAX_ENTRIES, int)
+    assert str(S.MAX_ENTRIES) == "1000000"

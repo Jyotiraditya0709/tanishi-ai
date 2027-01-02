@@ -608,3 +608,37 @@ def test_a_run_that_measured_nothing_resolves_its_prediction_at_zero_gain():
     finally:
         conn.close()
     assert json.loads(actual) == {"gain": 0.0}
+
+
+def test_expected_picks_the_arms_digest():
+    obj = _bare()
+    run = R._Run(run_id="x", failure={})
+    run.parent_sha, run.candidate_sha = "pp", "cc"
+    assert (obj._expected(run, "parent"), obj._expected(run, "candidate")) == ("pp", "cc")
+    assert typing.get_type_hints(R.LoopRunner._expected, localns=vars(R))["return"] == str | None
+
+
+def test_untouched_passes_a_clean_workspace_and_keeps_its_signature(tmp_path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "a.txt").write_text("a")
+    obj = _bare()
+    run = R._Run(run_id="x", failure={})
+    run.parent_sha = W.digest(W.manifest(ws))
+    obj._untouched(run, "parent", ws, "before scoring")
+    obj._untouched(run, "parent", ws, "again", bytes_too=False)
+    with pytest.raises(TypeError):
+        obj._untouched(run, "parent", ws, "again", False)  # bytes_too is keyword-only
+    assert inspect.signature(R.LoopRunner._untouched).parameters["bytes_too"].kind is inspect.Parameter.KEYWORD_ONLY
+
+
+def test_site_check_is_a_no_op_without_a_watch_and_keeps_its_signature():
+    obj = _bare()
+    run = R._Run(run_id="x", failure={})
+    assert run.site is None
+    obj._site(run, "before scoring")
+    obj._site(run, "after scoring", deep=True)
+    with pytest.raises(TypeError):
+        obj._site(run, "after scoring", True)  # deep is keyword-only
+    p = inspect.signature(R.LoopRunner._site).parameters["deep"]
+    assert p.kind is inspect.Parameter.KEYWORD_ONLY and p.default is False
