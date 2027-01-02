@@ -272,7 +272,7 @@
       "spec": "A fixed workload of recorded missions with a quality bar. Against the F17 baseline: 50% lower median latency, 30% lower cost per verified mission, 2 to 3 times the throughput, with no drop in verified success beyond the measured noise. Each technique is measured alone before it is combined. Any target not met is closed with the measured ceiling and what causes it.",
       "check": "python build/checks/run.py F24",
       "passes": false,
-      "status": "open",
+      "status": "built",
       "owner_needed": null,
       "milestone": "M4",
       "after": [
