@@ -31,6 +31,7 @@ logger = logging.getLogger(__name__)
 MAX_BRAIN_CALLS = 24  # per mission, wasted cheap calls included: a brain that loops is stopped
 MAX_STALLS = 2  # replies with no action that do not say done
 PLAN_LIMIT_WAITS = (30.0, 120.0, 300.0)  # a plan limit pauses the mission; it is not a failed attempt
+MAX_CALL_RETRIES = 2  # a call that ran and failed (D50: a known failed outcome) is asked again, at most this often
 
 
 @dataclass
@@ -130,7 +131,12 @@ class Runner:
         return json.dumps(offered, sort_keys=True)
 
     async def _ask(self, run: MissionRun, prompt: str, schema: dict, model: str) -> BrainCall | None:
-        for wait in (*PLAN_LIMIT_WAITS, None):
+        waits = [*PLAN_LIMIT_WAITS, None]
+        retries = 0
+        i = 0
+        while i < len(waits):
+            wait = waits[i]
+            i += 1
             try:
                 structured, usage, t0, t1 = await self.brain.ask(prompts.SYSTEM, prompt, schema, model=model)
             except FailedCall as f:  # it ran and used tokens: it has a row and a cost like any other call
@@ -144,6 +150,10 @@ class Runner:
                         run.paused, run.error = True, f"plan limit: {str(e)[:200]}"
                         return None
                     await asyncio.sleep(wait)
+                    continue
+                if retries < MAX_CALL_RETRIES:  # it has its row and its cost; the next call is a fresh one
+                    retries += 1
+                    i -= 1  # a retry does not use up a plan-limit wait
                     continue
                 run.error = f"brain error: {str(e)[-300:]}"
                 return None
@@ -248,7 +258,7 @@ class Runner:
     async def run_mission(self, m: Mission) -> MissionRun:
         run = MissionRun(m)
         ctx = prompts.MissionContext(m.objective)
-        schema = prompts.schema_for(self.cfg, list(m.tools))
+        schema = prompts.schema_for(self.cfg, list(m.tools))  # the same bytes on every call: a new schema breaks the cache
         caps = self._caps_json(m)
         stalls = 0
         try:
@@ -293,6 +303,8 @@ class Runner:
                         ctx.history.append(entry)
                     if reply.done:
                         break
+                    if run.effect_ok and self.cfg.label != "none":
+                        break  # a technique arm does not spend a call on hearing "done" after a receipt
         except Exception as e:  # noqa: BLE001 - one mission's failure is its outcome, not the run's
             run.error = f"{type(e).__name__}: {str(e)[:200]}"
             logger.warning("mission %s stopped: %s", m.id, run.error)
