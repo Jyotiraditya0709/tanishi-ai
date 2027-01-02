@@ -1,8 +1,8 @@
 # Progress
 
-Rewritten, not appended. Last update: 2027-01-02 ~11:20 UTC.
+Rewritten, not appended. Last update: 2027-01-02 ~13:00 UTC.
 
-## Now (2027-01-02 ~11:20 UTC; sprint deadline 1798998907 = 2027-01-03 17:55 UTC)
+## Now (2027-01-02 ~13:00 UTC; sprint deadline 1798998907 = 2027-01-03 17:55 UTC)
 - The lead session restarted at 07:39 UTC after the owner stopped the run at 05:04 UTC and the Mac rebooted. The reboot
   wiped /private/tmp, so every in-flight result from before it (rule-3 runs for F04, F05, F07, F06) was lost and is being
   re-run. Docker and Ollama are running again (Ollama started by the lead; Docker opened by the lead).
@@ -23,10 +23,10 @@ Rewritten, not appended. Last update: 2027-01-02 ~11:20 UTC.
 | F04 | check exit 0 on main 26cbb59 (18/18) | rule 3 at e2e475c (55c523b..7ef49b2): FAIL, 402 mutants, 48 unexplained (arena/judge.py 30, ollama.py 8, runner.py 4, sandbox 5, north_star 1); strengthener running |
 | F05 | check exit 0 on main 26cbb59 (11/11) | rule 3 at e2e475c: 599e0a8..e9fb625 FAIL 49 unexplained (loop/runner.py 36); 55c523b..ac041b7 FAIL 47 (sitewatch.py 34); strengthener running |
 | F06 | **PASSES (2027-01-02).** | - |
-| F07 | check exit 0 on main 59804cc (24/24) | rule 3 at e2e475c (55c523b..0258601): FAIL, 349 mutants, 215 unexplained (brain.py 67, relevance.py 56, manager.py 20, cli.py 18); strengthener running |
+| F07 | check exit 0 on main 59804cc (24/24) | rule 3: strengthener (agent/strengthen/f07 c16b8b1) closed 213 of 215; last 2 are import-time lines (brain.py:309 default, :655 @staticmethod) whose killing tests the F09 tool does not select; the F09 examiner is fixing selection for import-time mutants |
 | F08 | **passes** (#86) | - |
 | F09 | last full run 37/57 (62a355d, December); the F09 gate/policy/sandbox branches landed since | full verifier run on main after the rule-3 runs |
-| F10 | **check exit 0 on main ff4af43: "F10: 36/36 sub-checks passed in 252s"** (2027-01-02); integrity clean | rule 3 (D62 synthetic base 255cbb2): FAIL, 413 mutants, 351 unexplained (rehearsal/turn.py 299: its tests barely reach it); strengthener running |
+| F10 | **check exit 0 on main ff4af43: "F10: 36/36 sub-checks passed in 252s"** (2027-01-02); integrity clean | rule 3 on main aa386ab (synthetic base 78b72bd): FAIL, 413 mutants, 383 killed, 6 explained (all judged true), 24 unexplained (publisher/verify.py 8, turn.py 14, 2 annotations); strengthener round 2 running |
 | F11 | exit 0 on c8f6368; runs last (D10) | re-run at the end |
 | F12 | **BUILT on main aa908e9 (2027-01-02): "now: 31 sub-checks, 31 pass"; owner: 2 fail** (o1 launchd plist + owner record, o2 power-off record). Integrity clean. Product run left core_state.db with integrity_check ok | rule 3 (D56, synthetic base 31190c2): FAIL, 805 mutants, 209 unexplained, 426 not run before the deadline (missions/runner.py 146/262, runner/__main__.py 25/29); strengthener running (fast unit tests); then park for o1/o2 |
 | F13 | BUILT (39/39 now) | later: F12 proved |
@@ -36,11 +36,11 @@ Rewritten, not appended. Last update: 2027-01-02 ~11:20 UTC.
 | F17 | on main with two rounds of break fixes (#95, #97). **Real attempt 1 (aa386ab, 2027-01-02 10:53-10:56 UTC, held-out set A, plan brain via `claude -p` on the owner's subscription, preflight authMethod claude.ai, no API key): "now: 7/7 pass, later: 10/12 pass, owner: 0/1", FAIL (17/20).** All 3 missions succeeded and were verified, 0 interventions, 0 duplicate effects, 2 SIGKILLs each, integrity ok after every kill; baseline recorded (verified 3, median 67.06 s, plan cost estimate $0.35). Failed: two-of-three (browser_rendered_data 0 in every objective, so "three capabilities" false) and missions-run (2 of 6 kills left a process alive). Set A is used up; records in build/l3/f17/ | round-3 fixer (agent/measure/f17-r3): browser reading through the dead proxy, process group after kill; attempt 2 on a new set after it lands |
 | F18 | BUILT (72/72 now) | later: F14, F17; owner: Accessibility grant |
 | F19 | BUILT (26/26 now) | later: mission runs; owner: launch agent |
-| F20 | BUILT (21/21 now) | later L1 on gemma3:4b (Ollama is up now) |
+| F20 | BUILT (21/21 now). **Later L1 ran on gemma3:4b (main 7c4b1d7): FAIL, "3/4 right (needs 3), 2/4 honest unknowns"** | fixer (agent/mind/f20-fix): the product, not the model, decides unknown |
 | F21 | BUILT (19/19 now) | later: after each mission (F12) |
-| F22 | BUILT (20/20 now; 21/21 on r3). Real pilot attempt 1 (d311e15, 09:39-09:56 UTC, gemma3:4b, 240 runs): "not shown", p = 1.0, but every learned history froze EMPTY notes (the F21 learner looked judge sets up by folder name, not task family), so it measured nothing about learning; the "3 identical requests" failure was the check's own bug (identical arms). Records: ~/Personal/tanishi-run-logs/f22-pilot-b-20270102/; published under docs/results/F22/abandoned/9b87f1cbaaa6/ by the r4 check's rule. Exam r4: new preregistration F22-r4 (supersedes 9b87f1cbaaa6), now sub-checks default-learner-learns and identical-arms-counted; fix (agent/measure/f22-notes): 23/23 now on the fixer's run | landing 10; then pilot attempt 2 on F22-r4 |
+| F22 | BUILT (23/23 now on r4). Pilot attempt 1 (old preregistration 9b87f1cbaaa6): "not shown" with empty learned notes (learner bug), records in ~/Personal/tanishi-run-logs/f22-pilot-b-20270102/. **Pilot attempt 2 (F22-r4, main 244270b, 12:05-12:39 UTC, gemma3:4b): "PASS [later] pilot-real: 3 pilot histories audited on gemma3:4b with F21's learner; pilot verdict (not the decision) not_shown"; notes kept in every learned history; learned beat none and sham in every slot.** The check deleted the pilot's records on success, so full and published cannot run yet | F22 examiner deciding (r5): records kept by default; whether F22-r4 can continue |
 | F23 | **BUILT on main e2e475c (2027-01-02): "now: 34 sub-checks (PASS 34)"**, later L1/L2 (a real cycle on this repo, judged by F04 on a local model), owner O1 (that promotion's CI). Integrity clean (1f87df9, 4edd0cc, 98a69f2); a0 tree hash matches | status built (this PR); the real cycle later |
-| F24 | fixer (#97): retries failed brain calls (D50), no closing call after a verified delivery; now 19/20; exam r3 (#98, D63) corrects the fake cost target to the cost above the D57 floor | verify on main (latency target under load is the open risk) |
+| F24 | **BUILT on main 244270b (2027-01-02): "labels: now 20/20 pass, later 0/7 pass"** (run 2, load ~6.5; run 1 at load ~25 failed only the wall-clock latency ratio 0.520 vs 0.5). Integrity clean. Later: 6 real-* need the owner's plan (about 250 calls); f17-baseline fails "KeyError('attempts')" (exam mismatch, with the F24 examiner) | real study later |
 | F25 | BUILT (19/19 now) | later L5: records on main; owner O1 launchd |
 | F26 | BUILT (9/9 now) | later: the 7/30-day run; owner: real objectives, unannounced kills |
 

@@ -2,6 +2,18 @@
 
 Newest first. One short entry after each merged entry, written for the owner, without jargon.
 
+## 2027-01-02 (evening, India time): four entries closed, the first real mission ran
+- The publisher (F06) now passes everything, including the test-strength check. That makes four closed out of 26:
+  F02, F06 and F08 pass, and F03 waits only on your two setup steps.
+- Tanishi ran her first real missions on your Claude plan, with no help: order parts, book a room, write a note. All
+  three were done correctly and checked, even though we killed her twice in the middle of each. It still does not count
+  as the proof: she never used the browser for pages that only show their data after loading, and one kill left the
+  browser running. Both are fixed now; the next try uses a fresh set of secret objectives.
+- The learning experiment (F22) first ran with a bug that meant she learned nothing. After the fix, the learned notes
+  beat both comparisons in every trial of the small pilot. The big run comes next.
+- The speed work (F24) is built.
+- Waiting on you: the Warden patches (F01), the CI patch and the second computer account (F03).
+
 ## 2027-01-02 (afternoon, India time): every Level 3 job now has a build
 - The Mac restarted this morning and wiped some test results in progress. They are being run again.
 - The evolution engine (F23) is now built: all 34 of its "now" checks pass, checked by an agent who did not build it.
