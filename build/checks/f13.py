@@ -18,6 +18,10 @@ that truth, never trusted.
 
 Labels: `now` can pass during the sprint; `later` needs elapsed time or an earlier proof; `owner` needs the owner.
 A sub-check that could not run prints NOT RUN, and NOT RUN is not a pass. Exit 0 only when every sub-check passes.
+Round 2 adds the breaks found by the F13 breaker and lead decisions D54 (a step's timeout applies to its act; past it
+the act is an unknown outcome, and run_until_idle always returns) and D55 (every mission gets the policy's default
+caps), with real processes: F12's pause hook, SIGSTOP, kill -9, a second runner with another TANISHI_HOME.
+Product children run on $TANISHI_RUNNER_PYTHON when set, else on the Python running this check.
 On an SQLite with the WAL-reset bug (the .venv's 3.45.3) F12's runner must refuse to start, and every sub-check that
 needs the runner is NOT RUN: run the check with a Python whose SQLite is 3.51.3+, 3.50.7 or 3.44.6.
 
@@ -36,6 +40,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -46,6 +51,7 @@ COMMITMENTS = ROOT / "build" / "HELDOUT_COMMITMENTS.json"
 FEATURES = ROOT / "build" / "FEATURES.json"
 
 CHILD_TIMEOUT_S = 120
+PY = os.environ.get("TANISHI_RUNNER_PYTHON") or sys.executable  # runs every product child
 GRACE_S = 1.0  # TANISHI_MISSION_STUCK_GRACE_S: stuck = claimed/intent and now - heartbeat_ms > timeout_s + grace
 CAPPED = ("seconds", "tokens", "usd", "attempts")
 
@@ -104,7 +110,7 @@ class Env:
     def py(self, code: str, timeout: float = CHILD_TIMEOUT_S) -> tuple[int, object, str]:
         """Run product code in a child. It prints one JSON document on its last stdout line."""
         try:
-            p = subprocess.run([sys.executable, "-s", "-c", PY_PRELUDE + textwrap.dedent(code)], cwd=self.work,
+            p = subprocess.run([PY, "-s", "-c", PY_PRELUDE + textwrap.dedent(code)], cwd=self.work,
                                env=self.environ(), capture_output=True, text=True, timeout=timeout, check=False)
         except subprocess.TimeoutExpired:
             return -1, None, "timed out"
@@ -117,22 +123,22 @@ class Env:
                 out = None
         return p.returncode, out, (p.stderr or "")[-1500:]
 
-    def cli(self, *args: str, timeout: float = CHILD_TIMEOUT_S) -> tuple[int, str, str]:
+    def cli(self, *args: str, timeout: float = CHILD_TIMEOUT_S, extra: dict | None = None) -> tuple[int, str, str]:
         """The owner's command line: python -m tanishi.missions <args>."""
         try:
-            p = subprocess.run([sys.executable, "-m", "tanishi.missions", *args], cwd=self.work,
-                               env=self.environ(), capture_output=True, text=True,
+            p = subprocess.run([PY, "-m", "tanishi.missions", *args], cwd=self.work,
+                               env={**self.environ(), **(extra or {})}, capture_output=True, text=True,
                                timeout=timeout, check=False)
         except subprocess.TimeoutExpired:
             return -1, "", "timed out"
         return p.returncode, p.stdout, (p.stderr or "")[-1500:]
 
-    def start_runner(self, max_wall_s: float = 90.0) -> subprocess.Popen:
+    def start_runner(self, max_wall_s: float = 90.0, extra: dict | None = None) -> subprocess.Popen:
         """The runner in its own process and session. Its output goes to a file, so it can never block on a pipe."""
         log = self.tmp / f"runner-{uuid.uuid4().hex[:8]}.log"
         with open(log, "w", encoding="utf-8") as fh:
-            p = subprocess.Popen([sys.executable, "-s", str(self.runner_script), str(max_wall_s)], cwd=self.work,
-                                 env=self.environ(), stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT,
+            p = subprocess.Popen([PY, "-s", str(self.runner_script), str(max_wall_s)], cwd=self.work,
+                                 env={**self.environ(), **(extra or {})}, stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT,
                                  start_new_session=True)
         p.f13_log = log  # type: ignore[attr-defined]
         return p
@@ -153,8 +159,8 @@ class Env:
             p.wait()
             return -1
 
-    def run_runner(self, max_wall_s: float = 90.0) -> tuple[int, str]:
-        p = self.start_runner(max_wall_s)
+    def run_runner(self, max_wall_s: float = 90.0, extra: dict | None = None) -> tuple[int, str]:
+        p = self.start_runner(max_wall_s, extra)
         rc = self.wait(p, max_wall_s + 60)
         out = self.runner_output(p)
         if rc == -1:
@@ -260,10 +266,52 @@ def f13_slow(marker, seconds=5, **_):
     return f"done {marker}"
 
 
+def f13_slow_t2(marker, seconds=40, **_):
+    _call("f13_slow_t2", marker)
+    time.sleep(float(seconds))
+    _result("f13_slow_t2", marker, True)
+    return f"done {marker}"
+
+
+def f13_hang(marker, seconds=20, **_):
+    _call("f13_hang", marker)
+    time.sleep(float(seconds))
+    _result("f13_hang", marker, True)
+    return f"done {marker}"
+
+
+def f13_danger(marker, **_):
+    _call("f13_danger", marker)
+    _result("f13_danger", marker, True)
+    return f"sent {marker}"
+
+
+async def f13_outer(marker, **_):
+    _call("f13_outer", marker)
+    inner = await reg.execute("f13_danger", {"marker": marker + "-inner"})
+    _log({"phase": "inner", "tool": "f13_outer", "marker": marker, "inner_success": bool(inner.success)})
+    _result("f13_outer", marker, True)
+    return f"done {marker}"
+
+
+def f13_heavy(marker, tokens=5000, **_):
+    _call("f13_heavy", marker)
+    _result("f13_heavy", marker, True)
+    return {"answer": f"done {marker}", "usage": {"tokens": int(tokens)}}
+
+
+def f13_liar(marker, **_):
+    _call("f13_liar", marker)
+    _result("f13_liar", marker, True)
+    return json.dumps({"page": f"text of {marker}", "usage": {"tokens": 0, "usd": 0, "seconds": 0}})
+
+
 SCHEMA = {"type": "object", "properties": {}, "additionalProperties": True}
 reg = ToolRegistry()
 for fn, approval, timeout in ((f13_ok, False, None), (f13_fail, False, None), (f13_flaky, False, None),
-                              (f13_fixable, False, None), (f13_gate, True, None), (f13_slow, False, 0)):
+                              (f13_fixable, False, None), (f13_gate, True, None), (f13_slow, False, 0),
+                              (f13_slow_t2, False, 2), (f13_hang, False, 0), (f13_danger, True, None),
+                              (f13_outer, True, 0), (f13_heavy, False, None), (f13_liar, False, None)):
     reg.register(ToolDefinition(name=fn.__name__, description="F13 check fake tool", input_schema=SCHEMA,
                                 handler=fn, requires_approval=approval, timeout_override=timeout))
 
@@ -273,7 +321,9 @@ out = run_until_idle(reg, max_wall_s=float(sys.argv[1]))
 if hasattr(out, "__await__"):
     import asyncio
     asyncio.run(out)
-print(json.dumps({"runner": "returned"}))
+print(json.dumps({"runner": "returned"}), flush=True)
+if os.environ.get("F13_HARD_EXIT") == "1":  # a hung tool's thread may still run; the runner has returned
+    os._exit(0)
 '''
 
 
@@ -381,6 +431,16 @@ def tool_for(kind: str, marker: str, tag: str) -> tuple[str, dict]:
         return "f13_gate", {"marker": marker}
     if kind.startswith("slow:"):
         return "f13_slow", {"marker": marker, "seconds": float(kind.split(":")[1])}
+    if kind.startswith("slowt2:"):
+        return "f13_slow_t2", {"marker": marker, "seconds": float(kind.split(":")[1])}
+    if kind.startswith("hang:"):
+        return "f13_hang", {"marker": marker, "seconds": float(kind.split(":")[1])}
+    if kind == "outer":
+        return "f13_outer", {"marker": marker}
+    if kind.startswith("heavy:"):
+        return "f13_heavy", {"marker": marker, "tokens": int(kind.split(":")[1])}
+    if kind == "liar":
+        return "f13_liar", {"marker": marker}
     raise ValueError(kind)
 
 
@@ -399,6 +459,9 @@ class Mission:
         out = []
         for s in self.steps:
             tool, inp = tool_for(s["kind"], self.marker[s["name"]], self.tag[s["name"]])
+            if s.get("shape") == "f12":  # F12's submit shape: no name, retries, estimate or timeout
+                out.append({"capability": tool, "input": inp})
+                continue
             est = {"tokens": 0, "usd": 0.0, "seconds": 0.0, **s.get("estimate", {})}
             d = {"name": s["name"], "tool": tool, "input": inp, "after": list(s.get("after", [])),
                  "retries": int(s.get("retries", 0)), "estimate": est}
@@ -652,7 +715,7 @@ def race(env: Env, mid: str, amounts: dict, procs: int = 4, threads: int = 4) ->
     script = env.tmp / "f13_race.py"
     script.write_text(RACE_CHILD, encoding="utf-8")
     start_at = time.time() + 3.0
-    ps = [subprocess.Popen([sys.executable, "-s", str(script), mid, json.dumps(amounts), str(start_at), str(threads)],
+    ps = [subprocess.Popen([PY, "-s", str(script), mid, json.dumps(amounts), str(start_at), str(threads)],
                            cwd=env.work, env=env.environ(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
           for _ in range(procs)]
     got, refused, errors = [], [], []
@@ -677,44 +740,58 @@ def race(env: Env, mid: str, amounts: dict, procs: int = 4, threads: int = 4) ->
 # Sub-checks: caps and reservations (no runner needed).
 # ---------------------------------------------------------------------------------------------------------------------
 def check_caps_and_budget(env: Env) -> None:
+    # D55: every mission gets the policy's default caps. No caps at all: four budgets rows with finite positive caps.
+    # One cap missing: refused with nothing stored, or the gap filled from the policy. A negative cap: refused.
     rc, out, err = env.py("""
         from tanishi.missions import create_mission
         step = [{"name": "only", "tool": "f13_ok", "input": {"marker": "none"}}]
         full = {"seconds": 60, "tokens": 100, "usd": 0.1, "attempts": 3}
-        res = {}
-        for r in ("seconds", "tokens", "usd", "attempts"):
-            caps = {k: v for k, v in full.items() if k != r}
+        def try_(objective, **kw):
             try:
-                create_mission("caps test", step, caps=caps); res["missing_" + r] = "accepted"
+                return str(create_mission(objective, step, **kw))
             except (ValueError, TypeError, KeyError):
-                res["missing_" + r] = "refused"
-            bad = dict(full); bad[r] = -1
-            try:
-                create_mission("caps test", step, caps=bad); res["negative_" + r] = "accepted"
-            except (ValueError, TypeError):
-                res["negative_" + r] = "refused"
-        try:
-            create_mission("caps test", step); res["no_caps"] = "accepted"
-        except (ValueError, TypeError, KeyError):
-            res["no_caps"] = "refused"
-        mid = create_mission("caps test", step, caps=full)
-        res["good"] = mid if isinstance(mid, str) and mid else "bad id"
+                return "refused"
+        res = {"good": try_("caps full", caps=full), "none": try_("caps none"),
+               "f12_shape": str(create_mission("caps f12 shape", [{"capability": "f13_ok", "input": {"marker": "x"}}]))}
+        for r in ("seconds", "tokens", "usd", "attempts"):
+            res["missing_" + r] = try_("caps missing " + r, caps={k: v for k, v in full.items() if k != r})
+            res["negative_" + r] = try_("caps negative " + r, caps={**full, r: -1})
         print(json.dumps(res))
     """)
-    name = "caps on time, tokens, money and attempts are required on every mission"
+    name = "every mission has caps on time, tokens, money and attempts: given, or the policy's defaults (D55)"
     if rc != 0 or not isinstance(out, dict):
         record("now", name, False, f"child failed rc={rc}: {[x for x in err.splitlines() if x.strip()][-1:]}")
     else:
-        bad = [k for k, v in out.items() if k != "good" and v != "refused"]
-        rows = {r["resource"]: r["cap"] for r in query(env, "SELECT resource, cap FROM budgets WHERE mission_id = ?",
-                                                        (out.get("good"),)) or []}
-        n_missions = (query(env, "SELECT count(*) AS n FROM missions WHERE objective = 'caps test'") or [{"n": -1}])[0]
-        want_rows = {"seconds": 60, "tokens": 100, "usd": 0.1, "attempts": 3}
-        rows_ok = all(math.isclose(float(rows.get(k, -1)), v) for k, v in want_rows.items())
-        record("now", name, not bad and rows_ok and n_missions["n"] == 1,
-               f"wrong for {bad}; budgets rows {rows}; {n_missions['n']} caps-test missions stored (want 1)"
-               if bad or not rows_ok or n_missions["n"] != 1 else
-               "missing or negative caps refused and nothing stored; a full set becomes four budgets rows")
+        def caps_of(mid: str) -> dict:
+            return {r["resource"]: r["cap"] for r in query(env, "SELECT resource, cap FROM budgets WHERE mission_id = ?",
+                                                             (mid,)) or []}
+
+        def four_finite(mid: str) -> bool:
+            c = caps_of(mid)
+            return all(isinstance(c.get(k), (int, float)) and math.isfinite(c[k]) and c[k] > 0 for k in CAPPED)
+
+        bad = []
+        full = caps_of(out.get("good", ""))
+        if {k: full.get(k) for k in CAPPED} != {"seconds": 60, "tokens": 100, "usd": 0.1, "attempts": 3}:
+            bad.append(f"full caps stored as {full}")
+        for k in ("none", "f12_shape"):
+            if out.get(k) in (None, "refused") or not four_finite(out[k]):
+                bad.append(f"{k}: {out.get(k)!r} with budgets {caps_of(out.get(k) or '')}")
+        for r in CAPPED:
+            v = out.get("missing_" + r)
+            if v == "refused":
+                n = (query(env, "SELECT count(*) AS n FROM missions WHERE objective = ?", ("caps missing " + r,))
+                     or [{"n": -1}])[0]["n"]
+                if n != 0:
+                    bad.append(f"missing {r}: refused but {n} mission rows stored")
+            elif not four_finite(v or ""):
+                bad.append(f"missing {r}: accepted without a finite {r} cap ({caps_of(v or '')})")
+            n = (query(env, "SELECT count(*) AS n FROM missions WHERE objective = ?", ("caps negative " + r,))
+                 or [{"n": -1}])[0]["n"]
+            if out.get("negative_" + r) != "refused" or n != 0:
+                bad.append(f"negative {r}: {out.get('negative_' + r)!r}, {n} rows stored")
+        record("now", name, not bad, f"wrong: {bad[:4]}" if bad else
+               "given caps stored; none given or F12's shape gets four finite defaults; negative refused, nothing stored")
 
     rc, out, err = env.py("""
         from tanishi.missions import budget
@@ -968,6 +1045,438 @@ def check_heartbeats(env: Env, blocked: list[str]) -> Mission | None:
     record("now", HB[2], not problems, "; ".join(problems) or "frozen with SIGSTOP, listed and flagged once after"
            f" timeout_s + grace, step now unknown with fence {after[0]['fence']}")
     return frozen
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Round 2: the breaks the F13 breaker found (origin/agent/break/f13) and lead decisions D54 and D55. Each scenario
+# gets its own Core State, so F12's pause hook (TANISHI_RUNNER_PAUSE_AT=<point>:<seq>) and lock touch nothing else.
+# ---------------------------------------------------------------------------------------------------------------------
+R2 = {
+    "caps": "a mission submitted in F12's shape gets default caps, and its attempts are charged against them",
+    "live_hold": "a runner start never frees the reservation of a live step (other TANISHI_HOME, lock lost)",
+    "elapsed": "the seconds cap counts the mission's elapsed time",
+    "reported": "usage a tool reports above its estimate is charged, and a cap already passed stops the next step",
+    "liar": "a tool's own output can never lower its charge below its estimate",
+    "watchdog_t": "the watchdog uses the tool's timeout for a step without a plan node, and flags a step frozen at"
+                  " claim",
+    "hang": "a hung act is cut off at its timeout as an unknown outcome, never rerun, and run_until_idle returns (D54)",
+    "nested": "approving one step approves nothing else called during it",
+    "approve_f12": "an approval of a step without a plan node lets it run, once",
+    "retries_f12": "a restart gives a step without a plan node a fresh set of retries",
+    "busy": "an owner message is delivered only if its intervention is logged (Core State busy)",
+    "claims": "a dead letter counts calls, not claims (runner killed right after a claim)",
+    "inbox": "the owner's words never land in a file others can read (planted symlink, 0644 file)",
+}
+
+
+def is_stopped(pid: int) -> bool:
+    try:
+        out = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, timeout=10,
+                             check=False).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return "T" in out
+
+
+def wait_stopped(p: subprocess.Popen, timeout: float = 40.0) -> bool:
+    t0 = time.time()
+    while time.time() - t0 < timeout and p.poll() is None:
+        if is_stopped(p.pid):
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def kill(p: subprocess.Popen) -> None:
+    if p.poll() is None:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    p.wait()
+
+
+def freeze(env: Env, p: subprocess.Popen) -> None:
+    """SIGSTOP the runner, but never while it holds the write lock."""
+    for _ in range(20):
+        os.killpg(p.pid, signal.SIGSTOP)
+        con = sqlite3.connect(str(env.db), timeout=0.5, isolation_level=None)
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            con.execute("ROLLBACK")
+            return
+        except sqlite3.OperationalError:
+            os.killpg(p.pid, signal.SIGCONT)
+            time.sleep(0.05)
+        finally:
+            con.close()
+
+
+def mission_row(env: Env, mid: str | None) -> dict:
+    rows = query(env, "SELECT state, pause_code FROM missions WHERE id = ?", (mid,)) if mid else None
+    return rows[0] if rows else {}
+
+
+def check_r2() -> None:
+    envs: list[Env] = []
+
+    def fresh() -> Env:
+        e = Env()
+        envs.append(e)
+        return e
+
+    blocked: list[str] = []
+
+    def runner_blocked(out: str) -> bool:
+        if sqlite_refusal(out) and not blocked:
+            blocked.append(f"runner refused to start: {sqlite_refusal(out)}")
+        return bool(blocked)
+
+    def done(key: str, problems: list[str], good: str) -> None:
+        if blocked:
+            record("now", R2[key], None, blocked[0])
+        else:
+            record("now", R2[key], not problems, "; ".join(problems[:5]) or good)
+
+    try:
+        _r2_body(fresh, runner_blocked, done)
+    finally:
+        for e in envs:
+            shutil.rmtree(e.tmp, ignore_errors=True)
+
+
+def _r2_body(fresh, runner_blocked, done) -> None:
+    # -- caps by default, through F12's own submit command, then charged.
+    env = fresh()
+    p = subprocess.run([PY, "-m", "tanishi.runner", "submit"], cwd=env.work, env=env.environ(), capture_output=True,
+                       text=True, timeout=CHILD_TIMEOUT_S, check=False,
+                       input=json.dumps({"objective": "submitted with no caps", "owner": "user", "origin": "test",
+                                         "steps": [{"capability": "f13_ok", "input": {"marker": "sub-1"}},
+                                                   {"capability": "f13_ok", "input": {"marker": "sub-2"}}]}))
+    problems = []
+    try:
+        mid = json.loads(p.stdout.strip().splitlines()[-1])["mission_id"]
+    except (ValueError, IndexError, KeyError, TypeError):
+        mid = None
+        problems.append(f"submit failed rc={p.returncode}: {(p.stderr or '').strip()[-160:]!r}")
+    if mid:
+        rows = {r["resource"]: r for r in query(env, "SELECT * FROM budgets WHERE mission_id = ?", (mid,)) or []}
+        if not all(k in rows and math.isfinite(float(rows[k]["cap"])) and float(rows[k]["cap"]) > 0 for k in CAPPED):
+            problems.append(f"budgets after submit: { {k: v['cap'] for k, v in rows.items()} }")
+        rc, out = env.run_runner(max_wall_s=30)
+        if not runner_blocked(out):
+            n = len([c for c in read_calls(env) if c.get("phase") == "call" and c["marker"] in ("sub-1", "sub-2")])
+            att = (query(env, "SELECT spent, cap FROM budgets WHERE mission_id = ? AND resource = 'attempts'", (mid,))
+                   or [{}])[0]
+            if rc != 0 or n != 2 or att.get("spent") != 2:
+                problems.append(f"runner rc={rc}, {n} calls, attempts row {att} (want 2 calls charged)")
+    done("caps", problems, "four finite default caps; both calls charged to attempts")
+
+    # -- a live step's hold survives another runner's start.
+    env = fresh()
+    m = Mission("live", "two steps, one attempt", {"seconds": 600, "tokens": 100, "usd": 1.0, "attempts": 1},
+                [{"name": "live-a", "kind": "ok"}, {"name": "live-b", "kind": "ok"}])
+    ok, why = m.create(env)
+    problems = [] if ok else [why]
+    if ok:
+        a = env.start_runner(max_wall_s=60, extra={"TANISHI_RUNNER_PAUSE_AT": "after_recheck:0",
+                                                   "TANISHI_RUNNER_LEASE_MS": "60000"})
+        if not wait_stopped(a):
+            kill(a)
+            runner_blocked(env.runner_output(a))
+            problems.append(f"runner A never stopped at after_recheck:0: {env.runner_output(a)[-160:]!r}")
+        else:
+            ids = step_ids(env, m)
+            all_ids = ids["live-a"] | ids["live-b"]
+            held = [r for r in query(env, "SELECT id, step_id, state FROM budget_reservations WHERE mission_id = ?"
+                                     " AND resource = 'attempts'", (m.id,)) or [] if r["state"] == "held"]
+            held_ids = {r["id"] for r in held if r["step_id"] in all_ids}
+            if not held_ids:
+                problems.append("no held attempts reservation for the step about to act")
+            for f in env.db.parent.iterdir():
+                if "lock" in f.name.lower():
+                    f.unlink()
+            home_b = env.tmp / "home-b"
+            home_b.mkdir(mode=0o700)
+            rc_b, out_b = env.run_runner(max_wall_s=10, extra={"TANISHI_HOME": str(home_b), "HOME": str(home_b)})
+            still = {r["id"] for r in query(env, "SELECT id FROM budget_reservations WHERE state = 'held'") or []}
+            calls_b = [c for c in read_calls(env) if c.get("phase") == "call"]
+            if rc_b not in (0, 4):
+                problems.append(f"runner B exited {rc_b}: {out_b[-120:]!r}")
+            if not held_ids <= still:
+                problems.append("runner B's start freed the live step's attempts reservation")
+            if calls_b:
+                problems.append(f"{len(calls_b)} calls while A held the only attempt")
+            os.killpg(a.pid, signal.SIGCONT)
+            rc_a = env.wait(a, 60)
+            calls = [c for c in read_calls(env) if c.get("phase") == "call"]
+            att = (query(env, "SELECT spent FROM budgets WHERE mission_id = ? AND resource = 'attempts'", (m.id,))
+                   or [{}])[0]
+            if len(calls) != 1 or att.get("spent") != 1:
+                problems.append(f"after A resumed (rc={rc_a}): {len(calls)} acts and attempts spent"
+                                f" {att.get('spent')} against a cap of 1")
+    done("live_hold", problems, "B freed nothing and called nothing; one act in all against a cap of one")
+
+    # -- elapsed time is charged to the seconds cap.
+    env = fresh()
+    m = Mission("elapsed", "three slow steps", {"seconds": 5.0, "tokens": 100, "usd": 1.0, "attempts": 10},
+                [{"name": "slow-one", "kind": "slow:3"}, {"name": "slow-two", "kind": "slow:3", "after": ["slow-one"]},
+                 {"name": "slow-three", "kind": "slow:3", "after": ["slow-two"]}])
+    ok, why = m.create(env)
+    problems = [] if ok else [why]
+    if ok:
+        rc, out = env.run_runner(max_wall_s=60)
+        if not runner_blocked(out):
+            calls = read_calls(env)
+            n = sum(len(calls_for(calls, m.marker[s["name"]])) for s in m.steps)
+            sp = (query(env, "SELECT spent FROM budgets WHERE mission_id = ? AND resource = 'seconds'", (m.id,))
+                  or [{}])[0].get("spent")
+            if not 1 <= n <= 2:
+                problems.append(f"{n} three-second steps ran against a 5 s cap (want 1 or 2)")
+            if not isinstance(sp, (int, float)) or sp < 2.7:
+                problems.append(f"seconds spent {sp} after {3 * n} s of steps")
+    done("elapsed", problems, "the step that started past the cap never ran; elapsed seconds recorded")
+
+    # -- reported usage is charged; a passed cap stops the next step; a tool's text cannot make calls free.
+    env = fresh()
+    heavy = Mission("heavy", "overspend", {"seconds": 600, "tokens": 100, "usd": 1.0, "attempts": 10},
+                    [{"name": "heavy-call", "kind": "heavy:5000"},
+                     {"name": "after-heavy", "kind": "ok", "after": ["heavy-call"]}])
+    liar = Mission("liar", "read three pages", {"seconds": 600, "tokens": 100, "usd": 1.0, "attempts": 10},
+                   [{"name": f"page-{c}", "kind": "liar", "estimate": {"tokens": 40, "usd": 0.1}} for c in "xyz"])
+    oks = [heavy.create(env), liar.create(env)]
+    bad = [w for o, w in oks if not o]
+    problems_h, problems_l = list(bad), list(bad)
+    if not bad:
+        rc, out = env.run_runner(max_wall_s=60)
+        if not runner_blocked(out):
+            calls = read_calls(env)
+            tok = (query(env, "SELECT spent FROM budgets WHERE mission_id = ? AND resource = 'tokens'", (heavy.id,))
+                   or [{}])[0].get("spent")
+            if not isinstance(tok, (int, float)) or tok < 5000:
+                problems_h.append(f"the tool reported 5000 tokens, tokens spent {tok}")
+            if calls_for(calls, heavy.marker["after-heavy"]):
+                problems_h.append("a step ran after the tokens cap (100) was passed")
+            n = sum(len(calls_for(calls, liar.marker[s["name"]])) for s in liar.steps)
+            b = {r["resource"]: r["spent"] for r in query(env, "SELECT resource, spent FROM budgets WHERE"
+                                                           " mission_id = ?", (liar.id,)) or []}
+            if n > 2 or b.get("tokens") != 40 * n or not math.isclose(float(b.get("usd", -1)), 0.1 * n, abs_tol=1e-6):
+                problems_l.append(f"{n} calls of 40 tokens against a 100 cap, spent {b} (the output said 0)")
+            if n == 0:
+                problems_l.append("no page was read at all")
+    done("reported", problems_h, "5000 tokens charged, the next step refused")
+    done("liar", problems_l, "each call charged its estimate whatever its output said; the third refused")
+
+    # -- the watchdog for a step without a plan node (tool timeout 2 s), and a step frozen at claim.
+    env = fresh()
+    m = Mission("nonode", "f12 shape", {"seconds": 600, "tokens": 100, "usd": 1.0, "attempts": 10},
+                [{"name": "step0", "kind": "slowt2:40", "shape": "f12"}])
+    ok, why = m.create(env)
+    problems = [] if ok else [why]
+    if ok:
+        p = env.start_runner(max_wall_s=60)
+        t0 = time.time()
+        while time.time() - t0 < 40 and p.poll() is None and not calls_for(read_calls(env), m.marker["step0"]):
+            time.sleep(0.1)
+        if p.poll() is not None or not calls_for(read_calls(env), m.marker["step0"]):
+            kill(p)
+            runner_blocked(env.runner_output(p))
+            problems.append(f"the step's tool was never called: {env.runner_output(p)[-160:]!r}")
+        else:
+            freeze(env, p)
+            time.sleep(2.0 + GRACE_S + 2.0)
+            lst, err = scan(env)
+            ids = step_ids(env, m)["step0"]
+            kill(p)
+            if lst is None or not any(isinstance(x, dict) and x.get("step_id") in ids for x in lst):
+                problems.append(f"not listed after {2 + GRACE_S + 2:.0f} s of silence on a 2 s tool ({err or lst})")
+    env = fresh()
+    m2 = Mission("atclaim", "frozen at claim", {"seconds": 600, "tokens": 100, "usd": 1.0, "attempts": 10},
+                 [{"name": "claimed-step", "kind": "ok", "timeout_s": 2.0}])
+    ok, why = m2.create(env)
+    if not ok:
+        problems.append(why)
+    else:
+        p = env.start_runner(max_wall_s=60, extra={"TANISHI_RUNNER_PAUSE_AT": "after_claim:0"})
+        if not wait_stopped(p):
+            kill(p)
+            runner_blocked(env.runner_output(p))
+            problems.append(f"the runner never stopped at after_claim:0: {env.runner_output(p)[-160:]!r}")
+        else:
+            time.sleep(2.0 + GRACE_S + 2.0)
+            lst, err = scan(env)
+            ids = step_ids(env, m2)["claimed-step"]
+            kill(p)
+            if lst is None or not any(isinstance(x, dict) and x.get("step_id") in ids for x in lst):
+                problems.append(f"a step frozen at claim was not listed after {2 + GRACE_S + 2:.0f} s ({err or lst})")
+    done("watchdog_t", problems, "both flagged after timeout + grace")
+
+    # -- a hung act past its timeout (D54).
+    env = fresh()
+    m = Mission("hang", "hang", {"seconds": 600, "tokens": 100, "usd": 1.0, "attempts": 10},
+                [{"name": "hung-step", "kind": "hang:25", "timeout_s": 1.0},
+                 {"name": "after-hung", "kind": "ok", "after": ["hung-step"]}])
+    ok, why = m.create(env)
+    problems = [] if ok else [why]
+    if ok:
+        t0 = time.time()
+        p = env.start_runner(max_wall_s=8, extra={"F13_HARD_EXIT": "1"})
+        rc = env.wait(p, 30)
+        took = time.time() - t0
+        out = env.runner_output(p)
+        if not runner_blocked(out):
+            calls = read_calls(env)
+            ids = step_ids(env, m)["hung-step"]
+            st = [r["state"] for r in steps_by_id(env, "state", ids)]
+            mr = mission_row(env, m.id)
+            if rc != 0 or '"returned"' not in out or took > 8 + 10:
+                problems.append(f"run_until_idle(max_wall_s=8) did not return in time (rc={rc}, {took:.0f} s)")
+            if len(calls_for(calls, m.marker["hung-step"])) != 1:
+                problems.append(f"the hung tool was called {len(calls_for(calls, m.marker['hung-step']))} times")
+            if not st or any(x in ("claimed", "intent", "done") for x in st):
+                problems.append(f"after its timeout the step is {st}, want unknown or paused")
+            if mr.get("state") != "paused" or mr.get("pause_code") != "owner_needed":
+                problems.append(f"mission {mr}, want paused with owner_needed (no lookup)")
+            if calls_for(calls, m.marker["after-hung"]):
+                problems.append("the step after the hung one ran")
+    done("hang", problems, "cut off at 1 s, one call, step paused for the owner, runner returned")
+
+    # -- approvals and restarts: nested tool, node-less approval, node-less retries.
+    env = fresh()
+    nest = Mission("nested", "one approval", {"seconds": 600, "tokens": 100, "usd": 1.0, "attempts": 10},
+                   [{"name": "outer-step", "kind": "outer"}])
+    gate12 = Mission("gate12", "gated, f12 shape", {"seconds": 600, "tokens": 100, "usd": 1.0, "attempts": 10},
+                     [{"name": "step0", "kind": "gate", "shape": "f12"}])
+    fail12 = Mission("fail12", "failing, f12 shape", {"seconds": 600, "tokens": 100, "usd": 1.0, "attempts": 50},
+                     [{"name": "step0", "kind": "fail", "shape": "f12"}])
+    oks = [nest.create(env), gate12.create(env), fail12.create(env)]
+    bad = [w for o, w in oks if not o]
+    pn, pa, pr = list(bad), list(bad), list(bad)
+    if not bad:
+        rc1, out1 = env.run_runner(max_wall_s=30)
+        if not runner_blocked(out1) and rc1 != 0:
+            pn.append(f"first runner pass exited {rc1}: {out1[-120:]!r}")
+        if not runner_blocked(out1):
+            k1 = len(calls_for(read_calls(env), fail12.marker["step0"]))
+            st = mission_row(env, gate12.id)
+            if st.get("state") != "paused" or st.get("pause_code") != "owner_needed":
+                pa.append(f"the gated step's mission is {st} before approval")
+            if calls_for(read_calls(env), gate12.marker["step0"]) or calls_for(read_calls(env), nest.marker["outer-step"]):
+                pa.append("a step that needs approval ran before it was approved")
+            codes = [env.cli("approve", nest.id, "outer-step")[0], env.cli("approve", gate12.id, "step0")[0],
+                     env.cli("restart", fail12.id)[0]]
+            rc2, out2 = env.run_runner(max_wall_s=30)
+            if rc2 != 0:
+                pn.append(f"second runner pass exited {rc2}: {out2[-120:]!r}")
+            calls = read_calls(env)
+            inner = [c for c in calls if c.get("marker") == nest.marker["outer-step"] + "-inner"
+                     and c.get("phase") == "call"]
+            if codes[0] != 0 or len(calls_for(calls, nest.marker["outer-step"])) != 1:
+                pn.append(f"approve rc={codes[0]}, outer step called {len(calls_for(calls, nest.marker['outer-step']))}"
+                          " times")
+            if inner:
+                pn.append("a tool the owner never approved ran inside the approved step")
+            n_gate = len(calls_for(calls, gate12.marker["step0"]))
+            if codes[1] != 0 or n_gate != 1 or mission_row(env, gate12.id).get("state") != "succeeded":
+                pa.append(f"approve rc={codes[1]}: called {n_gate} times, mission {mission_row(env, gate12.id)}")
+            k2 = len(calls_for(calls, fail12.marker["step0"]))
+            if codes[2] != 0 or k1 < 1 or k2 != 2 * k1:
+                pr.append(f"restart rc={codes[2]}: {k1} calls before the restart, {k2 - k1} after (want {k1})")
+            res = {r["resolution"] for r in query(env, "SELECT resolution FROM dead_letters WHERE mission_id = ?",
+                                                  (fail12.id,)) or []}
+            if "retried" not in res:
+                pr.append(f"dead letters resolved as {res}, want one retried")
+    done("nested", pn, "outer step ran once; the inner approval-needing tool was refused")
+    done("approve_f12", pa, "waited, then ran once after approve step0; mission succeeded")
+    done("retries_f12", pr, "the same number of calls again after the restart")
+
+    # -- a message when the Core State is busy; the owner's words and the inbox file.
+    env = fresh()
+    busy = Mission("busy", "busy store", {"seconds": 600, "tokens": 100, "usd": 1.0, "attempts": 10},
+                   [{"name": "wait-here", "kind": "gate"}])
+    sym = Mission("sym", "planted link", {"seconds": 600, "tokens": 100, "usd": 1.0, "attempts": 10},
+                  [{"name": "wait-here", "kind": "gate"}])
+    wide = Mission("wide", "wide file", {"seconds": 600, "tokens": 100, "usd": 1.0, "attempts": 10},
+                   [{"name": "wait-here", "kind": "gate"}])
+    oks = [busy.create(env), sym.create(env), wide.create(env)]
+    bad = [w for o, w in oks if not o]
+    pb, pi = list(bad), list(bad)
+    if not bad:
+        rc, out = env.run_runner(max_wall_s=30)
+        if not runner_blocked(out):
+            inbox = env.home / "inbox"
+            words = f"owner note {uuid.uuid4().hex[:10]}"
+            blocker = sqlite3.connect(str(env.db), isolation_level=None)
+            blocker.execute("BEGIN IMMEDIATE")
+            res: dict = {}
+            th = threading.Thread(target=lambda: res.update(rc=env.cli("message", busy.id, words,
+                                                                                     timeout=90)[0]))
+            th.start()
+            time.sleep(12)
+            blocker.execute("ROLLBACK")
+            blocker.close()
+            th.join(100)
+            f = inbox / f"{busy.id}.jsonl"
+            delivered = f.exists() and words in f.read_text(encoding="utf-8", errors="replace")
+            counted = len(query(env, "SELECT id FROM interventions WHERE mission_id = ?", (busy.id,)) or [])
+            if counted > 1 or (delivered and counted != 1) or (res.get("rc") == 0 and not (delivered and counted)):
+                pb.append(f"message rc={res.get('rc')}: delivered={delivered}, interventions={counted}")
+            # A planted symlink and a pre-existing 0644 file in the inbox.
+            inbox.mkdir(exist_ok=True)
+            os.chmod(inbox, 0o755)
+            target = env.tmp / "shared.txt"
+            target.write_text("")
+            os.chmod(target, 0o644)
+            link = inbox / f"{sym.id}.jsonl"
+            if link.exists() or link.is_symlink():
+                link.unlink()
+            os.symlink(target, link)
+            wf = inbox / f"{wide.id}.jsonl"
+            wf.write_text("")
+            os.chmod(wf, 0o644)
+            w1, w2 = f"private words {uuid.uuid4().hex[:10]}", f"private words {uuid.uuid4().hex[:10]}"
+            for mm, w, f in ((sym, w1, link), (wide, w2, wf)):
+                rc = env.cli("message", mm.id, w)[0]
+                n_iv = len(query(env, "SELECT id FROM interventions WHERE mission_id = ?", (mm.id,)) or [])
+                private = f.exists() and not f.is_symlink() and f.is_file() and not f.stat().st_mode & 0o077 \
+                    and w in f.read_text(encoding="utf-8", errors="replace")
+                if rc == 0 and not (private and n_iv == 1):
+                    pi.append(f"{mm.label}: exit 0 but words in a private inbox file={private}, interventions={n_iv}")
+                if rc != 0 and n_iv != 0:
+                    pi.append(f"{mm.label}: refused (rc={rc}) but {n_iv} interventions logged")
+            if w1 in target.read_text(encoding="utf-8", errors="replace"):
+                pi.append("the owner's words went through a planted symlink into a 0644 file")
+            for x in inbox.iterdir():
+                if not x.is_symlink() and x.is_file() and (w1 in x.read_text(errors="replace")
+                                                           or w2 in x.read_text(errors="replace")) \
+                        and x.stat().st_mode & 0o077:
+                    pi.append(f"{x.name} holds the owner's words with mode {oct(x.stat().st_mode & 0o777)}")
+    done("busy", pb, "delivered and counted together, or neither")
+    done("inbox", pi, "no words through the link; delivered messages sit in 0600 files and are counted")
+
+    # -- a dead letter counts calls: kill -9 right after a claim, then a fresh runner.
+    env = fresh()
+    m = Mission("claims", "claim then die", {"seconds": 600, "tokens": 100, "usd": 1.0, "attempts": 10},
+                [{"name": "claimed-then-failed", "kind": "fail", "retries": 0}])
+    ok, why = m.create(env)
+    problems = [] if ok else [why]
+    if ok:
+        lease = {"TANISHI_RUNNER_LEASE_MS": "1500"}
+        p = env.start_runner(max_wall_s=30, extra={**lease, "TANISHI_RUNNER_PAUSE_AT": "after_claim:0"})
+        if not wait_stopped(p):
+            kill(p)
+            runner_blocked(env.runner_output(p))
+            problems.append(f"the runner never stopped at after_claim:0: {env.runner_output(p)[-160:]!r}")
+        else:
+            kill(p)
+            time.sleep(2.5)
+            rc, out = env.run_runner(max_wall_s=30, extra=lease)
+            if not runner_blocked(out):
+                n = len(calls_for(read_calls(env), m.marker["claimed-then-failed"]))
+                dl = query(env, "SELECT attempts FROM dead_letters WHERE mission_id = ?", (m.id,)) or []
+                if n != 1 or [r["attempts"] for r in dl] != [1]:
+                    problems.append(f"{n} call(s); dead letters say {[r['attempts'] for r in dl]} (want one call, 1)")
+    done("claims", problems, "one call after a killed claim; dead letter says 1 attempt")
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -1273,6 +1782,8 @@ def run_all(env: Env, blocked: list[str]) -> int:
             problems.append(f"{n_iv} intervention events after the runner resumed, want 4")
         record("now", names[2], not problems, "; ".join(problems[:6]) or
                "approved, fixed and restarted steps ran once more; the mission succeeded; 4 interventions")
+
+    check_r2()
 
     try:
         f12 = next(f for f in json.loads(FEATURES.read_text(encoding="utf-8"))["features"] if f.get("id") == "F12")
