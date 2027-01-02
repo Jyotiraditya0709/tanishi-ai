@@ -66,8 +66,8 @@
       "title": "The assistant people would actually use",
       "spec": "Chat uses facts saved with /remember; a wrong answer is never saved as a skill; /crews, voice import and the /chat error path fail cleanly; the assistant path has smoke tests that start the real product. POST /screenshot is routed through the policy process before its bug is fixed.",
       "check": "python build/checks/run.py F07",
-      "passes": false,
-      "status": "open",
+      "passes": true,
+      "status": "passes",
       "owner_needed": null
     },
     {

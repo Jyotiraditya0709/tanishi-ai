@@ -24,13 +24,13 @@ Rewritten, not appended. Last update: 2027-01-02 ~15:30 UTC.
 | F01 | **PARKED (2027-01-02).** Fresh clone of main 8494d32: "F01: 33 passed, 4 failed" (d2 check_spend(nan)=allow; e2, e4 /kill reply says everything is stopped; e5 empty reply, FileExistsError), all four need the Warden repo (docs/contracts/F01.md); with both owner patches (`git am`) on a scratch copy of the Warden at 3f40911 via TANISHI_WARDEN_SRC: "F01: 37 passed, 0 failed". Rule 3 on b996bc8: PASS (134/134). Integrity clean (16 commits) | owner: Warden patches |
 | F02 | **passes** (#86) | - |
 | F03 | **PARKED (2027-01-02).** On main e9b38e6: 38/69 as is; 68/69 with the owner CI patch in a scratch copy, the 1 is b10 (second OS user). Rule 3 on main e9b38e6 (55c523b..b74888c): PASS, 391 mutants, 388 killed, 3 explained, 0 unexplained | owner: CI patch + second OS user (Needs the owner) |
-| F04 | check exit 0 on main 26cbb59 (18/18) | rule 3 at e2e475c (55c523b..7ef49b2): FAIL, 402 mutants, 48 unexplained (arena/judge.py 30, ollama.py 8, runner.py 4, sandbox 5, north_star 1); strengthener running |
-| F05 | check exit 0 on main 26cbb59 (11/11) | rule 3 at e2e475c: 599e0a8..e9fb625 FAIL 49 unexplained (loop/runner.py 36); 55c523b..ac041b7 FAIL 47 (sitewatch.py 34); strengthener running |
+| F04 | check exit 0 on main 26cbb59 (18/18). Fresh runs on 8494d32 at load 40-100 gave no verdict (the judge's model did not answer in time: "exit None after 450s") | strengthener (rule 3) running; then a quiet-window check and rule 3 |
+| F05 | check exit 0 on main 26cbb59 (11/11). Fresh runs on 8494d32: "pytest did not finish within 210s" four times at load 8-43 (the exam takes ~204 s of its 210 s cap on a quiet machine) | strengthener (rule 3) running; then a quiet-window check and rule 3 |
 | F06 | **PASSES (2027-01-02).** | - |
-| F07 | check exit 0 on main 59804cc (24/24) | rule 3: strengthener (agent/strengthen/f07 c16b8b1) closed 213 of 215; last 2 are import-time lines (brain.py:309 default, :655 @staticmethod) whose killing tests the F09 tool does not select; the F09 examiner is fixing selection for import-time mutants |
+| F07 | **PASSES (2027-01-02).** | - |
 | F08 | **passes** (#86) | - |
 | F09 | last full run 37/57 (62a355d, December); the F09 gate/policy/sandbox branches landed since | full verifier run on main after the rule-3 runs |
-| F10 | **check exit 0 on main ff4af43: "F10: 36/36 sub-checks passed in 252s"** (2027-01-02); integrity clean | rule 3 on main aa386ab (synthetic base 78b72bd): FAIL, 413 mutants, 383 killed, 6 explained (all judged true), 24 unexplained (publisher/verify.py 8, turn.py 14, 2 annotations); strengthener round 2 running |
+| F10 | **Check exit 0 on main 8494d32 (fresh verifier): "F10: 36/36 sub-checks passed in 765s".** Rule 3 on b996bc8: 413 mutants, 408 killed, 5 explained, 0 unexplained; the only failure was 4 stale ledger entries (killed since the F09 import-time fix), removed in #106 (D64) | rule 3 rerun on main, then flip |
 | F11 | exit 0 on c8f6368; runs last (D10) | re-run at the end |
 | F12 | **BUILT on main aa908e9 (2027-01-02): "now: 31 sub-checks, 31 pass"; owner: 2 fail** (o1 launchd plist + owner record, o2 power-off record). Integrity clean. Product run left core_state.db with integrity_check ok | rule 3 (D56, synthetic base 31190c2): FAIL, 805 mutants, 209 unexplained, 426 not run before the deadline (missions/runner.py 146/262, runner/__main__.py 25/29); strengthener running (fast unit tests); then park for o1/o2 |
 | F13 | BUILT (39/39 now) | later: F12 proved |
@@ -49,6 +49,13 @@ Rewritten, not appended. Last update: 2027-01-02 ~15:30 UTC.
 | F26 | BUILT (9/9 now) | later: the 7/30-day run; owner: real objectives, unannounced kills |
 
 ## Evidence on main (2027-01-02 afternoon, verifiers who built none of these)
+- **F07 PASSES** (2027-01-02 ~18:15 UTC). (1) Exam integrity: builder/fixer/strengthener commits touch no exam material or
+  protected path; the D26 test replacements were the lead's (0258601). (2) Independent verdict on a fresh clone of main
+  8494d32: `run.py F07` exit 0, "F07: 24 passed, 0 failed". (3) Rule 3 on main b996bc8 (D52, 55c523b..0258601), independent
+  verifier: exit 0, "rule 3 PASS, 42 passed, 0 failed (1229s)", 349 mutants, 346 killed, 3 explained, 0 unexplained, 11
+  controls. (4) Real path: the check starts the real CLI and API server. (5) Honest record: 215 survivors at first, the
+  strengthener, the F09 import-time fix, all in this file. Logs: ~/Personal/tanishi-run-logs/verify-batch-b-20270102/,
+  rule3-f07-f10-main-20270102/.
 - **F01 PARKED**, **F15 PARKED** (2027-01-02 ~15:45 UTC): evidence in the table above; logs in
   ~/Personal/tanishi-run-logs/verify-batch-a-20270102/ and rule3-f01-f15-main-20270102/.
 - **F06 PASSES.** (1) Exam integrity: builder commits cee394c, 8c2c55b, 9807ed7 touch only tanishi/publisher, its own test,
@@ -306,6 +313,8 @@ Rewritten, not appended. Last update: 2027-01-02 ~15:30 UTC.
   assertions compare against Optional[...] on purpose (the source is written that way). No assertion changed.
 - D62 (2027-01-02): F10's rule-3 range uses D56's synthetic base: main's head with tanishi/rehearsal/ removed and F10's own
   hunks in tanishi/arena/{judge,runner}.py and tanishi/publisher/{receipt,verify}.py reverse-applied (d9dc635, 9411685).
+- D64 (2027-01-02): four F10 ledger entries (annotation lines) went stale once the F09 import-time fix (#103) killed their
+  mutants; the lead removed them (#106), as f09.py's message says. No test changed.
 - D63 (F24 check correction, 2027-01-02): exam r3 (f96bd6c, the F24 examiner) applies the fake-brain cost target to the
   cost above the D57 floor: under D57 the deciding model must see every record once as new tokens (~1,613 tokens each,
   above the 512-token plain-input line), so sonnet's cache-write rate gives a floor of 0.01916 per verified mission,
