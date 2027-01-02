@@ -16,6 +16,7 @@ import logging
 import os
 import sqlite3
 import threading
+import time
 from typing import Any
 
 from tanishi.core_state import events, l3
@@ -42,14 +43,15 @@ class HeartbeatWorker(threading.Thread):
         super().__init__(name="mission-heartbeat", daemon=True)
         self.db_path, self.lease_ms = db_path, lease_ms
         self._cond = threading.Condition()
-        self._target: tuple[int, int, float] | None = None
+        self._target: tuple[int, int, float, float] | None = None
         self._quit = False
         self._conn: sqlite3.Connection | None = None
 
     def watch(self, step_id: int, fence: int, timeout_s: float) -> None:
         period = min(10.0, max(0.05, timeout_s / 8))
         with self._cond:
-            self._target = (step_id, fence, period)
+            # a hung act is not kept alive for ever: the beats stop at twice its timeout, so the watchdog can see it
+            self._target = (step_id, fence, period, time.monotonic() + 2 * timeout_s + 1.0)
             self._cond.notify_all()
         if not self.is_alive():
             self.start()
@@ -80,6 +82,9 @@ class HeartbeatWorker(threading.Thread):
                         return
                     if self._target != target:
                         continue
+                    if time.monotonic() > target[3]:
+                        self._cond.wait()  # silent until the next watch()/clear()
+                        continue
                 self._beat(target[0], target[1])
         finally:
             if self._conn is not None:
@@ -100,7 +105,12 @@ class HeartbeatWorker(threading.Thread):
 
 def effective_timeout(registry: Any, name: str, pol: policy.Policy) -> float:
     """The step's timeout: its own, else its capability contract's, else the tool's registry timeout, else 120 s."""
-    if pol.timeout_s:
+    return explicit_timeout(registry, name, pol) or DEFAULT_TIMEOUT_S
+
+
+def explicit_timeout(registry: Any, name: str, pol: policy.Policy) -> float | None:
+    """The same, but None when nothing names one (then the act is bounded only by the runner's wall clock)."""
+    if pol.timeout_s and pol.timeout_s != DEFAULT_TIMEOUT_S:
         return float(pol.timeout_s)
     entry = (getattr(registry, "contracts", None) or {}).get(name)
     t = getattr(getattr(entry, "contract", None), "timeout_s", None)
@@ -112,7 +122,7 @@ def effective_timeout(registry: Any, name: str, pol: policy.Policy) -> float:
         t = _registry_timeout_seconds(tool)
         if t:
             return float(t)
-    return DEFAULT_TIMEOUT_S
+    return None
 
 
 def scan(conn: sqlite3.Connection, *, now_ms: int | None = None) -> list[dict[str, Any]]:
@@ -121,11 +131,10 @@ def scan(conn: sqlite3.Connection, *, now_ms: int | None = None) -> list[dict[st
     grace_ms = int(grace_s() * 1000)
     stuck: list[dict[str, Any]] = []
     rows = conn.execute(
-        "SELECT s.id, s.mission_id, s.heartbeat_ms, n.commitment FROM mission_steps s "
-        "LEFT JOIN plan_nodes n ON n.goal_id = s.node_id WHERE s.state IN ('claimed', 'intent') "
-        "ORDER BY s.id").fetchall()
+        "SELECT s.id, s.mission_id, s.heartbeat_ms, s.node_id FROM mission_steps s "
+        "WHERE s.state IN ('claimed', 'intent') ORDER BY s.id").fetchall()
     for r in rows:
-        timeout = policy.parse(r["commitment"]).timeout_s or DEFAULT_TIMEOUT_S
+        timeout = policy.load(conn, r["id"], r["node_id"]).timeout_s or DEFAULT_TIMEOUT_S
         if now - r["heartbeat_ms"] <= timeout * 1000 + grace_ms:
             continue
         with tx(conn):

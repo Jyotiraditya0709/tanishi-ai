@@ -84,3 +84,36 @@ def step_policy(name: str, raw: dict[str, Any]) -> dict[str, Any]:
             raise ValueError(f"step {name}: timeout_s must be above zero")
         d["timeout_s"] = t
     return d
+
+
+# ---------------------------------------------------------------- where a step's policy is kept
+
+DEFAULT_CAPS = {"seconds": 3600.0, "tokens": 200_000.0, "usd": 0.0, "attempts": 100.0}  # D55: the API cap is $0
+
+
+def load(conn: Any, step_id: int, node_id: str | None) -> Policy:
+    """A step's policy: its plan node's commitment, or (a step without a node) the latest `step_policy` event."""
+    if node_id:
+        row = conn.execute("SELECT commitment FROM plan_nodes WHERE goal_id=?", (node_id,)).fetchone()
+        return parse(row[0] if row else None)
+    row = conn.execute("SELECT payload FROM events WHERE kind='step_policy' "
+                       "AND json_extract(payload, '$.step_id') = ? ORDER BY id DESC LIMIT 1", (step_id,)).fetchone()
+    try:
+        return parse(json.dumps(json.loads(row[0])["policy"])) if row else Policy()
+    except (ValueError, KeyError, TypeError):
+        return Policy()
+
+
+def save(conn: Any, step_id: int, mission_id: str, node_id: str | None, pol: Policy) -> None:
+    """Store it inside the caller's open write transaction (a node's commitment, else one `step_policy` event)."""
+    if node_id:
+        conn.execute("UPDATE plan_nodes SET commitment=? WHERE goal_id=?", (pol.dump(), node_id))
+        return
+    from tanishi.core_state import events
+    events.append(conn, "step_policy", {"step_id": step_id, "policy": json.loads(pol.dump())}, "l3.f13", mission_id)
+
+
+def calls(conn: Any, step_id: int) -> int:
+    """How many acts the step has really started: one `step_intent` event is written per act, never per claim."""
+    return conn.execute("SELECT count(*) FROM events WHERE kind='step_intent' "
+                        "AND json_extract(payload, '$.step_id') = ?", (step_id,)).fetchone()[0]

@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import stat
 from typing import Any
 
 from tanishi.core_state import db, events, l3
@@ -58,26 +59,40 @@ def _set_mission(conn: sqlite3.Connection, mission_id: str, frm: str, to: str, r
                                   "reason": reason}, mission_id)
 
 
-def _save_policy(conn: sqlite3.Connection, row: sqlite3.Row, pol: policy.Policy) -> None:
-    if row["node_id"]:
-        conn.execute("UPDATE plan_nodes SET commitment=?, updated_at=? WHERE goal_id=?",
-                     (pol.dump(), l3.now_iso(), row["node_id"]))
+def _save_policy(conn: sqlite3.Connection, mission_id: str, row: sqlite3.Row, pol: policy.Policy) -> None:
+    policy.save(conn, row["id"], mission_id, row["node_id"], pol)
 
 
-def message(conn: sqlite3.Connection, mission_id: str, text: str, *, channel: str = "cli") -> None:
-    """Hand the owner's words to the mission (a private inbox file, 0600) and count the intervention."""
-    _mission(conn, mission_id)
-    if not text.strip():
-        raise OwnerError("an empty message")
+def _write_inbox(mission_id: str, text: str) -> None:
+    """Append the owner's words to a private file: a real file we own, mode 0600, never through a symlink, never one
+    that others can read. Anything else is refused and nothing is written."""
     inbox = db.tanishi_home() / "inbox"
     inbox.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fd = os.open(inbox / f"{mission_id}.jsonl", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    try:
+        if (os.lstat(inbox).st_mode & 0o077) and os.lstat(inbox).st_uid == os.getuid():
+            os.chmod(inbox, 0o700)
+        fd = os.open(inbox / f"{mission_id}.jsonl", os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+    except OSError as exc:
+        raise OwnerError(f"the inbox cannot be opened safely: {exc.strerror}") from exc
     with os.fdopen(fd, "a", encoding="utf-8") as f:
+        st = os.fstat(f.fileno())
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) & 0o077:
+            raise OwnerError("the inbox file is not private (a regular file of ours, mode 0600): refused")
         f.write(json.dumps({"ts": l3.now_iso(), "text": text}, ensure_ascii=False) + "\n")
         f.flush()
         os.fsync(f.fileno())
+
+
+def message(conn: sqlite3.Connection, mission_id: str, text: str, *, channel: str = "cli") -> None:
+    """Hand the owner's words to the mission (a private inbox file) and count the intervention, in one transaction:
+    the write lock is taken first, so a busy Core State fails before any word is delivered, and a words-file that
+    cannot be written safely rolls the intervention back."""
+    if not text.strip():
+        raise OwnerError("an empty message")
     with tx(conn):
+        _mission(conn, mission_id)
         _record(conn, mission_id, "message", "the owner sent a message to the mission", channel)
+        _write_inbox(mission_id, text)
 
 
 def approve(conn: sqlite3.Connection, mission_id: str, step_name: str, *, channel: str = "cli") -> None:
@@ -88,9 +103,9 @@ def approve(conn: sqlite3.Connection, mission_id: str, step_name: str, *, channe
         err = json.loads(s["error"]) if s["error"] else {}
         if s["state"] in ("done", "failed", "dropped") or (s["state"] == "paused" and err.get("kind") != "needs_approval"):
             raise OwnerError(f"step {step_name!r} is {s['state']} and is not waiting for an approval")
-        pol = policy.parse(s["commitment"])
+        pol = policy.load(conn, s["id"], s["node_id"])
         pol.approved = True
-        _save_policy(conn, s, pol)
+        _save_policy(conn, mission_id, s, pol)
         if s["state"] == "paused":
             conn.execute("UPDATE mission_steps SET state='ready', error=NULL, updated_at=? WHERE id=? AND state='paused'",
                          (l3.now_iso(), s["id"]))
@@ -105,13 +120,11 @@ def _reopen(conn: sqlite3.Connection, mission_id: str, only: int | None = None) 
     failed = conn.execute("SELECT id, node_id, attempt, state FROM mission_steps WHERE mission_id=? AND state='failed'"
                           + ("" if only is None else f" AND id={int(only)}"), (mission_id,)).fetchall()
     for s in failed:
-        row = conn.execute("SELECT commitment FROM plan_nodes WHERE goal_id=?", (s["node_id"],)).fetchone() \
-            if s["node_id"] else None
-        if row is not None:
-            pol = policy.parse(row["commitment"])
-            pol.base = s["attempt"]
-            conn.execute("UPDATE plan_nodes SET commitment=?, state='planned', updated_at=? WHERE goal_id=?",
-                         (pol.dump(), ts, s["node_id"]))
+        pol = policy.load(conn, s["id"], s["node_id"])
+        pol.base = policy.calls(conn, s["id"])  # retries count from here: calls already made are not given back
+        policy.save(conn, s["id"], mission_id, s["node_id"], pol)
+        if s["node_id"]:
+            conn.execute("UPDATE plan_nodes SET state='planned', updated_at=? WHERE goal_id=?", (ts, s["node_id"]))
         conn.execute("UPDATE mission_steps SET state='ready', error=NULL, finished_at=NULL, lease_owner=NULL, "
                      "lease_until_ms=0, updated_at=? WHERE id=? AND state='failed'", (ts, s["id"]))
     # steps dropped only because a step they needed had failed get their turn again
