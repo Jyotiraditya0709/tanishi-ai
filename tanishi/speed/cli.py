@@ -12,6 +12,7 @@ from pathlib import Path
 
 from tanishi.brains import claude_plan as cp
 from tanishi.speed import meter, prompts, workload
+from tanishi.speed.runner import Runner
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -59,8 +60,6 @@ def cmd_run(args: argparse.Namespace) -> int:
         print("error: --concurrency must be at least 1", file=sys.stderr)
         return 2
     os.environ[cp.ENV_SWITCH] = "1"  # the plan brain is on for this run only
-    from tanishi.speed.runner import Runner  # after the switch: the registry and the Core State open here
-
     meter.ensure_missions(wl.missions, label=args.label)
     runner = Runner(wl, cfg)
     t0 = time.perf_counter()
