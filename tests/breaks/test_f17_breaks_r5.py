@@ -277,3 +277,15 @@ def test_a_booking_listed_in_the_visitor_s_session_is_not_reported_as_not_done(e
     assert not (bookings and failed), (
         f"the table is booked ({bookings}) but its form step failed as verify_failed and the mission says "
         f"{mission['state']}: {str(mission['report'])[:300]}")
+
+
+def test_keep_in_group_js_ships_with_the_package():
+    """The driver is started with NODE_OPTIONS=--require tanishi/browser/keep_in_group.js, but package-data does not
+    list it: a wheel (non-editable) install has no such file, Node refuses to start and no browser operation works."""
+    import fnmatch
+    import tomllib
+
+    root = Path(__file__).resolve().parents[2]
+    data = tomllib.loads((root / "pyproject.toml").read_text())["tool"]["setuptools"].get("package-data", {})
+    globs = list(data.get("tanishi.browser", [])) + list(data.get("*", [])) + list(data.get("", []))
+    assert any(fnmatch.fnmatch("keep_in_group.js", g) for g in globs), f"package-data for tanishi.browser: {globs}"
