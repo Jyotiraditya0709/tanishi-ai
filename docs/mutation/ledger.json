@@ -1017,6 +1017,411 @@
       "after": "scored.sort(key=lambda s: (-s[0], s[ 0]))",
       "verdict": "equivalent",
       "reason": "scored is built in increasing document index and list.sort is stable, so documents with an equal score stay in index order whatever the second key is; the key (-score, score) orders exactly as (-score, index)"
+    },
+    {
+      "id": "252b1e07bacb",
+      "module": "tanishi/missions/hands.py",
+      "function": "_canonical",
+      "before": "except ValueError:",
+      "after": "except CosmicRayTestingException:",
+      "verdict": "equivalent",
+      "reason": "the handler is never entered: origin_of, called first on the same text, runs the same urlsplit on url.strip() and returns None for any ValueError, and url != url.strip() has already returned False for text with outer whitespace; urlsplit on the unchanged text cannot raise, so naming another exception class changes nothing"
+    },
+    {
+      "id": "654e8375bd9b",
+      "module": "tanishi/missions/hands.py",
+      "function": "_canonical",
+      "before": "return False",
+      "after": "return True",
+      "verdict": "equivalent",
+      "reason": "this return sits in the handler of urlsplit(url) after origin_of(url) has already parsed the same stripped text without error, and url == url.strip() was checked just before, so urlsplit cannot raise and the line never runs"
+    },
+    {
+      "id": "6acce39953ff",
+      "module": "tanishi/missions/hands.py",
+      "function": "_canonical",
+      "before": "explicit = parts.netloc.rpartition(\"]\")[2] if parts.netloc.startswith(\"[\") else parts.netloc.partition(\":\")[2]",
+      "after": "explicit = parts.netloc.rpartition(\"]\")[2] if parts.netloc.startswith(\"[\") else parts.netloc.partition(\":\")[ 1]",
+      "verdict": "equivalent",
+      "reason": "explicit is only tested for truthiness: for a netloc with a port both partition(':')[1] (':') and [2] (the digits) are truthy, for one without a colon both are empty, and for a netloc ending in a bare colon [1] is ':' while [2] is empty, but then netloc never equals the canonical text either way (canon has no trailing colon, or gains ':<port>'), so _canonical returns False in both forms"
+    },
+    {
+      "id": "ff382aa1700f",
+      "module": "tanishi/missions/hands.py",
+      "function": "_fit",
+      "before": "out[k] = v[:max(1, len(v) // 2)]",
+      "after": "out[k] = v[:max( 0, len(v) // 2)]",
+      "verdict": "equivalent",
+      "reason": "the list is only halved when len(v) > 1, and then len(v) // 2 is at least 1, so max(1, len(v) // 2) and max(0, len(v) // 2) are the same number"
+    },
+    {
+      "id": "745d7ddbdf01",
+      "module": "tanishi/missions/hands.py",
+      "function": "_fit",
+      "before": "break",
+      "after": "continue",
+      "verdict": "equivalent",
+      "reason": "this break is the last statement of the loop body (it follows the only other place the loop can end): continue goes to the next round, which finds nothing to cut again and repeats, until range(12) is used up, and then text[:OUTPUT_BUDGET] is returned exactly as after break"
+    },
+    {
+      "id": "72b877c14f5f",
+      "module": "tanishi/missions/hands.py",
+      "function": "_step_input",
+      "before": "return json.loads(row[0]) if row else None",
+      "after": "return json.loads(row[ -1]) if row else None",
+      "verdict": "equivalent",
+      "reason": "the SELECT names one column (input), so row[0] and row[-1] are the same value"
+    },
+    {
+      "id": "4970e68adf9e",
+      "module": "tanishi/missions/hands.py",
+      "function": "_records",
+      "before": "return [r for r in lists[0] if isinstance(r, dict)]",
+      "after": "return [r for r in lists[ -1] if isinstance(r, dict)]",
+      "verdict": "equivalent",
+      "reason": "this branch runs only when len(lists) == 1, and then lists[0] and lists[-1] are the same list"
+    },
+    {
+      "id": "cbe2b826dfdc",
+      "module": "tanishi/missions/hands.py",
+      "function": "_matches",
+      "before": "seen += 1",
+      "after": "seen += 2",
+      "verdict": "equivalent",
+      "reason": "seen is only compared with 0 (return seen > 0), and both seen += 1 and seen += 2 make it positive after a compared field"
+    },
+    {
+      "id": "1093f288f7a9",
+      "module": "tanishi/missions/hands.py",
+      "function": "_lookup_queries",
+      "before": "base = url.split(\"?\", 1)[0]",
+      "after": "base = url.split(\"?\", 2)[0]",
+      "verdict": "equivalent",
+      "reason": "only the first piece of the split is used ([0]); limiting the split to two pieces instead of one leaves the text before the first '?' unchanged"
+    },
+    {
+      "id": "a5e390fe004a",
+      "module": "tanishi/missions/hands.py",
+      "function": "_lookup_queries",
+      "before": "scalars.sort(key=lambda kv: (0 if re.search(r\"ref|reference|external|client\", kv[0], re.IGNORECASE) else",
+      "after": "scalars.sort(key=lambda kv: ( -1 if re.search(r\"ref|reference|external|client\", kv[0], re.IGNORECASE) else",
+      "verdict": "equivalent",
+      "reason": "the sort key only orders three classes (reference-like names, other strings, numbers); -1 instead of 0 for the first class keeps it before the second (1) and the third (2), so the order of the sorted list does not change"
+    },
+    {
+      "id": "6ca150758f69",
+      "module": "tanishi/missions/hands.py",
+      "function": "_lookup_queries",
+      "before": "1 if isinstance(kv[1], str) else 2))",
+      "after": "1 if isinstance(kv[1], str) else 3))",
+      "verdict": "equivalent",
+      "reason": "the sort key only orders three classes (reference-like names 0, other strings 1, numbers); 3 instead of 2 for the last class keeps it after the other two, so the order of the sorted list does not change"
+    },
+    {
+      "id": "ce7536d932f2",
+      "module": "tanishi/missions/hands.py",
+      "function": "Http.get",
+      "before": "out: dict[str, Any] = {\"url\": url, \"status\": status, \"ok\": status < 400}",
+      "after": "out: dict[str, Any] = {\"url\": url, \"status\": status, \"ok\": status <= 400}",
+      "verdict": "equivalent",
+      "reason": "the ok field is only part of the returned text when the status is below 300 (a status of 300 or more returns a ToolFailure instead), and status < 400, <= 400, < 401 and < 399 are all true for every status below 300"
+    },
+    {
+      "id": "9a8db403048f",
+      "module": "tanishi/missions/hands.py",
+      "function": "Http.get",
+      "before": "out: dict[str, Any] = {\"url\": url, \"status\": status, \"ok\": status < 400}",
+      "after": "out: dict[str, Any] = {\"url\": url, \"status\": status, \"ok\": status < 401}",
+      "verdict": "equivalent",
+      "reason": "the ok field is only part of the returned text when the status is below 300 (a status of 300 or more returns a ToolFailure instead), and status < 400, <= 400, < 401 and < 399 are all true for every status below 300"
+    },
+    {
+      "id": "eb6dbc9c388a",
+      "module": "tanishi/missions/hands.py",
+      "function": "Http.get",
+      "before": "out: dict[str, Any] = {\"url\": url, \"status\": status, \"ok\": status < 400}",
+      "after": "out: dict[str, Any] = {\"url\": url, \"status\": status, \"ok\": status < 399}",
+      "verdict": "equivalent",
+      "reason": "the ok field is only part of the returned text when the status is below 300 (a status of 300 or more returns a ToolFailure instead), and status < 400, <= 400, < 401 and < 399 are all true for every status below 300"
+    },
+    {
+      "id": "b8a9ecb49880",
+      "module": "tanishi/missions/hands.py",
+      "function": "Http.get",
+      "before": "out[\"count\"] = len(recs) if recs or isinstance(data, list) else 0",
+      "after": "out[\"count\"] = len(recs) if recs or isinstance(data, list) else 1",
+      "verdict": "equivalent",
+      "reason": "the else branch is never taken: the enclosing if already requires isinstance(data, list) or recs, and the condition of this expression is the same test, so it always yields len(recs)"
+    },
+    {
+      "id": "5040e7f37a85",
+      "module": "tanishi/missions/hands.py",
+      "function": "Http.get",
+      "before": "out[\"count\"] = len(recs) if recs or isinstance(data, list) else 0",
+      "after": "out[\"count\"] = len(recs) if recs or isinstance(data, list) else -1",
+      "verdict": "equivalent",
+      "reason": "the else branch is never taken: the enclosing if already requires isinstance(data, list) or recs, and the condition of this expression is the same test, so it always yields len(recs)"
+    },
+    {
+      "id": "72ff0ecc00af",
+      "module": "tanishi/missions/hands.py",
+      "function": "_new_lines",
+      "before": "if have.get(t, 0) > 0:",
+      "after": "if have.get(t, -1) > 0:",
+      "verdict": "equivalent",
+      "reason": "a line missing from the count is read as zero, and 0 > 0 and -1 > 0 are both false, so it is skipped either way (only a count above zero makes a line count as already seen)"
+    },
+    {
+      "id": "6b5ee67b1bea",
+      "module": "tanishi/missions/hands.py",
+      "function": "Browser.verify_submit",
+      "before": "ok = len(lines) >= 1 and base is not None and len(lines) > prior",
+      "after": "ok = len(lines) >= 0 and base is not None and len(lines) > prior",
+      "verdict": "equivalent",
+      "reason": "the next test, len(lines) > prior, with prior an entry count of zero or more (None only when base is None, and base is not None is also required), already implies len(lines) >= 1, so >= 0 cannot change the result"
+    },
+    {
+      "id": "b0e465fb1994",
+      "module": "tanishi/missions/hands.py",
+      "function": "ReadingSession._settled_text",
+      "before": "last, same = None, 0",
+      "after": "last, same = None, 1",
+      "verdict": "equivalent",
+      "reason": "same is overwritten on the first read: text == last is false then (last is None and text is a string), so the conditional sets same to 0 whatever it started as"
+    },
+    {
+      "id": "6cb74ea1e3c3",
+      "module": "tanishi/missions/hands.py",
+      "function": "ReadingSession._settled_text",
+      "before": "last, same = None, 0",
+      "after": "last, same = None, -1",
+      "verdict": "equivalent",
+      "reason": "same is overwritten on the first read: text == last is false then (last is None and text is a string), so the conditional sets same to 0 whatever it started as"
+    },
+    {
+      "id": "c0c6d2eb699e",
+      "module": "tanishi/missions/hands.py",
+      "function": "ReadingSession._settled_text",
+      "before": "pending = 1",
+      "after": "pending = 2",
+      "verdict": "equivalent",
+      "reason": "pending is only tested against 0 (pending == 0); when the counter cannot be read it is any non-zero number, and 1 and 2 are both non-zero"
+    },
+    {
+      "id": "600f73a94bcc",
+      "module": "tanishi/missions/hands.py",
+      "function": "ReadingSession.op_submit",
+      "before": "elif value in (True, \"true\", \"on\", \"yes\", \"1\", 1):",
+      "after": "elif value in (True, \"true\", \"on\", \"yes\", \"1\", 2):",
+      "verdict": "equivalent",
+      "reason": "True == 1 in Python, so the value 1 already matches the True member of the tuple and replacing the last member 1 by 2 changes no outcome"
+    },
+    {
+      "id": "904cc362d354",
+      "module": "tanishi/plans/store.py",
+      "function": "effective_key",
+      "before": "return json.loads(row[0])[\"inherits\"] if row else idem_key",
+      "after": "return json.loads(row[ -1])[\"inherits\"] if row else idem_key",
+      "verdict": "equivalent",
+      "reason": "the SELECT names one column (payload), so row[0] and row[-1] are the same value"
+    },
+    {
+      "id": "e41664014cd3",
+      "module": "tanishi/plans/store.py",
+      "function": "_may_have_acted",
+      "before": "return kind != \"warden_denied\" and (row[\"attempt\"] or 0) > 0",
+      "after": "return kind != \"warden_denied\" and (row[\"attempt\"] or -1) > 0",
+      "verdict": "equivalent",
+      "reason": "a step's attempt is never below zero (the column is CHECK attempt >= 0, default 0), and None, 0 and -1 all make '(attempt or x) > 0' false, so the test gives the same answer"
+    },
+    {
+      "id": "fdca0708352f",
+      "module": "tanishi/plans/store.py",
+      "function": "_inherit_keys",
+      "before": "except ValueError:",
+      "after": "except CosmicRayTestingException:",
+      "verdict": "equivalent",
+      "reason": "the handler is never entered: mission_steps.input is CHECK json_valid, so json.loads of a stored input cannot raise ValueError"
+    },
+    {
+      "id": "eafced17dd6a",
+      "module": "tanishi/plans/store.py",
+      "function": "_inherit_keys",
+      "before": "continue",
+      "after": "break",
+      "verdict": "equivalent",
+      "reason": "this continue sits in the handler of json.loads(old['input']), which cannot raise because mission_steps.input is CHECK json_valid, so the line never runs"
+    },
+    {
+      "id": "a9d874774d76",
+      "module": "tanishi/plans/store.py",
+      "function": "was_denied",
+      "before": "except ValueError:",
+      "after": "except CosmicRayTestingException:",
+      "verdict": "equivalent",
+      "reason": "the handler is never entered: mission_steps.input and mission_steps.error are CHECK json_valid, so json.loads of them cannot raise ValueError"
+    },
+    {
+      "id": "4e504725642c",
+      "module": "tanishi/plans/store.py",
+      "function": "was_denied",
+      "before": "continue",
+      "after": "break",
+      "verdict": "equivalent",
+      "reason": "this continue sits in the handler of json.loads on mission_steps.error and .input, both CHECK json_valid, so it never runs"
+    },
+    {
+      "id": "842451eec0f1",
+      "module": "tanishi/plans/store.py",
+      "function": "task_result",
+      "before": "if r is None or r[0] is None:",
+      "after": "if r is None or r[ -1] is None:",
+      "verdict": "equivalent",
+      "reason": "the SELECT names one column (output), so r[0] and r[-1] are the same value"
+    },
+    {
+      "id": "aeb1b80fd943",
+      "module": "tanishi/plans/store.py",
+      "function": "task_result",
+      "before": "out = json.loads(r[0])",
+      "after": "out = json.loads(r[ -1])",
+      "verdict": "equivalent",
+      "reason": "the SELECT names one column (output), so r[0] and r[-1] are the same value"
+    },
+    {
+      "id": "e20c5bb7282a",
+      "module": "tanishi/plans/store.py",
+      "function": "task_result",
+      "before": "except ValueError:",
+      "after": "except CosmicRayTestingException:",
+      "verdict": "equivalent",
+      "reason": "the handler is never entered: mission_steps.output is CHECK json_valid, so json.loads of a stored output cannot raise ValueError"
+    },
+    {
+      "id": "cae274a72bad",
+      "module": "tanishi/plans/engine.py",
+      "function": "PlanRunner._after_unknown",
+      "before": "s = self.conn.execute(\"SELECT state FROM mission_steps WHERE id=?\", (step.id,)).fetchone()[0]",
+      "after": "s = self.conn.execute(\"SELECT state FROM mission_steps WHERE id=?\", (step.id,)).fetchone()[ -1]",
+      "verdict": "equivalent",
+      "reason": "the SELECT names one column (state), so fetchone()[0] and fetchone()[-1] are the same value"
+    },
+    {
+      "id": "bb687eb701b3",
+      "module": "tanishi/missions/objective.py",
+      "function": "_title_of",
+      "before": "first = re.split(r\"(?<=[.!?])\\s+|\\n\", text.strip(), maxsplit=1)[0].strip()",
+      "after": "first = re.split(r\"(?<=[.!?])\\s+|\\n\", text.strip(), maxsplit= 2)[0].strip()",
+      "verdict": "equivalent",
+      "reason": "only the first piece of the split is used ([0]), and the first piece is the same whether the text is split at most twice or at most once"
+    },
+    {
+      "id": "c84537edf41a",
+      "module": "tanishi/missions/objective.py",
+      "function": "_title_of",
+      "before": "first = re.split(r\"(?<=[.!?])\\s+|\\n\", text.strip(), maxsplit=1)[0].strip()",
+      "after": "first = re.split(r\"(?<=[.!?])\\s+|\\n\", text.strip(), maxsplit= 0)[0].strip()",
+      "verdict": "equivalent",
+      "reason": "maxsplit=0 means no limit in re.split, and only the first piece ([0]) is used, which is the same as with maxsplit=1"
+    },
+    {
+      "id": "f0d855d1d595",
+      "module": "tanishi/missions/objective.py",
+      "function": "ensure_caps",
+      "before": "have = {r[0] for r in conn.execute(\"SELECT resource FROM budgets WHERE mission_id=?\", (mission_id,))}",
+      "after": "have = {r[ -1] for r in conn.execute(\"SELECT resource FROM budgets WHERE mission_id=?\", (mission_id,))}",
+      "verdict": "equivalent",
+      "reason": "the SELECT names one column (resource), so r[0] and r[-1] are the same value"
+    },
+    {
+      "id": "fc57ea6b573a",
+      "module": "tanishi/missions/serve.py",
+      "function": "plan_brain_chosen",
+      "before": "return os.environ.get(\"TANISHI_PLAN_BRAIN\", \"\").strip().split(\":\", 1)[0] == \"claude\"",
+      "after": "return os.environ.get(\"TANISHI_PLAN_BRAIN\", \"\").strip().split(\":\", 2)[0] == \"claude\"",
+      "verdict": "equivalent",
+      "reason": "only the first piece of the split is compared ([0]), and splitting at most twice instead of once leaves it unchanged"
+    },
+    {
+      "id": "57f57eb11081",
+      "module": "tanishi/missions/serve.py",
+      "function": "_objective_runner_class.ObjectiveRunner._claim_steps",
+      "before": "self._pause(step.mission_id, \"budget\", f\"a cap stopped a task: {exc}\"[:300])",
+      "after": "self._pause(step.mission_id, \"budget\", f\"a cap stopped a task: {exc}\"[: 301])",
+      "verdict": "equivalent",
+      "reason": "the text is f'a cap stopped a task: {exc}' with exc a BudgetExceeded whose message is at most about 150 characters (three %g numbers and fixed words), so no text reaches 299 characters and any clip length near 300 gives the same text"
+    },
+    {
+      "id": "d733e38186d2",
+      "module": "tanishi/missions/serve.py",
+      "function": "_objective_runner_class.ObjectiveRunner._claim_steps",
+      "before": "self._pause(step.mission_id, \"budget\", f\"a cap stopped a task: {exc}\"[:300])",
+      "after": "self._pause(step.mission_id, \"budget\", f\"a cap stopped a task: {exc}\"[: 299])",
+      "verdict": "equivalent",
+      "reason": "the text is f'a cap stopped a task: {exc}' with exc a BudgetExceeded whose message is at most about 150 characters (three %g numbers and fixed words), so no text reaches 299 characters and any clip length near 300 gives the same text"
+    },
+    {
+      "id": "3c264a92a4a8",
+      "module": "tanishi/missions/serve.py",
+      "function": "_objective_runner_class.ObjectiveRunner._ask",
+      "before": "self._pause(mid, \"budget\", f\"a cap stopped a call to the plan brain: {exc}\"[:300])",
+      "after": "self._pause(mid, \"budget\", f\"a cap stopped a call to the plan brain: {exc}\"[: 301])",
+      "verdict": "equivalent",
+      "reason": "the text is f'a cap stopped a call to the plan brain: {exc}' with exc a BudgetExceeded whose message is at most about 150 characters, so no text reaches 299 characters and any clip length near 300 gives the same text"
+    },
+    {
+      "id": "93b8f48ff3a8",
+      "module": "tanishi/missions/serve.py",
+      "function": "_objective_runner_class.ObjectiveRunner._ask",
+      "before": "self._pause(mid, \"budget\", f\"a cap stopped a call to the plan brain: {exc}\"[:300])",
+      "after": "self._pause(mid, \"budget\", f\"a cap stopped a call to the plan brain: {exc}\"[: 299])",
+      "verdict": "equivalent",
+      "reason": "the text is f'a cap stopped a call to the plan brain: {exc}' with exc a BudgetExceeded whose message is at most about 150 characters, so no text reaches 299 characters and any clip length near 300 gives the same text"
+    },
+    {
+      "id": "5b8cec384330",
+      "module": "tanishi/missions/serve.py",
+      "function": "Serve.drive",
+      "before": "return 2",
+      "after": "return 3",
+      "verdict": "equivalent",
+      "reason": "the line is unreachable: drive() calls ensure_caps before testing obj, and for a mission that does not exist (the only case in which load_objective returns None) ensure_caps fails its foreign key first; run() only passes ids read from the missions table"
+    },
+    {
+      "id": "068f1f707b7b",
+      "module": "tanishi/missions/serve.py",
+      "function": "Serve.drive",
+      "before": "return 2",
+      "after": "return 1",
+      "verdict": "equivalent",
+      "reason": "the line is unreachable: drive() calls ensure_caps before testing obj, and for a mission that does not exist (the only case in which load_objective returns None) ensure_caps fails its foreign key first; run() only passes ids read from the missions table"
+    },
+    {
+      "id": "b9e65b570527",
+      "module": "tanishi/missions/serve.py",
+      "function": "Serve.hooks",
+      "before": "done = {json.loads(r[0]).get(\"mission_id\") for r in",
+      "after": "done = {json.loads(r[ -1]).get(\"mission_id\") for r in",
+      "verdict": "equivalent",
+      "reason": "the SELECT names one column (payload), so r[0] and r[-1] are the same value"
+    },
+    {
+      "id": "b5af692dfa7b",
+      "module": "tanishi/missions/serve.py",
+      "function": "Serve.hooks",
+      "before": "ended = [r[0] for r in conn.execute(\"SELECT id FROM missions WHERE state IN ('succeeded','failed','cancelled') \"",
+      "after": "ended = [r[ -1] for r in conn.execute(\"SELECT id FROM missions WHERE state IN ('succeeded','failed','cancelled') \"",
+      "verdict": "equivalent",
+      "reason": "the SELECT names one column (id), so r[0] and r[-1] are the same value"
+    },
+    {
+      "id": "f1c320a68879",
+      "module": "tanishi/missions/serve.py",
+      "function": "Serve.run",
+      "before": "break",
+      "after": "continue",
+      "verdict": "equivalent",
+      "reason": "the check is the first statement of the loop body and stopping only ever goes from False to True, so with continue every remaining objective is skipped one by one exactly as break skips them, and the code after the loop is reached either way"
     }
   ]
 }

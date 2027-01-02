@@ -1064,3 +1064,30 @@ def test_the_key_is_put_away_even_when_the_step_breaks(orunner, monkeypatch):
 def test_module_still_exports_its_names():
     assert sys.modules["tanishi.missions.serve"] is serve_mod and json.dumps({}) == "{}"
     assert objective_mod.BRAIN_CALL_CAP == 40.0
+
+
+def test_a_brain_call_holds_exactly_one_call_while_it_runs(orunner, conn, monkeypatch):
+    mid, _s = _mission_with_steps(conn, 0)
+    orunner._mid = mid
+    conn.execute("UPDATE budgets SET cap=1 WHERE mission_id=? AND resource='brain_calls'", (mid,))
+    during = []
+
+    def parent(self, request):
+        during.append(_budget(conn, mid, "brain_calls"))
+        return {"ok": 1}
+
+    monkeypatch.setattr(PlanRunner, "_ask", parent)
+    assert orunner._ask({}) == {"ok": 1}
+    assert during == [(1.0, 1.0, 0.0)]  # the cap of one call is enough for one call
+    assert _budget(conn, mid, "brain_calls") == (1.0, 0.0, 1.0)
+    pauses = []
+    orunner._pause = lambda m, code, text: pauses.append(code)
+    with pytest.raises(brains.PlanLimitReached):  # and the one call is now spent
+        orunner._ask({})
+    assert pauses == ["budget"]
+
+
+def test_the_objective_runners_annotations_evaluate():
+    cls = serve_mod._objective_runner_class()
+    for name in ("__init__", "_work", "_claim_steps", "_settle", "_ask", "_quarantine", "_act_and_check", "_verify_after_lookup"):
+        typing.get_type_hints(getattr(cls, name), vars(serve_mod), {"Outcome": Outcome})

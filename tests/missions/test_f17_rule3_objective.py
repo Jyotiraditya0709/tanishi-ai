@@ -1,5 +1,6 @@
 """F17 rule 3: tanishi.missions.objective (an objective file becomes a pending mission with its caps)."""
 import json
+import typing
 
 import f17r3_kit as kit
 import pytest
@@ -196,3 +197,15 @@ def test_start_closes_its_connection(conn, tmp_path, monkeypatch):
     monkeypatch.setattr(plans, "tx", lambda c: real_tx(c.inner if isinstance(c, Wrapped) else c))
     objective.start(write(tmp_path, "Order a tea."))
     assert closed == [1]
+
+
+def test_the_origin_and_personal_flag_are_keywords_and_the_signatures_evaluate(conn, tmp_path):
+    p = write(tmp_path, "Order a tea.")
+    with pytest.raises(TypeError):
+        objective.spec_from_file(p, "owner")
+    with pytest.raises(TypeError):
+        objective.start(p, "owner")
+    for fn in (objective.spec_from_file, objective.start, objective.ensure_caps, objective._title_of):
+        hints = typing.get_type_hints(fn)
+        assert hints
+    assert objective.__all__ == ["ensure_caps", "spec_from_file", "start"]
