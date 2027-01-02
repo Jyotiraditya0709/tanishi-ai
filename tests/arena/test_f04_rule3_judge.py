@@ -14,7 +14,7 @@ import typing
 from pathlib import Path
 
 import pytest
-from f04_rule3_helpers import resolve_all
+from f04_rule3_helpers import fresh, resolve_all
 from judge_fakes import scripted_for, write_tasks
 
 import tanishi
@@ -109,10 +109,11 @@ def test_the_funnel_does_not_judge_a_pair_when_either_arm_is_short_of_seeds(monk
 
 
 def test_every_annotation_in_the_judge_resolves():
-    assert resolve_all(judge_mod, vars(runner)) > 8  # judge's ExecutorFor names runner.Attempt
+    assert resolve_all(fresh("tanishi.arena.judge"), vars(runner)) > 8  # judge's ExecutorFor names runner.Attempt
 
 
 def test_judge_signature_shapes():
+    judge_mod = fresh("tanishi.arena.judge")  # this copy runs the module's own lines now
     p = inspect.signature(judge_mod.judge).parameters
     assert [n for n, x in p.items() if x.kind is inspect.Parameter.KEYWORD_ONLY] == ["executor_for", "environ", "on_run"]
     assert [n for n, x in p.items() if x.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD] == [
@@ -126,6 +127,7 @@ def test_judge_signature_shapes():
 
 
 def test_exit_codes_are_distinct_and_documented():
+    judge_mod = fresh("tanishi.arena.judge")
     assert (judge_mod.EXIT_JUDGED, judge_mod.EXIT_ERROR, judge_mod.EXIT_USAGE, judge_mod.EXIT_REFUSED) == (0, 1, 2, 3)
     assert judge_mod.Decision({"decision": "refused"}).exit_code == 3
     assert judge_mod.Decision({"decision": "accepted"}).exit_code == 0

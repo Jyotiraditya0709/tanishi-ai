@@ -6,18 +6,20 @@ from __future__ import annotations
 
 import inspect
 import os
+import tempfile
 import typing
 from dataclasses import FrozenInstanceError
 
 import pytest
+from f04_rule3_helpers import fresh
 
-from tanishi.core_state import predictions as P
 from tanishi.loop import land as L
 from tanishi.loop import workspace as W
 
 
-@pytest.mark.parametrize("mod", [W, L, P], ids=lambda m: m.__name__)
-def test_every_annotation_resolves(mod):
+@pytest.mark.parametrize("name", ["tanishi.loop.workspace", "tanishi.loop.land", "tanishi.core_state.predictions"])
+def test_every_annotation_resolves(name):
+    mod = fresh(name)  # the module's own lines run inside this test
     seen = 0
     for obj in vars(mod).values():
         if getattr(obj, "__module__", None) != mod.__name__:
@@ -34,6 +36,7 @@ def test_every_annotation_resolves(mod):
 
 
 def test_land_signatures_accept_none():
+    L = fresh("tanishi.loop.land")
     assert typing.get_type_hints(L.git)["input"] == bytes | None
     assert typing.get_type_hints(L.git)["env"] == dict[str, str] | None
     assert typing.get_type_hints(L._env)["extra"] == dict[str, str] | None
@@ -41,6 +44,7 @@ def test_land_signatures_accept_none():
 
 
 def test_workspace_records_are_frozen():
+    W = fresh("tanishi.loop.workspace")
     entry = W.Entry(W.MODE_FILE, b"x")
     change = W.Change("a", "add", entry)
     for obj, attr in ((entry, "data"), (change, "op")):
@@ -52,6 +56,7 @@ def test_workspace_records_are_frozen():
 
 
 def test_describe_keeps_twenty_thousand_characters_by_default():
+    W = fresh("tanishi.loop.workspace")
     assert inspect.signature(W.describe).parameters["max_chars"].default == 20000
     change = W.Change("big.txt", "add", W.Entry(W.MODE_FILE, b"a" * 20001))
     (item,) = W.describe([change])
@@ -123,3 +128,41 @@ def test_identity_fills_every_missing_part_even_when_an_earlier_one_is_set(monke
     monkeypatch.delenv("GIT_AUTHOR_NAME")
     assert set(L._identity(tmp_path)) == {"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"}
     assert os.environ["GIT_COMMITTER_NAME"] == "Given Name"
+
+
+def _repo(root):
+    import subprocess
+
+    def git(*args):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.org", *args], cwd=root,
+                              capture_output=True, text=True, check=True).stdout.strip()
+
+    for name, text in (("a.txt", "old\n"), ("b.txt", "bee\n")):
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text)
+    git("init", "-q", "-b", "main")
+    git("add", "-A")
+    git("commit", "-q", "-m", "base")
+    return git
+
+
+def test_land_commits_edits_deletions_and_extra_files_and_leaves_no_index_behind(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git = _repo(repo)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    parent = git("rev-parse", "HEAD")
+    changes = [W.Change("a.txt", "edit", W.Entry(W.MODE_FILE, b"new\n")), W.Change("b.txt", "delete", None),
+               W.Change("run.sh", "add", W.Entry(W.MODE_EXEC, b"#!/bin/sh\n"))]
+    commit = L.land(repo, parent, changes, {"evidence/e.json": b"{}\n"}, "loop/t-1", "loop: t\n\nbody\n")
+    assert git("rev-parse", "loop/t-1") == commit and git("rev-parse", f"{commit}^") == parent
+    tree = L.tree(repo, commit)
+    assert set(tree) == {"a.txt", "run.sh", "evidence/e.json"}
+    assert tree["run.sh"][0] == W.MODE_EXEC and tree["evidence/e.json"][0] == "100644"
+    assert git("show", f"{commit}:a.txt") == "new"
+    assert git("log", "-1", "--format=%s", commit) == "loop: t"
+    assert list(scratch.iterdir()) == []  # the temporary index (and its lock) are gone
+    with pytest.raises(L.GitError):
+        L.land(repo, parent, changes, {}, "loop/t-1", "again\n")  # a branch is never moved

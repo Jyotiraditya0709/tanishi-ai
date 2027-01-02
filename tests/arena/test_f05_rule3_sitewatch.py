@@ -14,6 +14,7 @@ import typing
 from pathlib import Path
 
 import pytest
+from f04_rule3_helpers import fresh
 
 from tanishi.loop import sitewatch as S
 
@@ -25,9 +26,10 @@ def _watch():
 
 
 def test_every_annotation_in_sitewatch_resolves():
+    copy = fresh("tanishi.loop.sitewatch")
     seen = 0
-    for obj in vars(S).values():
-        if getattr(obj, "__module__", None) != S.__name__:
+    for obj in vars(copy).values():
+        if getattr(obj, "__module__", None) != copy.__name__:
             continue
         if inspect.isfunction(obj) or inspect.isclass(obj):
             typing.get_type_hints(obj)
@@ -42,13 +44,14 @@ def test_every_annotation_in_sitewatch_resolves():
 
 
 def test_problems_takes_deep_skip_and_around_by_keyword_only():
-    p = inspect.signature(S.SiteWatch.problems).parameters
+    p = inspect.signature(fresh("tanishi.loop.sitewatch").SiteWatch.problems).parameters
     assert [n for n, x in p.items() if x.kind is inspect.Parameter.KEYWORD_ONLY] == ["deep", "skip", "around"]
     with pytest.raises(TypeError):
         _watch().problems(True)
 
 
 def test_limits_are_the_documented_ones():
+    S = fresh("tanishi.loop.sitewatch")
     assert S.MAX_ROOTS == 64 and S.MAX_ENTRIES == 1_000_000 and S.MAX_REPORT == 65536 and S.MAX_PROBLEMS == 5
 
 

@@ -8,7 +8,7 @@ import types
 import typing
 
 import pytest
-from f04_rule3_helpers import resolve_all
+from f04_rule3_helpers import fresh, resolve_all
 
 from tanishi.arena import ollama
 from tanishi.arena.ollama import (
@@ -106,5 +106,6 @@ def test_the_reply_is_read_with_a_cap_one_byte_over_the_limit(monkeypatch):
 
 
 def test_every_annotation_in_the_ollama_module_resolves():
-    assert resolve_all(ollama) > 8
-    assert typing.get_type_hints(ollama.parse_endpoint)["base_url"] == str | None
+    copy = fresh("tanishi.arena.ollama")
+    assert resolve_all(copy) > 8
+    assert typing.get_type_hints(copy.parse_endpoint)["base_url"] == str | None

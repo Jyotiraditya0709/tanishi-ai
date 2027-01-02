@@ -16,6 +16,7 @@ from dataclasses import FrozenInstanceError
 from pathlib import Path
 
 import pytest
+from f04_rule3_helpers import fresh
 
 from tanishi.core_state import events
 from tanishi.core_state.db import migrate, open_db
@@ -63,22 +64,24 @@ def summary(run_id):
 
 
 def test_every_annotation_in_the_runner_resolves():
+    copy = fresh("tanishi.loop.runner")  # the module's own lines run inside this test
     seen = 0
-    for obj in vars(R).values():
-        if getattr(obj, "__module__", None) != R.__name__:
+    for obj in vars(copy).values():
+        if getattr(obj, "__module__", None) != copy.__name__:
             continue
         if inspect.isfunction(obj) or inspect.isclass(obj):
-            typing.get_type_hints(obj, localns=vars(R))
+            typing.get_type_hints(obj, localns=vars(copy))
             seen += 1
         if inspect.isclass(obj):
             for member in vars(obj).values():
                 if inspect.isfunction(member):
-                    typing.get_type_hints(member, localns=vars(R))
+                    typing.get_type_hints(member, localns=vars(copy))
                     seen += 1
     assert seen > 20
 
 
 def test_keyword_only_markers_are_where_the_signatures_put_them():
+    R = fresh("tanishi.loop.runner")
     kinds = {n: p.kind for n, p in inspect.signature(R._task_list).parameters.items()}
     assert kinds["allow_empty"] is inspect.Parameter.KEYWORD_ONLY and kinds["tasks"].name == "POSITIONAL_OR_KEYWORD"
     init = inspect.signature(R.LoopRunner.__init__).parameters
@@ -91,6 +94,7 @@ def test_keyword_only_markers_are_where_the_signatures_put_them():
 
 
 def test_a_loop_result_is_frozen_and_defaults_to_no_human_time_and_no_cost():
+    R = fresh("tanishi.loop.runner")
     res = R.LoopResult(accepted=False, reason="r", run_id="x")
     assert res.human_minutes == 0.0 and res.cost == 0.0 and res.branch is None and res.stage == ""
     with pytest.raises(FrozenInstanceError):
