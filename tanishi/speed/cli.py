@@ -59,9 +59,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         print("error: --concurrency must be at least 1", file=sys.stderr)
         return 2
     os.environ[cp.ENV_SWITCH] = "1"  # the plan brain is on for this run only
-    from tanishi.speed.runner import (
-        Runner,  # after the switch: the registry and the Core State open here
-    )
+    from tanishi.speed.runner import Runner  # after the switch: the registry and the Core State open here
 
     meter.ensure_missions(wl.missions, label=args.label)
     runner = Runner(wl, cfg)
@@ -78,21 +76,15 @@ def cmd_run(args: argparse.Namespace) -> int:
     (out / f"trace-{cfg.label.replace(',', '+')}-s{args.seed}-c{args.concurrency}.jsonl").write_text(
         "\n".join(json.dumps({"mission_id": r.mission.id, "error": r.error, "trace": r.trace}) for r in runs) + "\n",
         encoding="utf-8")
-    dbg = Path("/private/tmp/tanishi-scratch/builder-f24/dbg3")  # DEBUG-ONLY: removed before the last commit
-    if dbg.is_dir():
-        (dbg / f"trace-{os.getpid()}.jsonl").write_text(
-            "\n".join(json.dumps({"mission_id": r.mission.id, "error": r.error, "trace": r.trace}) for r in runs))
+    for r in runs:
+        if r.error:
+            print(f"mission {r.mission.id}: {r.error}", file=sys.stderr)
     ok = sum(1 for r in runs if r.effect_ok)
     print(f"{cfg.label}: {len(runs)} missions attempted, {ok} delivered, {wall:.1f}s, {rows} rows")
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
-    dbg = Path("/private/tmp/tanishi-scratch/builder-f24/dbg3")  # DEBUG-ONLY: removed before the last commit
-    if dbg.is_dir():
-        import faulthandler
-        import signal
-        faulthandler.register(signal.SIGUSR1, file=open(dbg / f"stacks-{os.getpid()}.txt", "w"), all_threads=True)  # noqa: SIM115
     args = _parser().parse_args(argv)
     if args.command == "run":
         return cmd_run(args)
