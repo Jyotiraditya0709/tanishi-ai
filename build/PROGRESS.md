@@ -54,8 +54,11 @@ Rewritten, not appended. Last update: 2027-01-01, Level 3 setup (no agents ran; 
   F25 now 19/19, later L1-L4 passed (later L5: records on main; owner O1: launchd); F26 now 9/9 (later: the 7/30-day run;
   owner: real objectives, unannounced kills).
 - Integrity clean for all of these (builders' non-merge commits touch no exam material or protected path).
-- Cross-checked BUILT on the landing branch, landing in #87: F16 now 27/27 (later: real brain), F22 now 20/20 (later:
-  pilot, full run, publication).
+- F16 BUILT on main 26cbb59: "labels: now 27/27 pass, later 0/1 pass" (later: one real planning run on the owner's plan).
+- F22 BUILT on main 26cbb59: "now: 20 sub-checks, 20 pass", later 3 not run (pilot, full run, publication: hours of
+  local-model time). Integrity clean for both; held-out hashes match.
+- D58 (2027-01-02): tests/loop/test_site_area.py's hook test clears PYTHONPATH (setup only); under the F09 tool an outer
+  sitecustomize shadowed its venv's own and failed every rule-3 baseline that judged it. PR #90 with F03's strengthener.
 
 ## Evidence on main (2027-01-02, fresh clones of origin/main c8f6368, verifiers who built none of these)
 - **F02 PASSES (flipped by #86, 2027-01-02).** `python build/checks/run.py F02` exit 0, "F02: 21 passed, 0 failed". Integrity
@@ -78,6 +81,17 @@ Rewritten, not appended. Last update: 2027-01-01, Level 3 setup (no agents ran; 
   Hypothesis tests ~87 s, per-step workspace fingerprint and sitewatch scans), so any load tips it over. A quieter run of
   c8f6368 gave "F05: 11/11 sub-checks passed" (builder's run, not a verdict). The check is not changed: the formal
   verification runs in a quiet window, after #85 brings F05's strengthener tests for rule 3.
+- F04 PROVED on main 26cbb59 (quiet window, load 5.1): "F04: 18/18 sub-checks passed in 452s"; real judge on a private
+  gemma3:4b accepted the helpful candidate and rejected the harmful one. Integrity clean. Rule 3 running (55c523b..7ef49b2).
+- F05 PROVED on main 26cbb59 (load 3.0): "F05: 11/11 sub-checks passed". Integrity clean, pinned hashes match. Rule 3
+  running (599e0a8..e9fb625 and 55c523b..ac041b7).
+- F01 on main 59804cc: 33/37 with the live Warden source (d2, e2, e4, e5 fail); 37/37 with the owner's two Warden patches
+  on a scratch copy: the 4 are owner-only. Rule 3 (e9fb625..b937ad3) FAIL with 6 unexplained survivors (1 real gap in
+  proactive_speak.py:38, 5 annotation mutants); strengthener running (agent/strengthen/f01b). Then park.
+- F15 rule 3 (D56 synthetic base..4c738c5): FAIL, 559 unexplained (session.py 0/310 killed: tests probably not run in
+  the harness); strengthener running (agent/strengthen/f15).
+- F06 strengthener (PR #89): survivors 41 -> 14 -> 1, last one has a fast test; confirm after #89 lands.
+- D57 (F24): the model that decides an effect must see the actual, redacted tool results it depends on.
 - F07 PROVED on main 59804cc: `run.py F07` "F07: 24 passed, 0 failed", hermetic, real CLI and API server started. Integrity
   clean (#67; test edits are the lead's D26 follow-up 0258601). Rule 3 (D52: merge-base(55c523b, agent/assistant/f07)..head)
   queued behind the four mutation runs now going.
@@ -264,6 +278,13 @@ Rewritten, not appended. Last update: 2027-01-01, Level 3 setup (no agents ran; 
 - D54 (F13): a step's timeout applies to its act; past it the act is an unknown outcome (look up, else pause). Heartbeats
   never keep a hung act alive past its timeout, and run_until_idle(max_wall_s) always returns.
 - D55 (F13): every mission has caps; one created without caps gets the policy's default caps, stored as budgets rows.
+- D56 (2027-01-02, amended): rule 3 for a Level 3 entry built on the moving landing branch uses a synthetic, local-only
+  base commit in the verifier's clone: the entry's head with the entry's own product paths restored to the builder's base.
+  `f09.py --changed <synthetic>..<entry head>` then mutates exactly the entry's product changes (F09_ONLY and --changed
+  cannot be combined).
+- Check correction (F12, 2027-01-02): n22's capability declared no arguments, so F14's call() refused every call as
+  invalid_args before the adapter ran; the examiner fixed the check and documented the contract row (bcdd5c8 on
+  agent/exam/f12-r2). Held-out material unchanged.
 
 ## Incidents
 - 2027-01-02: the F25 builder grepped lines from other entries' checks in build/checks/ (their TANISHI_GUARD=0 settings)

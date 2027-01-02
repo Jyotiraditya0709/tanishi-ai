@@ -164,7 +164,7 @@
       "spec": "A persistent hierarchy of goals, projects, tasks and dependencies, with deadlines and commitments. Given an objective, Tanishi writes a plan whose every task names its capability, its done-check and its dependencies, runs independent tasks in parallel, and replans when a task fails or new information arrives. She drops a task that has become irrelevant and records why. The done-check for the whole objective is written before the first task runs.",
       "check": "python build/checks/run.py F16",
       "passes": false,
-      "status": "open",
+      "status": "built",
       "owner_needed": null,
       "milestone": "M1",
       "after": [
@@ -246,7 +246,7 @@
       "spec": "A preregistered experiment with three arms: no notes, sham notes of equal length from unrelated tasks, and learned notes. Ten independent learning histories per notes arm, 20 practice tasks each; then notes are frozen and 20 new hidden tasks run per history. Same model, token cap and fresh sessions. Grading is deterministic and does not know the arm. Any cheating run counts as a failure. Analysis compares histories, not runs. Three histories are piloted first. Pass: learned notes beat both other arms at one-sided 5%. Fewer tokens alone means cheaper, not better. A null result is published and closes the entry as 'not shown'; it does not earn the M3 sentence.",
       "check": "python build/checks/run.py F22",
       "passes": false,
-      "status": "open",
+      "status": "built",
       "owner_needed": null,
       "milestone": "M3",
       "after": [
