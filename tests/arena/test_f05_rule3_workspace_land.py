@@ -17,6 +17,11 @@ from tanishi.core_state import predictions as P
 from tanishi.loop import land as L
 from tanishi.loop import workspace as W
 
+# Collection-time guard (see test_f05_rule3_runner.py).
+assert inspect.signature(W.describe).parameters["max_chars"].default == 20000
+typing.get_type_hints(W.describe)
+typing.get_type_hints(P._resolve)
+
 
 @pytest.mark.parametrize("name", ["tanishi.loop.workspace", "tanishi.loop.land", "tanishi.core_state.predictions"])
 def test_every_annotation_resolves(name):

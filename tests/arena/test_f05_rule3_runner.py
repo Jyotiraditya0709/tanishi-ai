@@ -24,6 +24,16 @@ from tanishi.loop import runner as R
 from tanishi.loop import workspace as W
 from tanishi.observability.attribution import Verdict
 
+# Collection-time guard: the module-level lines of the runner (a signature, a default, an annotation) are checked when
+# this file is collected, so a corrupted one stops the run at once instead of after the slower tests of the module.
+_init = inspect.signature(R.LoopRunner.__init__).parameters
+assert all(_p.kind is inspect.Parameter.KEYWORD_ONLY for _n, _p in _init.items() if _n != "self")
+assert R.LoopResult.__dataclass_fields__["human_minutes"].default == 0.0
+assert R.LoopResult.__dataclass_fields__["cost"].default == 0.0
+for _fn in (R.LoopRunner.__init__, R.LoopRunner._check_unchanged, R.LoopRunner._decide, R.LoopRunner._land,
+            R.LoopRunner._expected, R.LoopRunner._untouched, R.LoopRunner._site, R._task_list):
+    typing.get_type_hints(_fn, localns=vars(R))
+
 PRACTICE = ["p-1", "p-2", "p-3"]
 FRONTIER = ["f-1", "f-2"]
 SEEDS = [1, 2, 3, 4, 5]

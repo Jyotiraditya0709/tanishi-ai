@@ -9,6 +9,11 @@ from f04_rule3_helpers import fresh, resolve_all
 import tanishi.sandbox
 from tanishi.sandbox import backends, core
 
+# Collection-time guard (see test_f04_rule3_ollama.py): the documented defaults, checked when the file is collected.
+_params = inspect.signature(core.Sandbox.__init__).parameters
+assert _params["max_processes"].default == 64 and _params["max_disk_mb"].default == 128
+typing.get_type_hints(backends.pick_loopback_backend)
+
 
 def test_every_annotation_in_the_sandbox_modules_resolves():
     assert tanishi.sandbox is not None

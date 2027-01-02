@@ -21,6 +21,10 @@ from tanishi.arena.ollama import (
 )
 from tanishi.arena.task import TaskBrief
 
+# Collection-time guard: a corrupted signature in the module under test stops this file from being collected at all,
+# so the mutation harness sees it at once instead of after every slower test of the module has run.
+assert typing.get_type_hints(ollama.parse_endpoint)["base_url"] == str | None
+
 
 def _brief(prompt="2+2?", timeout_s=10.0):
     return TaskBrief("t1", "arith", "heldout", prompt, timeout_s, ())
