@@ -53,6 +53,21 @@ def _usage(out: dict) -> Usage:
     return Usage(n("input_tokens"), n("cache_creation_input_tokens"), n("cache_read_input_tokens"), n("output_tokens"))
 
 
+class FailedCall(Exception):
+    """A `claude` call that ran and failed (an error answer, a plan limit, no structured output, a timeout). It used
+    tokens all the same: `usage` is what the CLI reported, or an estimate (bytes / 4 of what was sent) when it said
+    nothing. `cause` is the error the caller handles."""
+
+    def __init__(self, cause: Exception, usage: Usage, t_start: float, t_end: float) -> None:
+        super().__init__(str(cause))
+        self.cause, self.usage, self.t_start, self.t_end = cause, usage, t_start, t_end
+
+
+def _estimate(system: str, argv: list[str], prompt: str) -> Usage:
+    n = len((system + "\n" + " ".join(argv) + "\n" + prompt).encode("utf-8"))
+    return Usage(input_tokens=-(-n // 4))
+
+
 def ask_sync(system: str, prompt: str, schema: dict, *, model: str, timeout: float = 300) -> tuple[dict, Usage, float, float]:
     """The same command as `ask_plan`. Returns (structured output, usage, t_start, t_end) on perf_counter's clock."""
     cp._refuse_unless_allowed(False)
@@ -73,13 +88,19 @@ def ask_sync(system: str, prompt: str, schema: dict, *, model: str, timeout: flo
             except FileNotFoundError:
                 raise cp.BrainRefused("the claude command is not installed") from None
             except subprocess.TimeoutExpired:
-                raise cp.BrainError(f"claude did not answer within {timeout}s") from None
+                raise FailedCall(cp.BrainError(f"claude did not answer within {timeout}s"),
+                                 _estimate(system, argv, prompt), t0, time.perf_counter()) from None
             t1 = time.perf_counter()
-    structured = cp._read_answer(r)  # raises PlanLimit or BrainError; text is never an action
     try:
-        usage = _usage(json.loads(r.stdout))
+        out = json.loads(r.stdout)
     except ValueError:
-        usage = Usage()
+        out = None
+    reported = isinstance(out, dict) and isinstance(out.get("usage"), dict)
+    usage = _usage(out) if reported else _estimate(system, argv, prompt)
+    try:
+        structured = cp._read_answer(r)  # raises PlanLimit or BrainError; text is never an action
+    except (cp.PlanLimit, cp.BrainError) as e:
+        raise FailedCall(e, usage, t0, t1) from None
     return structured, usage, t0, t1
 
 

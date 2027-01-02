@@ -6,6 +6,7 @@ attempt (latency and cost). Each row has a `measurement` event, whose id goes in
 from __future__ import annotations
 
 import dataclasses
+import json
 import uuid
 from typing import Any
 
@@ -87,6 +88,28 @@ def ensure_missions(missions: list, *, label: str) -> None:
                 l3.insert(conn, l3.Mission(id=m.id, objective=m.objective, owner=l3.Owner.TANISHI,
                                            origin=_ORIGIN.get(label, l3.MissionOrigin.TEST), created_at=now,
                                            updated_at=now, state=l3.MissionState.RUNNING, started_at=now))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def finish_mission(run: MissionRun) -> None:
+    """Move the mission to a terminal state and say so: `succeeded` only when its one delivery was confirmed by the
+    tool's verify step, `failed` otherwise, with the reason. Emits a `mission_state` event."""
+    if run.effect_ok:
+        to, reason, report = l3.MissionState.SUCCEEDED, "delivered and verified", None
+    else:
+        why = run.error or ("the delivery was not confirmed" if run.effect_attempted else "no delivery was made")
+        to, reason = l3.MissionState.FAILED, why
+        report = l3.MissionReport(did=tuple(t.tool for t in run.tools), not_done=("deliver",), why=why)
+    now = l3.now_iso()
+    events.emit("mission_state", {"mission_id": run.mission.id, "from": "running", "to": str(to),
+                                  "pause_code": None, "reason": reason[:300]}, actor=ACTOR, session_id=run.mission.id)
+    conn = store.connect()
+    try:
+        conn.execute("UPDATE missions SET state = ?, updated_at = ?, finished_at = ?, report = ? WHERE id = ?",
+                     (str(to), now, now, None if report is None else json.dumps(dataclasses.asdict(report)),
+                      run.mission.id))
         conn.commit()
     finally:
         conn.close()
