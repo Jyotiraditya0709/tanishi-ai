@@ -945,6 +945,69 @@
       "after": "args = {\"ref\": refs[ -1]}",
       "verdict": "equivalent",
       "reason": "_advance returns early when `not refs or len(refs) != 1`, so refs holds exactly one ref at the line building args and refs[0] and refs[-1] are the same element"
+    },
+    {
+      "id": "5eaa3c120ea8",
+      "module": "tanishi/arena/ollama.py",
+      "function": "is_cloud_model",
+      "before": "last = model.strip().rsplit(\"/\", 1)[-1]",
+      "after": "last = model.strip().rsplit(\"/\", 2)[-1]",
+      "verdict": "equivalent",
+      "reason": "is_cloud_model keeps only the last element of the split, and that element is the text after the final slash whether the split stops after one slash or after two (maxsplit only changes how many earlier pieces there are), so `last` is the same for every model name"
+    },
+    {
+      "id": "0a9488ed8ae6",
+      "module": "tanishi/arena/judge.py",
+      "function": "_stored_payload",
+      "before": "return json.loads(row[0])",
+      "after": "return json.loads(row[ -1])",
+      "verdict": "equivalent",
+      "reason": "_stored_payload selects the single column `payload`, so the row has one element and row[-1] is row[0]"
+    },
+    {
+      "id": "a88123bbba85",
+      "module": "tanishi/loop/sitewatch.py",
+      "function": "_startup",
+      "before": "return name.endswith(\".pth\") or name == \"pyvenv.cfg\" or name.split(\".\", 1)[0] in STARTUP_NAMES",
+      "after": "return name.endswith(\".pth\") or name == \"pyvenv.cfg\" or name.split(\".\", 2)[0] in STARTUP_NAMES",
+      "verdict": "equivalent",
+      "reason": "only the first piece of the split is used ([0]), and the text before the first dot is the same whether the split stops after one dot or after two"
+    },
+    {
+      "id": "9ef276b56264",
+      "module": "tanishi/loop/workspace.py",
+      "function": "manifest",
+      "before": "for dirpath, dirnames, filenames in os.walk(root, followlinks=False):",
+      "after": "for dirpath, dirnames, filenames in os.walk(root, followlinks=True):",
+      "verdict": "equivalent",
+      "reason": "manifest removes every symlink to a directory from dirnames before os.walk descends (it lists them as links instead), so os.walk never has a link to follow and followlinks changes nothing"
+    },
+    {
+      "id": "6786640a58cb",
+      "module": "tanishi/loop/sitewatch.py",
+      "function": "SiteWatch._check_root",
+      "before": "budget[0] -= len(entries)",
+      "after": "budget[ -1] -= len(entries)",
+      "verdict": "equivalent",
+      "reason": "budget is always the one-element list [MAX_ENTRIES] made in problems(), so budget[-1] and budget[0] are the same element"
+    },
+    {
+      "id": "8a2a61a7e0b8",
+      "module": "tanishi/loop/sitewatch.py",
+      "function": "SiteWatch._check_root",
+      "before": "if budget[0] < 0:",
+      "after": "if budget[ -1] < 0:",
+      "verdict": "equivalent",
+      "reason": "budget is always the one-element list [MAX_ENTRIES] made in problems(), so budget[-1] and budget[0] are the same element"
+    },
+    {
+      "id": "b0c4dfe486a1",
+      "module": "tanishi/loop/sitewatch.py",
+      "function": "SiteWatch.problems",
+      "before": "break",
+      "after": "continue",
+      "verdict": "equivalent",
+      "reason": "the check sits at the top of the loop and only _check_root (skipped once the list is full) adds to out, so after the list is full every later root hits the same check again and is skipped: continue skips them all just as break leaves the loop, and only the wasted iterations differ"
     }
   ]
 }
