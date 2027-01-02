@@ -88,6 +88,11 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    dbg = Path("/private/tmp/tanishi-scratch/builder-f24/dbg3")  # DEBUG-ONLY: removed before the last commit
+    if dbg.is_dir():
+        import faulthandler
+        import signal
+        faulthandler.register(signal.SIGUSR1, file=open(dbg / f"stacks-{os.getpid()}.txt", "w"), all_threads=True)  # noqa: SIM115
     args = _parser().parse_args(argv)
     if args.command == "run":
         return cmd_run(args)

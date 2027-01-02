@@ -48,6 +48,7 @@ class MissionRun:
     mission: Mission
     calls: list[BrainCall] = field(default_factory=list)
     tools: list[ToolRec] = field(default_factory=list)
+    pending: list = field(default_factory=list)  # call() tasks still recording; awaited before the mission ends
     trace: list[dict] = field(default_factory=list)  # what was asked, answered and returned, for --out
     effect_attempted: bool = False
     effect_ok: bool = False
@@ -192,19 +193,42 @@ class Runner:
     # ------------------------------------------------------------ acting
 
     async def _act(self, run: MissionRun, tool: str, args: dict, model: str) -> prompts.Entry:
-        raw: list[str] = []
-        token = RAW_TEXT.set(raw)
+        """Run one tool through `capabilities.call()`.
+
+        A read-only tool's text goes to the brain as soon as the server has answered. Its verify step and its record
+        (the database writes, which are many when lookups run together) finish in the background, off the path the
+        next brain call waits on; `run_mission` awaits them before it ends. A tool with an effect is awaited in full."""
+        loop = asyncio.get_running_loop()
+        read_only = self.workload.tools[tool].read_only
+        got: asyncio.Future[tuple[str, float]] = loop.create_future()
+
+        def give(text: str, at: float) -> None:  # called in the adapter's thread
+            loop.call_soon_threadsafe(lambda: got.done() or got.set_result((text, at)))
+
+        token = RAW_TEXT.set(give)
         t0 = time.perf_counter()
         try:
-            res = await capabilities.call(self.registry, tool, args, mission_id=run.mission.id, brain=l3.CLAUDE_PLAN,
-                                          model=model, personal=False)
+            task = asyncio.ensure_future(capabilities.call(
+                self.registry, tool, args, mission_id=run.mission.id, brain=l3.CLAUDE_PLAN, model=model,
+                personal=False))
         finally:
             RAW_TEXT.reset(token)
+        if read_only:
+            await asyncio.wait({task, got}, return_when=asyncio.FIRST_COMPLETED)
+            if got.done():
+                text, t1 = got.result()
+                run.pending.append(task)
+                run.tools.append(ToolRec(tool, args, t0, t1, True, True, model))
+                run.trace.append({"tool": tool, "input": args, "ok": True, "text": text[:600], "t0": t0, "t1": t1})
+                return prompts.Entry(tool, args, text, True)
+        res = await task
         t1 = time.perf_counter()
         ok = res.status == l3.CallStatus.OK
-        # what the server said, not the log's redacted and clipped copy; an error has no server text
-        text = raw[-1] if ok and raw else (res.output if isinstance(res.output, str) else json.dumps(res.output))
-        run.tools.append(ToolRec(tool, args, t0, t1, ok, self.workload.tools[tool].read_only, model))
+        if got.done():
+            text, t1 = got.result()  # what the server said, not the log's redacted and clipped copy
+        else:
+            text = res.output if isinstance(res.output, str) else json.dumps(res.output)
+        run.tools.append(ToolRec(tool, args, t0, t1, ok, read_only, model))
         run.trace.append({"tool": tool, "input": args, "ok": ok, "text": text[:600], "status": str(res.status),
                           "failure_kind": res.failure_kind, "t0": t0, "t1": t1})
         return prompts.Entry(tool, args, text, ok)
@@ -262,6 +286,9 @@ class Runner:
         except Exception as e:  # noqa: BLE001 - one mission's failure is its outcome, not the run's
             run.error = f"{type(e).__name__}: {str(e)[:200]}"
             logger.warning("mission %s stopped: %s", m.id, run.error)
+        finally:
+            if run.pending:  # the records of the lookups that were handed on early
+                await asyncio.gather(*run.pending, return_exceptions=True)
         return run
 
     async def run_all(self, concurrency: int, seed: int) -> list[MissionRun]:
