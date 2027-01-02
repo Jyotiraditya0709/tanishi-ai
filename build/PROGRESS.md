@@ -54,7 +54,9 @@ Rewritten, not appended. Last update: 2027-01-01, Level 3 setup (no agents ran; 
   unexplained, 2 controls held: "rule 3 PASS, 23 passed, 0 failed (167s)". Honest record: as F02.
 - F11: exit 0, "F11: PASS (real pages: 0 finding(s); controls: 66/66 hold)". Real path: no (claims check by design, D10);
   stays open until the end.
-- F06: exit 0, "F06: 60/60 sub-checks passed in 453s". Integrity clean (#53). Real path yes. Rule 3: queued.
+- F06: exit 0, "F06: 60/60 sub-checks passed in 453s". Integrity clean (#53). Real path yes. Rule 3 (D52, 55c523b..7221090):
+  FAIL, 622 mutants, 41 unexplained survivors in tanishi/publisher (_git 12, verify 8, publish 9, receipt 6, rerun 5,
+  __main__ 1). Strengthener running (agent/strengthen/f06).
 - F03: exit 1, 38 passed, 31 failed: b10 (held-out folder not owned by a second OS user) and d1-d10, d13-d22, e1-e5, e7,
   f1-f3, fc1 (the CI exam-guard owner patch is not applied to .github/). Queued: run with the owner patch applied in a
   scratch copy to confirm every failure is owner-only, then rule 3, then park.
@@ -64,7 +66,9 @@ Rewritten, not appended. Last update: 2027-01-01, Level 3 setup (no agents ran; 
   c8f6368 gave "F05: 11/11 sub-checks passed" (builder's run, not a verdict). The check is not changed: the formal
   verification runs in a quiet window, after #85 brings F05's strengthener tests for rule 3.
 - F03: with the owner CI patch applied in a scratch clone only: "F03: 68 passed, 1 failed"; the one failure is b10
-  (second OS user), owner-only. Parkable once rule 3 passes on its PR diff (D52: 55c523b..b74888c).
+  (second OS user), owner-only. Rule 3 (D52, 55c523b..b74888c): FAIL: baseline red on tests/loop/test_site_area.py (one
+  test, unmutated code), 229 unexplained survivors (needs/cli 92/92, heldout 61, records 51, gate 23, loop/runner 2).
+  Strengthener running (agent/strengthen/f03). Park after rule 3 passes.
 - D52 (2027-01-02): for an entry that landed inside a bundle, the rule-3 range is the PR's own diff:
   merge-base(main at landing, PR head)..PR head. F06: 55c523b..7221090; F03: 55c523b..b74888c.
 
