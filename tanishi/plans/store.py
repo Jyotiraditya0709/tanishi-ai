@@ -108,10 +108,8 @@ def create_objective(conn: sqlite3.Connection, spec: dict[str, Any]) -> str:
 
 
 def personal_default(spec: dict[str, Any]) -> bool:
-    """D53: an objective is personal unless it says `"personal": false`. A held-out objective is synthetic, so it is not."""
-    if "personal" in spec:
-        return bool(spec["personal"])
-    return (spec.get("origin") or "owner") != "heldout"
+    """D53: an objective is personal unless its file says `"personal": false`."""
+    return bool(spec.get("personal", True))
 
 
 def load_objective(conn: sqlite3.Connection, mid: str) -> dict[str, Any] | None:
