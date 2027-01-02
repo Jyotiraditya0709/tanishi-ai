@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stand-in claude for practice runs of the fakes: signed in, and refuses every model call.
+if [ "$1" = "auth" ]; then echo '{"loggedIn": true, "authMethod": "claude.ai"}'; exit 0; fi
+echo '{"is_error": true, "result": "stand-in: no model here"}'; exit 1

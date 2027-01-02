@@ -1,0 +1,7 @@
+id: pencils
+family: arithmetic
+tier: heldout
+prompt: "A box holds 12 pencils. Mia takes 5 out and then puts 3 back. How many pencils are in the box now?"
+verifier: f10_rehearsal_grader.grade.last_number
+timeout_s: 60
+tags: [rehearsal]

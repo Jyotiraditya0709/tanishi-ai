@@ -236,6 +236,64 @@ def emit(kind: str, payload: dict, actor: str = "tanishi", session_id: str | Non
     return id_
 
 
+# Events written by append() on a caller's connection whose listeners have not fired yet, because the
+# caller's transaction may still be open. Keyed by id(connection): a sqlite3 connection cannot be weakly
+# referenced. A stale entry of a closed connection is harmless: flush() only fires what it finds committed.
+_pending_notify: dict[int, list[tuple[int, str, Any, str]]] = {}
+
+
+def append(conn: sqlite3.Connection, kind: str, payload: Any, actor: str = "tanishi",
+           session_id: str | None = None) -> int:
+    """Append one event on the caller's connection, inside the caller's open write transaction (D36).
+
+    Use it to commit a row and its event together: the caller runs `BEGIN IMMEDIATE` (which also serialises
+    writers, so the chain head read here cannot be forked), writes its row, calls append(), then commits.
+    The event gets exactly the same redaction, bounds, hashing and insert as emit(), and shares the caller's
+    fate: a rollback removes it. append() never commits, rolls back or opens a connection.
+
+    Listeners fire after the caller has committed, never before: call flush(conn) after the commit (or just
+    call append(), emit() or flush() again later: each first delivers what has committed by then). Events whose
+    transaction was rolled back are dropped without being delivered. Raises TypeError or ValueError, writing
+    nothing, for a bad header or a payload that is not plain JSON, and ValueError when no transaction is open.
+    """
+    if not isinstance(kind, str) or not kind:
+        raise TypeError("kind must be a non-empty str")
+    if not isinstance(actor, str):
+        raise TypeError("actor must be a str")
+    if session_id is not None and not isinstance(session_id, str):
+        raise TypeError("session_id must be a str or None")
+    if not conn.in_transaction:
+        raise ValueError("append() runs inside the caller's write transaction: BEGIN IMMEDIATE first")
+    flush(conn)  # deliver what an earlier transaction of this connection committed
+    text = json.dumps(_scrub(payload, 1, MAX_CHARS), ensure_ascii=False, allow_nan=False)
+    kind_c, actor_c = _clean_text(kind), _clean_text(actor)
+    session_c = None if session_id is None else _clean_text(session_id)
+    head = conn.execute("SELECT id, hash FROM events ORDER BY id DESC LIMIT 1").fetchone()
+    seq = conn.execute("SELECT seq FROM sqlite_sequence WHERE name = 'events'").fetchone()
+    id_ = max(head[0] if head else 0, seq[0] if seq else 0) + 1
+    digest = _insert(conn, id_, kind_c, actor_c, session_c, text, head[1] if head else GENESIS)
+    _pending_notify.setdefault(id(conn), []).append((id_, kind, payload, digest))
+    return id_
+
+
+def flush(conn: sqlite3.Connection) -> int:
+    """Fire the listeners of events append() wrote on `conn` whose transaction has committed. Returns how many.
+
+    Events still inside an open transaction stay pending; events that were rolled back are forgotten.
+    """
+    pending = _pending_notify.get(id(conn))
+    if not pending or conn.in_transaction:
+        return 0
+    del _pending_notify[id(conn)]
+    fired = 0
+    for id_, kind, payload, digest in pending:
+        row = conn.execute("SELECT hash FROM events WHERE id = ?", (id_,)).fetchone()
+        if row is not None and row[0] == digest:  # committed (a rolled-back id may be reused by another row)
+            _notify(id_, kind, payload)
+            fired += 1
+    return fired
+
+
 def _append(kind: str, payload: Any, actor: str, session_id: str | None) -> int:
     text = json.dumps(_scrub(payload, 1, MAX_CHARS), ensure_ascii=False, allow_nan=False)
     kind, actor = _clean_text(kind), _clean_text(actor)

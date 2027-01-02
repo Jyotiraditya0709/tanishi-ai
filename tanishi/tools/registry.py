@@ -12,18 +12,20 @@ with the final answer incorporating the tool's output.
 """
 
 import asyncio
-import json
+import contextvars
 import inspect
+import json
 import logging
 import time
 import uuid
-from typing import Any, Callable, Optional, Self
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any, Self
 
+from tanishi import safety_switch
 from tanishi.config import tool_params as tool_cfg
 from tanishi.core_state import predictions
 from tanishi.core_state.events import current_task, emit, redact
-from tanishi import safety_switch
 from tanishi.guard import check as guard_check
 
 logger = logging.getLogger(__name__)
@@ -34,6 +36,16 @@ EVENT_LOG_UNAVAILABLE = "Event log unavailable: the tool was not run."
 # The Warden gate (node W1, on by default since F01). None: follow TANISHI_GUARD, read at each call
 # (tanishi/safety_switch.py: on unless explicitly 0/false/off/no). True or False forces it, for tests.
 _GUARD_ON: bool | None = None
+
+
+# The mission the running code belongs to (F14). Set by tanishi.capabilities.mission_scope(). Inside a mission a tool
+# with no capability contract is refused (see ToolRegistry._refuse).
+_mission: contextvars.ContextVar[str | None] = contextvars.ContextVar("tanishi_mission", default=None)
+
+
+def current_mission() -> str | None:
+    """The id of the mission the running code belongs to, or None outside any mission."""
+    return _mission.get()
 
 
 def guard_on() -> bool:
@@ -140,10 +152,10 @@ class ToolDefinition:
     requires_approval: bool = False  # If True, ask user before executing
     category: str = "general"        # "search", "filesystem", "system", "code", "communication"
     risk_level: str = "low"          # "low", "medium", "high"
-    timeout_override: Optional[float] = None  # None=DEFAULT_TOOL_TIMEOUT; 0=handler owns timeout
+    timeout_override: float | None = None  # None=DEFAULT_TOOL_TIMEOUT; 0=handler owns timeout
 
 
-def _registry_timeout_seconds(tool: ToolDefinition) -> Optional[float]:
+def _registry_timeout_seconds(tool: ToolDefinition) -> float | None:
     """Return registry wait_for cap in seconds, or None if the handler owns timing."""
     if tool.timeout_override is not None:
         if tool.timeout_override == 0:
@@ -155,7 +167,7 @@ def _registry_timeout_seconds(tool: ToolDefinition) -> Optional[float]:
 async def _run_handler_with_timeout(
     handler: Callable,
     tool_input: dict,
-    timeout_s: Optional[float],
+    timeout_s: float | None,
 ) -> Any:
     if inspect.iscoroutinefunction(handler):
         coro = handler(**tool_input)
@@ -180,11 +192,15 @@ class ToolRegistry:
 
     def __init__(self):
         self.tools: dict[str, ToolDefinition] = {}
-        self._approval_callback: Optional[Callable] = None
+        self._approval_callback: Callable | None = None
+        # F14: tool name -> its capability contract, for the tools that have one. A tool missing here cannot run
+        # inside a mission. tanishi.capabilities.register_capability() fills it.
+        self.contracts: dict[str, Any] = {}
 
     def register(self, tool: ToolDefinition):
-        """Register a tool."""
+        """Register a tool. A plain registration has no capability contract (and so cannot run in a mission)."""
         self.tools[tool.name] = tool
+        self.contracts.pop(tool.name, None)
 
     def set_approval_callback(self, callback: Callable):
         """Set the function to call when a tool needs user approval."""
@@ -284,6 +300,17 @@ class ToolRegistry:
                 error=f"Unknown tool: {tool_name}. I must be dreaming about capabilities I don't have yet.",
             )
 
+        # F14: inside a mission, only a tool that has a capability contract may run.
+        if current_mission() is not None and tool_name not in self.contracts:
+            return ToolResult(
+                success=False,
+                output="",
+                tool_name=tool_name,
+                execution_time_ms=(time.time() - start) * 1000,
+                error=f"'{tool_name}' has no capability contract, so it cannot run inside a mission.",
+                failure_kind=REFUSED,
+            )
+
         # Check if approval needed (fail-closed: no callback => deny)
         if need_approval:
             if self._approval_callback is None:
@@ -345,11 +372,11 @@ class ToolRegistry:
                     tool_name=tool_name,
                     execution_time_ms=elapsed,
                 )
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 cap = timeout_s if timeout_s is not None else tool_cfg.DEFAULT_TOOL_TIMEOUT
                 last_error, last_kind = f"Timeout after {cap}s", "timeout"
             except Exception as e:
-                last_error, last_kind = f"{type(e).__name__}: {str(e)}", _exception_kind(e)
+                last_error, last_kind = f"{type(e).__name__}: {e!s}", _exception_kind(e)
 
         elapsed = (time.time() - start) * 1000
         return ToolResult(

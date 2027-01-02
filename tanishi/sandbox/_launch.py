@@ -80,7 +80,7 @@ def _landlock(cfg: dict) -> None:
         except OSError:
             continue
         try:
-            rights = handled if _RIGHTS[kind] == -1 else _RIGHTS[kind] & handled
+            rights = _RIGHTS[kind] & handled  # "rw" is -1, every bit: all the kernel handles
             if not os.path.isdir(path):
                 rights &= _FILE_RIGHTS
             if rights:

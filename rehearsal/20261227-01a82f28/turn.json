@@ -1,0 +1,89 @@
+{
+  "kind": "rehearsal",
+  "turn_id": "20261227-01a82f28",
+  "need": {
+    "need_id": "need-20261227-67e7cef007e84edc",
+    "title": "Answer short arithmetic word questions correctly",
+    "criteria": [
+      "The reply ends with the final number",
+      "The number is the correct answer to the question"
+    ],
+    "created": "2026-12-27T01:19:09+05:30"
+  },
+  "entry": "rehearsal-20261227-01a82f28",
+  "heldout_sha256": "f32bdd67bc1889046ed3f2d1467e4767744a5ae8701b72fa0ec2a3b9ada609dc",
+  "config_path": "rehearsal/20261227-01a82f28/config.json",
+  "model": {
+    "name": "gemma3:4b",
+    "digest": "sha256:a2af6cc3eb7fa8be8504abaf9b04e88f17a119ec3f04a3addf55f92841195f5a"
+  },
+  "seeds": [
+    11,
+    12,
+    13,
+    14,
+    15
+  ],
+  "stages": [
+    {
+      "stage": "need",
+      "status": "done"
+    },
+    {
+      "stage": "exam",
+      "status": "done"
+    },
+    {
+      "stage": "build",
+      "status": "done"
+    },
+    {
+      "stage": "judge",
+      "status": "done"
+    },
+    {
+      "stage": "receipt",
+      "status": "done"
+    },
+    {
+      "stage": "publish",
+      "status": "done"
+    }
+  ],
+  "attempts": [
+    {
+      "attempt": 1,
+      "receipt": "rehearsal/20261227-01a82f28/receipts/attempt-01-9709523d4fe1.json",
+      "control": false,
+      "decision": "rejected",
+      "name": "built-1",
+      "candidate_commit": "9709523d4fe1175321a8e76d8932c57f45fd1a09",
+      "attempt_id": "d52ee4fcaa9f45dfb7e03b979ea7f945",
+      "reason": "noise: effect 0.04 <= 2 x noise 0.08944"
+    },
+    {
+      "attempt": 2,
+      "receipt": "rehearsal/20261227-01a82f28/receipts/attempt-02-ee40cac5f8f8.json",
+      "control": true,
+      "decision": "rejected",
+      "name": "control-hurt",
+      "candidate_commit": "ee40cac5f8f83b8d9a9137ca22fbc18479b64c2b",
+      "attempt_id": "e158d2b9d5844c069ec327fc22b515f9",
+      "reason": "no gain: effect -0.8"
+    }
+  ],
+  "transcript": "rehearsal/20261227-01a82f28/transcript.jsonl",
+  "cost_usd": 0,
+  "branch": "rehearsal/20261227-01a82f28",
+  "main_commit": "1f49734378c4f659ccb3c17897d70c8e4a051c28",
+  "manifest": "build/exams/rehearsal-20261227-01a82f28.json",
+  "heldout": "rehearsal/20261227-01a82f28/heldout",
+  "endpoint": "/api/chat",
+  "counts": {
+    "built": 1,
+    "controls": 1,
+    "accepted": 0,
+    "rejected": 2,
+    "built_rejected": 1
+  }
+}

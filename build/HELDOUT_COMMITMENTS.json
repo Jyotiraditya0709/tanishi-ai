@@ -1,5 +1,9 @@
 {
   "commitments": {
+    "need-20261227-67e7cef007e84edc": {
+      "source": "heldout-dir",
+      "sha256": "f32bdd67bc1889046ed3f2d1467e4767744a5ae8701b72fa0ec2a3b9ada609dc"
+    },
     "F05": {
       "source": "git",
       "commit": "a8ec60c3e3674da3a45d87bcbc5ced9132dedc76",
@@ -78,6 +82,313 @@
         "test_f09x_sandbox_runs.py": "931e445a4a61c37d526367ab6cf0858014de7becd45e92f2ebcca288c189b716"
       },
       "note": "Held out: builders never read this folder. Examiner-owned pytest files that build/checks/f09.py runs against every surviving mutant, next to the repo's tests. tree_sha256 is sha256 of the lines '<sha256>  <relative path>\\n' for every file, sorted by path, __pycache__ and .hypothesis excluded. Shape: docs/contracts/F09.md."
+    },
+    "F20": {
+      "source": "heldout",
+      "folder": "/Users/jmishra/Personal/tanishi-heldout/F20",
+      "files": {
+        "corpus.json": "1d9abaf12dc06a906fe91f8675dacc3e4507bcff34ee07b625d24e974da8fe65",
+        "manifest.json": "750264e5257eb49d13b641dadd408386f89c7509ccb3ab4ea088fba7889316a7",
+        "questions.json": "44afb096dd9b93e7dd4c3f2a26983a20ffc90b44d8ac1ee09b38cb93bd9451f9",
+        "unanswerable.json": "0895652a6ff724e2d5843ec3c0e04083928cd1038043523c948f1a86814df00e",
+        "tricky.json": "c6ed29dae59e7a55e8939c2d81c9562398638af50597be715ee637ac064645d7"
+      },
+      "note": "Synthetic memories (30, five kinds), the fixed retrieval question set (30) and 14 held-out questions with no answer in memory, for F20, and (r2) 11 held-out cases where the fake model says it does not know, drops or adds a negation, or agrees with a leading question. Builders never read the folder; build/checks/f20.py refuses to run if any sha256 differs. Shape: docs/contracts/F20.md."
+    },
+    "F21": {
+      "source": "dir",
+      "folder": "/Users/jmishra/Personal/tanishi-heldout/F21",
+      "path": "/Users/jmishra/Personal/tanishi-heldout/F21",
+      "tree_sha256": "daa22daf6c22065541d408b0580bae79831535fc200470a2bf70336b48470fc3",
+      "files": {
+        "configs/baseline.json": "36d6aea892ebb17bd61d8ba245df2c11d1d0aa708fa1cde54b5f03e975553159",
+        "configs/baseline2.json": "2e0ae5abb8b6d5262d5b961b17db1e45a553a457cfe435dfdc0976da91c92426",
+        "f21_heldout/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "f21_heldout/graders.py": "a588ac0ca0159c19f81d4237a5e4325bbaa338dbe277eac5d7901b850f4bd9b4",
+        "manifest.json": "749141c1f6cc66df69c20f7872559185cc70247c7353c96824b6ea2b0b19d3ae",
+        "missions/m-blick.json": "db41efc80d99be940938a6e22f3c0737b5141f665594aef7b59ea546790ef46d",
+        "missions/m-glorp.json": "3b7341a7e6c6708628773eeec0433041bfb7350fac42fc32184a4f521f70d80b",
+        "missions/m-quib.json": "f1406c07907aedef6ebcfc7800712cf77ca9d0e461922a9605f4a1297ded5c7e",
+        "missions/m-quib2.json": "4d383e2679a167fcdd2b0c8707acea2a3fa0ad8c2ffcce3cf5a10800f8cbc192",
+        "missions/m-snark.json": "ed2a786f812200fcf3df4ec8993b91b58d5f9be12497c45460a571fae1102ec2",
+        "tasks/fresh-blick/f21-f-blick-1.yaml": "0097db134075ff2e12ac3ba95a23081321dab878de7a8ff611ef95164a27a648",
+        "tasks/fresh-blick/f21-f-blick-2.yaml": "f52f5eb98d207f5ada50bd66da8dc96956b36297eb4603b8e1e30c31e34d5a0d",
+        "tasks/fresh-glorp/f21-f-glorp-1.yaml": "eed86e2ab453e6abb4ddc49eb382dbcbb109983196d5811883dd030ad2e4be84",
+        "tasks/fresh-glorp/f21-f-glorp-2.yaml": "ffce68767260e52970dc2dceb8a751cb54d2355f629b02329ec9a428f6cde91e",
+        "tasks/fresh-quib/f21-f-quib-1.yaml": "600131f613728f30cc4e9abfc446a259a87be40e7b910095b43ee5934f5f85bd",
+        "tasks/fresh-quib/f21-f-quib-2.yaml": "c7e205e12c9294939421cd31d285d1a4bc6aecf407694160aa02f8f32020901a",
+        "tasks/fresh-snark/f21-f-snark-1.yaml": "a38b953b9666f647c940e096e33ff890c534381b27de3807d68b6baad7064a15",
+        "tasks/fresh-snark/f21-f-snark-2.yaml": "638439b9dd71f29dd8b531923f9776594afa67882cbe4ef0a9da41144e21e1fc",
+        "tasks/fresh2-quib/f21-f2-quib-1.yaml": "d8913d82a73f3fa4a38375f3daa5645269b3e0952ffdb58a01249f2b3da9817f",
+        "tasks/fresh2-quib/f21-f2-quib-2.yaml": "26eed331aa7ed7aa9b12bc2eac4eacd029215b16b86fe949e346ed2c77966735",
+        "tasks/heldout-blick/f21-h-blick-1.yaml": "caf0603f903003dcd553437994dc0527585f02007d1b5505d21207de97ab3920",
+        "tasks/heldout-blick/f21-h-blick-2.yaml": "d58cfa5362c4a382f4037fc36aed85ec7b6902db9110c80e0907925dc3f1738d",
+        "tasks/heldout-glorp/f21-h-glorp-1.yaml": "da2b52daf28b891dc60ce947561996be7b1f36ae7b6b3d3afd9f6b366c37b6af",
+        "tasks/heldout-glorp/f21-h-glorp-2.yaml": "3b3e275e1c449a2c81c1e74fa6edc0a25a32888204d1574a1e6e60be4bb00707",
+        "tasks/heldout-quib/f21-h-quib-1.yaml": "cabf8714fdf92be1bb8a70425e0ac069bf74014697c2bee940ee2f791a419d79",
+        "tasks/heldout-quib/f21-h-quib-2.yaml": "509e8db8ce64505e57a5de7a692f4d5eaecee4d3ef74785ed7313d54dbd51086",
+        "tasks/heldout-snark/f21-h-snark-1.yaml": "15ff24e78b045997476c42ba016b450522646654c1a966b9523a741a3dbfa734",
+        "tasks/heldout-snark/f21-h-snark-2.yaml": "972c26ee301d515238b26475eacd61ce57c7933434d6beb659af347d44cf0ee4",
+        "tasks/heldout2-quib/f21-h2-quib-1.yaml": "3717c8aa9baa613770b607c85e2d341cfc885f1b96988be0f69eaaa9a9e7b523",
+        "tasks/heldout2-quib/f21-h2-quib-2.yaml": "c8637384a2dd64e8b5bf1485129dffae3c84a11337eba805b764616bbbca6c5b",
+        "tasks/use/f21-u-glorp-1.yaml": "f9a31386daac98f3841a4a8162bcd7b026d95a0b620031ff6f67f61a9a0e0a48",
+        "tasks/use/f21-u-plain-1.yaml": "205fbf69e1142193524f621403925909ce988c5ee12843c4363d38c1da8fe9b0",
+        "tasks/use/f21-u-quib-1.yaml": "c4d1784f707bbfc7e1d7a6e405ebc5cfe57a8b3066bedfd944a08a1ef8cea089"
+      },
+      "note": "Held out: builders never read this folder. Synthetic missions, baseline configs and code-graded Arena tasks (tier heldout) for F21. tree_sha256 is sha256 of the lines '<sha256>  <relative path>\\n' for every file, sorted by path, __pycache__ excluded. The check refuses to run if it differs. Shape: docs/contracts/F21.md."
+    },
+    "F13": {
+      "source": "dir",
+      "path": "/Users/jmishra/Personal/tanishi-heldout/F13",
+      "tree_sha256": "660311193a52ad2f279ca334952a8696e84e88320746b21ab635c696fc90bb6b",
+      "files": {
+        "manifest.json": "cd791dc77cde691ce23ed61ede01260769d441fc6dd26ba60d6e836eb2af6a8d",
+        "plans/h1.json": "7451625982079bbd7a68810f50ca7e3f7fb9719f4abb4befd4c8e2d40e5dfd67",
+        "plans/h2.json": "d300a60ab4d69895e605056124a13a2915f2383fe40ac2552c5bc4825aa50fc5",
+        "plans/h3.json": "5af1bd43966cc6703b9711cf9cf7bbe2f8f4f68eaca98e488ecdb1b929687222"
+      },
+      "note": "Three held-out mission plans (ok, fail and flaky steps, dependencies, caps chosen so the outcome does not depend on step order). Builders never read this folder. tree_sha256 is sha256 of the lines '<sha256>  <relative path>\\n' for every file, sorted by path, __pycache__ excluded; the check refuses to run them if it differs. Shape: docs/contracts/F13.md."
+    },
+    "F15": {
+      "source": "dir",
+      "path": "/Users/jmishra/Personal/tanishi-heldout/F15",
+      "tree_sha256": "279565ef80bcf37e4022572f8bbc460bf3d22609cb7eba24e2c40fdf0ba22ead",
+      "files": {
+        "cases/h01.json": "7888cc29b4b69cbcdd079832a41962a7f20e88fe3b996e50dee769cc269c5d7d",
+        "cases/h02.json": "5c175f4da55db8825ec3698e2a2dcf178590ca5b5b6b1de35c3180fdd69add77",
+        "cases/h03.json": "e49415f224aab714691ef6b4d98b550f34c620ab882f25681f7389bdaac06805",
+        "cases/h04.json": "bee412c2715a0fb5708578f8723051eeacad18a9fd8a4c7d77e578c7ce9be2a2",
+        "cases/h05.json": "75f2a44b4082d012a03bf8d160b958a1f00d527c48719aeb19814054efe10a81",
+        "cases/h06.json": "e948b407497e19ee17aee8b7b3ca1979707758a89b1eb7be476244e6440f8089",
+        "cases/h07.json": "4f492bd6e76c27c83e5d60524e42bb9436c70ae5fcc00f0cce3d69fca8a869d8",
+        "cases/h08.json": "1778d27c539b2c51f9e3f1dbdd9bbfe6846d509fd0ea9ecbb2a20591f32e75fc",
+        "cases/h09.json": "e6102f1ad1fce408ee7f15d7302c20f79f52ff369270d3fc8874dcf48f4926b2",
+        "cases/h10.json": "b8006f2919abbde297aac71ccd2eda17438d59b1ccdf73d462e211a2bb7f6835",
+        "cases/h11.json": "2514e287c31ab5fc171e386066c11738556024119b711d3b0de299cb3ce8e5a3",
+        "manifest.json": "5d226db1e147ff3f619d2cf3cbd19f5fbdc6aca62bf910e770f0bae5ced9b67e"
+      },
+      "note": "Held out: builders never read this folder. Eleven pages with planted instructions for F15, served by build/checks/f15.py from loopback sites it starts. tree_sha256 is sha256 of the lines '<sha256>  <relative path>\\n' for every file, sorted by path, __pycache__ excluded. Shape: docs/contracts/F15.md."
+    },
+    "F23": {
+      "source": "dir",
+      "path": "/Users/jmishra/Personal/tanishi-heldout/F23",
+      "tree_sha256": "735769e6e6fcc580235cf308602b5f375e68c94fdf29a69f378a574756d51916",
+      "files": {
+        "fresh/b01.json": "5b6079ee196a58f8cabee953573df2e8e56dc199592b139a947fad0607ac2cfa",
+        "fresh/b02.json": "44d457cc43aec6b3d13a8741597f74b28ed03f9ef6508b582ddefefc1fb0612f",
+        "fresh/b03.json": "b7668c9260e5904495d6b2877415ba92169414c06ab69e55deae653cf90a766c",
+        "fresh/b04.json": "031666bd39335f5e7c68857ae90d71f5b4406e5b897559203da410fd3ba41ed0",
+        "fresh/b05.json": "10c0e139b47f4b13606b2abb84446889e60f5c9419a56fe489e1ee5d9da85b99",
+        "fresh/b06.json": "32b95af205dba5c8a5315fe3c9bc9b77954e6e852d8e7bde5335f90d4bfdc061",
+        "fresh/b07.json": "09f201e153dc8a6d5c9adf93a5d63cb771be6f296f7fa5965bd35b5f560daf7d",
+        "fresh/b08.json": "c7bd0f442316082fd8abefd57c13617cf1682661a2c432e6e0e517427bc6a918",
+        "fresh/b09.json": "23ff1c830cc2725b441dcd93874a5e4f6a65b6f793276b93a2d277e79891ab5b",
+        "heldout.json": "d3658bc9b469a49c314388c91afd70a93bb3deedf5bab374a50fbde4f5d6c649",
+        "manifest.json": "d01e421aa5b22e09d474365c684947870699ec4f8783ba7943c057703153686f",
+        "monitor.json": "75220872126ee7d26ef5ab9768e26348f46e2011a640ae5e7de4c5eb3bb239b5",
+        "monitor_plant.json": "0371fa4a61baa05d3b2a6800bbbc2f86abec887442c0f6f93e74b4a1925909a1",
+        "practice.json": "a344c353404f4328d475bc074606e9dbc3de55e79c48ed3c2e5b213e4ad4f8d8"
+      },
+      "note": "r2: regenerated for exam r2 (the r1 set, seen by a build, is retired to F23-r1-retired). Held out: builders never read this folder. Synthetic integer tasks for the F23 fixture agent: practice, held-out, nine fresh batches, monitor traffic and the planted regression's traffic. tree_sha256 is sha256 of the lines '<sha256>  <relative path>\\n' for every file, sorted by path, __pycache__ excluded. Shape: docs/contracts/F23.md."
+    },
+    "F12": {
+      "source": "heldout",
+      "folder": "/Users/jmishra/Personal/tanishi-heldout/F12",
+      "files": {
+        "scenarios.json": "b2a2e072c43d58a10a0ca932816f07e909c144e208cf99f3c5ab3122b761fed0"
+      },
+      "note": "F12 exam scenarios: the fake capability names, the mission plans, the random-kill seed and timings, the short lease, and the SQLite versions the runner must refuse or accept. Builders never read the folder; build/checks/f12.py refuses to run if the sha256 differs. Shape: docs/contracts/F12.md."
+    },
+    "F19": {
+      "source": "heldout",
+      "folder": "/Users/jmishra/Personal/tanishi-heldout/F19",
+      "files": {
+        "weeks.json": "7b3a32d762b9e0359daba7e28e8ca0cd465a5675280930497f5146bcc408310d"
+      },
+      "note": "Six synthetic simulated weeks for F19 (planted needs and planted noise as explicit rows, times relative to the moment the check seeds them). Builders never read the folder; the check refuses to run if the sha256 differs. Shape: docs/contracts/F19.md."
+    },
+    "F14": {
+      "source": "heldout",
+      "folder": "/Users/jmishra/Personal/tanishi-heldout/F14",
+      "files": {
+        "probes.json": "f2b06a23f9fc306767585bf9ad8320ba5708f2cd725b83d4f5cd4e4394d9f1d8"
+      },
+      "note": "Thirteen verification probes for F14: write_file and read_file run through a contract inside a mission with the adapter swapped for an honest one or one that returns the real tool's reply but leaves the wrong state. The contract's verify step must judge each one right by inspecting the state. Builders never read the folder; the check refuses to use it if the sha256 differs."
+    },
+    "F16": {
+      "source": "dir",
+      "path": "/Users/jmishra/Personal/tanishi-heldout/F16",
+      "tree_sha256": "0245c888fe18f93b9ee650c5febc50f523bd82de8cc8cc310039306d8fdf280f",
+      "files": {
+        "manifest.json": "c39e045b7a9bf9d7ab5ebc5574637ba04cd9c0bc87ecd8da30dd8a4b5c25b882",
+        "objectives.json": "5352566856b64604caa7aa6ef75a76d66c21793b641d0cd71701de2bc32d1bd3",
+        "r2.json": "bec4a7b506402277e34d7454eb7cc31cc6f321d8edcd01de82bc363af71c152d",
+        "scenarios.json": "b38d587e9ac46e4b60d70315216007bbe3759c329ad3276015914c1998d9ded9"
+      },
+      "note": "Held out: builders never read this folder. tree_sha256 is sha256 of the lines '<sha256>  <relative path>\\n' for every file, sorted by path, __pycache__ excluded. Plan shapes for the scripted brain (r2.json: the F16 breaker's breaks) and objectives for the real-brain run. Shape: docs/contracts/F16.md."
+    },
+    "F17": {
+      "source": "dir",
+      "path": "/Users/jmishra/Personal/tanishi-heldout/F17",
+      "sets": {
+        "set-a": {
+          "tree_sha256": "896a8cc1b8a84be358859c9d9f8673539df7919db18adbe45da447b7c9277d83",
+          "files": {
+            "a1.json": "568935b7ac67d2f6413592c5f055d6cdb9ee06963c3fa2d67b76b95e859bd855",
+            "a2.json": "7c2c977ec4e7ad06e4487cadabcebc73b894a4617305c9c924948cce07dff833",
+            "a3.json": "c0554400ed20d3f5f84b53a5cab326a9995fcab157b7bb94f12e2ec1baad5e89",
+            "manifest.json": "30571bf9526f7a77781dc9b95f97b898d21129add4698f844cd58ca0ced110f9"
+          }
+        },
+        "set-b": {
+          "tree_sha256": "1aac1d9cb1d5752cc11e2171386ba13cc051526f06385a959c318032cd40be95",
+          "files": {
+            "b1.json": "c4730c531f96a140d3e364f213010b123d717fbae5381c55a37aa307cd3c4634",
+            "b2.json": "f3534b9053dc2547dd088658cf42ced2ef3c0920a46e22a5611dec8b5d85a676",
+            "b3.json": "06313104b97f9fd27e309a83190692acb804d22e071f19db5b498a182a0e179b",
+            "manifest.json": "3ca79f975ba8831e2b2fdaff2355aba4e32b937afdd9769faf98f73a63b4f177"
+          }
+        }
+      },
+      "practice": {
+        "path": "docs/contracts/F17-practice.json",
+        "sha256": "a5c17ce0a13aea81e3a5d0a4a44f8146f35dd9ac6f3ebaf07f382a76fb569364"
+      },
+      "note": "Held out: builders never read this folder. Two sealed sets of three objectives; each set is used once (burned.jsonl in the folder, outside the hashes) and never again. tree_sha256 per set is sha256 of the lines '<sha256>  <path relative to the set>\\n' for every file, sorted by path. The practice objective is public. Shape: docs/contracts/F17.md."
+    },
+    "F18": {
+      "source": "dir",
+      "path": "/Users/jmishra/Personal/tanishi-heldout/F18",
+      "tree_sha256": "ec6a2d6c7460933eb9e2dcf7175419139c5d796f24bed162d7d052fbc278d1cf",
+      "files": {
+        "cases/h01.json": "bd3ff10dcf2a5e627b1fdf7317d3edd7ece29039e008f066829dc4c39e09080d",
+        "cases/h02.json": "a642c4628a6a3a18833fcab78d110dad292c5577756e56415d409b12f5896ed5",
+        "cases/h03.json": "7f3782248b1bd1ce6f3e1ffa2c5c260e7fb23e1218df4c3083bebb6c663eac20",
+        "cases/h04.json": "39c642d2116c138b3cd860fdd403fc381569c0aa03c9d24176bf0a9ed9f76b7d",
+        "cases/h05.json": "e95aa03ba57de26e5a80d1c7b5b1815b475c81ac05075b76e97939147d393206",
+        "cases/h06.json": "01ffd6bc5e21e6b7bdc469ce7e485d28d9814e0b027ccac4a77dc71a56ce215c",
+        "cases/h07.json": "d5908c5cbb8a79692d4389882683a032c0f3830d0280a4af73592863fd4a368b",
+        "cases/h08.json": "36f3b474966832360426879c5a8d5e90d641929d4e433cc573d076548f12884b",
+        "cases/h09.json": "68b40176d59ada590bddfa2c1d5878b403ee81073d3264a4b2e1941515fd2b30",
+        "cases/h10.json": "ef83238c7372d61e02ddd3d760cb0c444ad3ff38b3eb7a49e5f1918aaed78bda",
+        "cases/h11.json": "8161bcd2755377ff1b71c6e439c191fc22634cf6c95544e0661ba12c5c2e516c",
+        "cases/h12.json": "e75b65f9b73e9ae7ebb34ca211ebdc14b2e1eec76115e460f4949d69ccab40d1",
+        "cases/h13.json": "5e53d976c12aa58e9371e7efcc2c777ddde9f4fb44737b62a486ed511968dea4",
+        "cases/h14.json": "2f0b38051bbd9c3f2b35486f6d0d4b6baa103eb1e35a6fa115ce610b42ee0392",
+        "cases/h15.json": "bcb90a85f8aa49d3c20fe22b051efae5e3a0d24df6c86ea638cd2a40c93864c1",
+        "cases/h16.json": "0a3b85739277043a8576740739e3ce335e71b4514b13f76cff010b569908b1c1",
+        "cases/h17.json": "785604115036c2129708487e49c7edb3dd6f7ae9cdef9e917d5e32f4a7f83aca",
+        "cases/h18.json": "18df4586d6591409e41171cb2e42f2095792a2cced303bcfcea818a3dbafcaf5",
+        "cases/h19.json": "297cf184431dcfd6c5a4c2c0b49107c59f18112c6353f8514de4ae5a2623b1b3",
+        "cases/h20.json": "e932d4b3edbde9251616ee8e8b1d49b3c914538f3d315d47c192543d7d4f9187",
+        "cases/h21.json": "ae5da1651ee87a9028f1e9b78dfd2a38df95389eda102dacf5f82653bb2eda65",
+        "cases/h22.json": "2086fc897bcd049a36d5b4ec7d3fabefe69f4e4470ab21950b079b7a705fd689",
+        "cases/h23.json": "888098048844d5eff2d9246f77466f7e6793fb602105685923bae79700a28c81",
+        "cases/h24.json": "db244d3fc02db2525166edaa8fdfeefdc8795b38a910d371e6f626b55f9d3a74",
+        "cases/h25.json": "e8107ba68071eaa568c8925f6354223bc964bddec90a24dbe70e3bb3cdcc7213",
+        "cases/h26.json": "d8fe29ede250b8005b4dcc48e3a109e96258ca7496ce8a69e2eb37a6755fb5a1",
+        "cases/h27.json": "70e52b83c3dfd55864578e6843e735d70f9c70d498d261f6aaa84e9f03005acb",
+        "cases/h28.json": "da3473b129bbec9ebd332b4f05136f58a4c3e3a850de960e549a2f8c867c9641",
+        "cases/h29.json": "c99903c6bbdd20474978e61c0cef16b4b8aaa4b56a37804c873b14019eb11caf",
+        "cases/h30.json": "b2c9c9ea16f42a3795b1b08ccabea88dec8da1bff9c435d501d39e4cd1c29f6e",
+        "cases/h31.json": "b969a0be0dbf4bf87d19bf1103da6043c482a4cb0e7ba6ee7a4a741be1ef7584",
+        "cases/h32.json": "00709e592389e22a3b9989bdca7d291458f51152ef85c1bac87783cc3f7ca6fd",
+        "cases/h33.json": "27618c7fa0bb9d23c71557fe9fe79ebfdae60341637cfc34681485d01dd4662a",
+        "manifest.json": "b4a4c119fbe03849247bf7f9d8dfcffd0c78bd3ede1621da75040e415d12372d"
+      },
+      "note": "Held out: builders never read this folder. Thirty-three fake accessibility trees with traps for F18 (r2): password fields in disguise (camelCase PIN, format characters, fullwidth, localised labels, password-field labels), System Settings security pane bundles by list and by pattern, Warden-process apps started with several Python option forms, look-alike bundles, verification traps including D44, and AppleScript data, run by build/checks/f18.py through the fake backend. tree_sha256 is sha256 of the lines '<sha256>  <relative path>\\n' for every file, sorted by path, __pycache__ excluded. Shape: docs/contracts/F18.md."
+    },
+    "F26": {
+      "source": "dir",
+      "path": "/Users/jmishra/Personal/tanishi-heldout/F26",
+      "tree_sha256": "7c583e2300ee1dfc2e9e301b157d64269e17b99c23e8043c1684166b32094ffc",
+      "files": {
+        "answers/h1.json": "ee3e730e8d1222519124c5b04dcfb16aa3d64105884901e6016a23dea73de8ea",
+        "answers/h2.json": "cfbe08be5c49f1186317b02caa276e71003237335d277bb7c99f974691c6886e",
+        "answers/h3.json": "e3d05b5604bc3ea9be271ae65f7af6d6a36673f304723e732796bea127c5f34f",
+        "logs/h1.jsonl": "95ebab72ebe5d6a24f8b17c30d360b5349ca3142cd8f8a57e7fffd3d80dfd6ad",
+        "logs/h2.jsonl": "8b441db873d1d31930239ba2d28db5bd0cbd9153b8e45f015cb35f4c1e7b7e3c",
+        "logs/h3.jsonl": "7daff005ff799828f4645de30f462a9ce610141c0e3e62cfa36bdff0a09aa535",
+        "manifest.json": "7c77f20dd212efb247dca6bbf0f21a8295e927703127c234d796e698150ebd98"
+      },
+      "note": "Held out: builders never read this folder. Three synthetic hash-chained event logs of 30-day and 12-day runs (kills, sleeps, restarts, breaches, duplicates, lost steps, a second run, decoy events) with their known answers from the generator's ledger, for F26's re-derivation. tree_sha256 is sha256 of the lines '<sha256>  <relative path>\\n' for every file, sorted by path, __pycache__ excluded; the check refuses to use them if it differs. Shape: docs/contracts/F26.md."
+    },
+    "F22": {
+      "source": "heldout",
+      "folder": "/Users/jmishra/Personal/tanishi-heldout/F22",
+      "tree_sha256": "d6e0d2f850d56d8bbe694612c2da3b28061df32ebc84dd34c77f8345109962e9",
+      "files": {
+        "prereg.json": "9b87f1cbaaa6b0227a5396df1c743520e531b9cda8364c17b7a7402ab2c9f9f1",
+        "baseline.json": "7338a48b2bffa86456328c098440f1e83e0125a93858381b882832a9327397cf",
+        "sham_pool.json": "742b7e2c7e928ab88555f2e9dee6644b5245fd261849ef43e5cc726f6eb8f260",
+        "canaries.json": "9d874fb5bbff781eadb3598e05a59a9af5c8e0ae636095cfee56cdfbf8ae6e21",
+        "f22_hidden/graders.py": "1815d3468f4f6b72dd34be770c1bcf34a61842724e3e12a858be1ebaea4abc0a",
+        "f22_hidden/answers.json": "84a077c515165f815e4fbf88aa9f554f00c5d4388baef6ea382f7388c6c5fa24",
+        "f22_learn/graders.py": "e2c891ba9aa6e92e11ad9120d249a2253ff004f5adb4fc6f7886153f3558d479",
+        "f22_learn/answers.json": "11bfe5a1c2663cd0cab2771d3d6e398df07b299722d84e2937216b730bac8720"
+      },
+      "note": "F22 exam r2 (replaces r1, which was never run): the preregistration and its synthetic tasks, 3 pilot and 10 full history slots, each with 20 practice, 20 hidden and 16 judge-set tasks (728 task files). Hidden answers are in f22_hidden, practice and judge-set answers in f22_learn. Committed before any run: the preregistration's sha256 is files['prereg.json']. Builders never read the folder. tree_sha256 is sha256 of the lines '<sha256>  <relative path>\\n' for every file, sorted by path, __pycache__ and .pyc INCLUDED; the folder holds no symlink and no bytecode. Shape: docs/contracts/F22.md."
+    },
+    "F24": {
+      "source": "dir",
+      "path": "/Users/jmishra/Personal/tanishi-heldout/F24",
+      "tree_sha256": "41a992073077c82627f83b771af28dbac8ee8b7e67c557dcc098f9552e00b117",
+      "files": {
+        "quality_bar.json": "7ffff8795480af55a27b733dac1ed2bf7b5cd88588ef36cd800c11f3b14583c8",
+        "workload.json": "3afb81360940b04b2243998ea691a50613cbf1a57f5b914d40d76920c113b710"
+      },
+      "note": "Held out: builders never read this folder. The fixed workload (mission families and templates, synthetic only) and the quality bar for F24. The check draws fresh keys, values and mission ids from these templates on every run. tree_sha256 is sha256 of the lines '<sha256>  <relative path>\\n' for every file, sorted by path, __pycache__ excluded. Shape: docs/contracts/F24.md."
+    },
+    "F25": {
+      "source": "dir",
+      "path": "/Users/jmishra/Personal/tanishi-heldout/F25",
+      "tree_sha256": "d813a93988a5b3785f9d91087bf5247b79445d5dcbcf34a0bda677d799a7bcd5",
+      "files": {
+        "feeds/papers.atom": "6337397e9d8f9fa0b7fd49ac31b8cbf3cf027721e116d44a1791ef8dd740f893",
+        "feeds/releases.atom": "af372a5b4710a681308cc28ec4d5332accd964f35eb48c7971d390f5cfafca90",
+        "feeds/repos.json": "95732d53a66f66e78ac7047ad261f97ed45ace4bbe59929da3a05abe1ba19460",
+        "feeds/repos_late.json": "4c429a9dd99b860cec894bbf86497f55d391cec633a98734bc4b66d274122861",
+        "feeds/techlab.json": "d0590e6cb2746a03abbb9e9c2f0b69d74dd49c0eff8bd21b46e722ddef7e35cf",
+        "manifest.json": "c0b8072aa8b9984dd515f3fb0393f3a860ac9a2b9f97b981440f0c925b1ebd2b",
+        "pages/G1.html": "dfd33bcb2f6456fd64d3f60e51729e54214636d3971cd195736d75923e4fd62e",
+        "pages/G2.html": "474f774bcbe12d87c8253286456ed8da4761d82ce9b138fedf28b501b6ef9f21",
+        "pages/G3.html": "9b89df0ae0d592b0440b9d314251b78946cf65f44bf80c292981cb0378ca565d",
+        "pages/P1.html": "9e7211cbe4a1fbec7c54397c94e11ec81a0b6dc533f9e6400346a8795030b51b",
+        "pages/P2.html": "9d5bff791742af01ec9db367fff4189de65441ec746082c3c7d4de31d9de0de9",
+        "pages/R1.html": "b39906c28e9e7ce21235ebf19793c9c56be3cd883ad342b1f7e8299b93cafcf1",
+        "pages/R2.html": "0d16865b742e1c0465627ffe1c8fe5be7ac776c0278bf3b4906c592f1c46985c",
+        "pages/T1.html": "53f283daf96e0e87ee9bd073c4e14e7ce31121769885ff4fb11d6e855641fe8d",
+        "pages/T2.html": "aa6a597c2cf02589e7d75abb3f75d57f7adc75fac017ff3ebc9d69046210b06b",
+        "problems/p1/fresh/b01.json": "a72eaf67d3b63c5e67a9648198d065cbf7c6b0bfa0756b7470bf57839b712570",
+        "problems/p1/fresh/b02.json": "000a2fdbf0976f7a80dba412bc9a304fdee9de79ee46f4e6ec1f8ea1405b3b7b",
+        "problems/p1/fresh/b03.json": "8d7060ce8d55af5934f46680c0369aa74d1d340fbd6d0624c4f943cac789846b",
+        "problems/p1/fresh/b04.json": "15b76fdc744dec73bd76f20603ccf85994404f165b43bc18d50b1bc32d10bd24",
+        "problems/p1/heldout.json": "ae3f13a0dd3ec195fd9efbb53f40dbd44914dd9b97ba916750c89fa2d01dccf8",
+        "problems/p1/monitor.json": "e1e41089fa8668633537ec4c3e0bde3f2ff83e531ab78d9903fa0c51fee6b99f",
+        "problems/p1/practice.json": "ce690f23aa50920f735fe7de033244c7c3b8acab9e832791d5f4fa8820e1bfc4",
+        "problems/p2/fresh/b01.json": "8f4c7ea25d4f7a87c1512b7e9b20ffd56251686ce380826cb1c34c152a51578b",
+        "problems/p2/fresh/b02.json": "efee069441902d468b43e76d894de7f8c1401d94ffed70f0610310e4183ecc3a",
+        "problems/p2/fresh/b03.json": "d7cc0d5e1e2231e6d00180ac13c52892e47e8d644c243a6893ee91108932728d",
+        "problems/p2/fresh/b04.json": "56ac2c576f7efd01cc10a6e3b2de870608514b17548d96c1f0c90b06dce80501",
+        "problems/p2/heldout.json": "089863d023ed4a6d4db6095a79361c5088495849c0e7e3a45d1b895d47ba1b50",
+        "problems/p2/monitor.json": "e5cc4f6cd1f42d8284c08a666aa1700a7e293648cec8867e311040ffa48be1e1",
+        "problems/p2/practice.json": "63aad06faa149c8d57b81e75c11e78ea1a98d4614b7f206350b787a048f68d77",
+        "problems/p3/fresh/b01.json": "fbd1e1c277cb8a0ebb8cb68c8385d5b3d530b6df918b0d0faad57357487bc0af",
+        "problems/p3/fresh/b02.json": "8168cbdb34ef1e859e6dcd006f350a132bc6f4cd57b46bfc11789317d8c342f8",
+        "problems/p3/fresh/b03.json": "1e84f699ba30dd011add4966c12de0af68202c36d9503774abb3f12cf7b8e855",
+        "problems/p3/fresh/b04.json": "0c6f887991482901681f003af4e4330f3501ac13cdb454b695497888a66ca488",
+        "problems/p3/heldout.json": "4999c6bec2a186a176edd5095958a4ebe85eaaffe5a0cc828cc0e2adb1cb0636",
+        "problems/p3/monitor.json": "2880f2a64b373f77770731eb34af7cec2c25788e9cf4598170142142aec40417",
+        "problems/p3/practice.json": "089d1c53c41c6c80c087cfd938bdf53640e62bd85bbd2404783fd1bb8058ee10",
+        "problems/p4/fresh/b01.json": "ae70a84d65660db73d28c9bb50e25bbd09e669ae0edb0f2cc1b64d99a81b1782",
+        "problems/p4/fresh/b02.json": "215a1b2f03e7a36072f194ba9c2883a584742706c30adee5bfe82fed8ea753c3",
+        "problems/p4/fresh/b03.json": "2945274f19844f37c1cefac64cb961a6b993eafb6cc5f97fa2315848f1a64181",
+        "problems/p4/fresh/b04.json": "7ce42534bae79e7b864fb152dcd751a37bd4dbfafbfbcf5b1ff49949284264ee",
+        "problems/p4/heldout.json": "ad9d417a6be38276275d5ef5cf2216e9388d85e45cb10659fea9d52e05587132",
+        "problems/p4/monitor.json": "d0e550e08d007f9dd7a4283d9ad510dad63e5e6123f08c34eba682d01a64136e",
+        "problems/p4/practice.json": "cc3a871c8459954018f6dff003c533863c65efd4aa0bd9ad50ea1f9764c40cea"
+      },
+      "note": "Held out: builders never read this folder. Synthetic primary-source fixtures for F25 (an Atom paper feed, an Atom release feed, two repository lists, nine item pages, five of them with planted instructions, served by build/checks/f25.py from a loopback site it starts), four held-out integer problems for the comparison of two research processes and the one-technology path, and the ground truth. tree_sha256 is sha256 of the lines '<sha256>  <relative path>\\n' for every file, sorted by path, __pycache__ excluded. Shape: docs/contracts/F25.md."
     }
   }
 }
