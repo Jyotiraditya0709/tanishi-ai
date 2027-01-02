@@ -1233,6 +1233,87 @@
       "after": "return cmd_run(\"--until-idle\" in args[ 0:])",
       "verdict": "equivalent",
       "reason": "main reaches this line only when args[0] == 'run', which is never '--until-idle', so '--until-idle' in args[0:] is the same as '--until-idle' in args[1:]"
+    },
+    {
+      "id": "0eb87a589d14",
+      "module": "tanishi/mac/__init__.py",
+      "function": "register.get_backend",
+      "before": "if holder[0] is None:",
+      "after": "if holder[ -1] is None:",
+      "verdict": "equivalent",
+      "reason": "`holder` is the one-element list [backend] made two lines earlier and never grown, so holder[-1] and holder[0] name the same slot; the `is None` test reads the same value"
+    },
+    {
+      "id": "5b1b779fc053",
+      "module": "tanishi/mac/__init__.py",
+      "function": "register.get_backend",
+      "before": "holder[0] = PyObjCBackend()",
+      "after": "holder[ -1] = PyObjCBackend()",
+      "verdict": "equivalent",
+      "reason": "`holder` always has exactly one element, so assigning holder[-1] stores into the same slot as holder[0]"
+    },
+    {
+      "id": "f9e07900ae61",
+      "module": "tanishi/mac/__init__.py",
+      "function": "register.get_backend",
+      "before": "return holder[0]",
+      "after": "return holder[ -1]",
+      "verdict": "equivalent",
+      "reason": "`holder` always has exactly one element, so holder[-1] is holder[0]"
+    },
+    {
+      "id": "d7a6945d1f17",
+      "module": "tanishi/mac/backend.py",
+      "function": "PyObjCBackend.app",
+      "before": "return self.AS.AXUIElementCreateApplication(live[0].processIdentifier())",
+      "after": "return self.AS.AXUIElementCreateApplication(live[ -1].processIdentifier())",
+      "verdict": "equivalent",
+      "reason": "the line is reached only after `len(live) != 1` raised, so `live` has exactly one element and live[-1] is live[0]"
+    },
+    {
+      "id": "3691e6f7cb36",
+      "module": "tanishi/mac/tools.py",
+      "function": "one_control",
+      "before": "enabled = _safe(be, hits[0], \"AXEnabled\")",
+      "after": "enabled = _safe(be, hits[ -1], \"AXEnabled\")",
+      "verdict": "equivalent",
+      "reason": "one_control reaches this line only after `not hits` and `len(hits) > 1` both raised, so hits has exactly one element and hits[-1] is hits[0]"
+    },
+    {
+      "id": "48d66d59b4f7",
+      "module": "tanishi/mac/tools.py",
+      "function": "one_control",
+      "before": "return hits[0]",
+      "after": "return hits[ -1]",
+      "verdict": "equivalent",
+      "reason": "one_control returns here only after `not hits` and `len(hits) > 1` both raised, so hits has exactly one element and hits[-1] is hits[0]"
+    },
+    {
+      "id": "a50d1601b497",
+      "module": "tanishi/mac/tools.py",
+      "function": "_state_matches",
+      "before": "if policy.is_password(be, hits[0]):",
+      "after": "if policy.is_password(be, hits[ -1]):",
+      "verdict": "equivalent",
+      "reason": "_state_matches reaches this line only after `len(hits) != 1` returned, so hits has exactly one element and hits[-1] is hits[0]"
+    },
+    {
+      "id": "f331c08d9ef9",
+      "module": "tanishi/mac/tools.py",
+      "function": "_state_matches",
+      "before": "if \"value\" in expect and _text(be.get(hits[0], \"AXValue\")) != expect[\"value\"]:",
+      "after": "if \"value\" in expect and _text(be.get(hits[ -1], \"AXValue\")) != expect[\"value\"]:",
+      "verdict": "equivalent",
+      "reason": "_state_matches reaches this line only after `len(hits) != 1` returned, so hits has exactly one element and hits[-1] is hits[0]"
+    },
+    {
+      "id": "48ba49f6593d",
+      "module": "tanishi/mac/tools.py",
+      "function": "contracts",
+      "before": "def c(name: str, desc: str, schema: dict, *, adapter: str, permission, idem, timeout_s: float, verify: str):",
+      "after": "def c(name: str, desc: str, schema: dict, /, adapter: str, permission, idem, timeout_s: float, verify: str):",
+      "verdict": "equivalent",
+      "reason": "`c` is a local helper of contracts(): its name, desc and schema are passed positionally and every other parameter by keyword at all call sites, so making the parameters before the bare `*` positional-only (`/` in its place) changes nothing any call can observe"
     }
   ]
 }
