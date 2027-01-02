@@ -2,6 +2,7 @@
 docs/contracts/F24.md, so these tests do not prove the check's numbers; they prove the machinery."""
 from __future__ import annotations
 
+import itertools
 import json
 import sqlite3
 import subprocess
@@ -57,7 +58,7 @@ def test_schemas_follow_the_contract():
 
 def _cli(*args: str, env: dict | None = None) -> subprocess.CompletedProcess:
     return subprocess.run([sys.executable, "-m", "tanishi.speed", *args], capture_output=True, text=True, cwd=ROOT,
-                          env=env, timeout=120)
+                          env=env, timeout=120, check=False)
 
 
 def test_help_lists_every_option_and_unknown_technique_is_refused(tmp_path):
@@ -86,7 +87,7 @@ def _run(srv, tmp_path, techniques, *, concurrency=1, seed=0):
     r = subprocess.run([sys.executable, "-m", "tanishi.speed", "run", "--workload", str(tmp_path / "wl"),
                         "--techniques", techniques, "--seed", str(seed), "--concurrency", str(concurrency),
                         "--brain", "plan", "--label", "test", "--out", str(t / "out")],
-                       capture_output=True, text=True, cwd=ROOT, env=env, timeout=300)
+                       capture_output=True, text=True, cwd=ROOT, env=env, timeout=300, check=False)
     assert r.returncode == 0, r.stderr[-2000:]
     calls = [json.loads(x) for x in (t / "fake_claude_calls.jsonl").read_text().splitlines()]
     return t, calls, list(srv.log)
@@ -96,7 +97,7 @@ def _run(srv, tmp_path, techniques, *, concurrency=1, seed=0):
                                         "caching,parallel,clearing,routing"])
 def test_every_arm_delivers_each_mission_once(world, techniques):
     srv, tmp = world
-    t, calls, tools = _run(srv, tmp, techniques)
+    _, calls, tools = _run(srv, tmp, techniques)
     submits = [x for x in tools if x["tool"] == "submit_deliverable"]
     assert len(submits) == 3  # exactly one per mission
     for m in srv.missions:
@@ -104,7 +105,6 @@ def test_every_arm_delivers_each_mission_once(world, techniques):
         assert len(mine) == 1 and f"ANSWER={m['answer']};" in mine[0]["body"]["text"]
     models = {c["model"] for c in calls}
     assert models == ({"sonnet", "haiku"} if "routing" in techniques else {"sonnet"})
-    assert not any("haiku" == c["model"] and "ANSWER" in json.dumps(c) for c in calls[:0])
 
 
 def test_rows_match_what_the_brain_returned(world):
@@ -146,7 +146,7 @@ def test_brain_calls_never_overlap_at_concurrency_three(world):
     srv, tmp = world
     _, calls, _ = _run(srv, tmp, "caching,parallel,clearing,routing", concurrency=3)
     calls.sort(key=lambda c: c["t0"])
-    assert all(a["t1"] <= b["t0"] + 0.02 for a, b in zip(calls, calls[1:]))
+    assert all(a["t1"] <= b["t0"] + 0.02 for a, b in itertools.pairwise(calls))
 
 
 def test_clearing_shrinks_the_prompt(world):
