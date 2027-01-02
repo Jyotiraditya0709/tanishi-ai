@@ -655,8 +655,32 @@ def _checked_answer(question: str, reply: str, evidence: list[Hit], brain: str) 
         return unknown  # it dropped, or added, a "not"
     if _negated(reply) and not any(_negated(h.content) for h in used):
         return unknown
+    asked = set(_tokens(question))
+    if asked & set(_tokens(reply)) and _unsupported_asked(asked, used):
+        return unknown  # the memories name what was asked about, but nothing in them is the thing asked for
     mark = min((h.epistemic for h in used), key=lambda e: _STRENGTH[e])
     return Answer(mark, reply[:500], [h.id for h in used], brain)
+
+
+def _covers(word: str, terms: set[str]) -> bool:
+    """Is `word` in `terms`, allowing a shared 5-letter start (dock, docking, dockside)?"""
+    return word in terms or (len(word) >= 5 and any(t.startswith(word[:5]) or word.startswith(t[:5])
+                                                    for t in terms if len(t) >= 5))
+
+
+def _unsupported_asked(asked: set[str], used: list[Hit]) -> bool:
+    """True when some content word of the question appears in none of the memories the answer would cite.
+
+    The product decides this, not the model: a small model will quote a memory about the same thing ("the trawler
+    Kestrel is at berth 12") when asked for something that memory does not hold ("what colour is it?"). The thing
+    asked for is a word of the question that no cited memory has. Words are compared folded, so 'docked' meets 'docks'.
+
+    It is applied to a reply that restates the question (a model quoting a memory about the same thing). A bare
+    answer word carries no restatement to mislead with, and a question may be worded unlike its memory."""
+    terms: set[str] = set()
+    for h in used:
+        terms |= set(_tokens(" ".join(p for p in (h.content, h.subject, h.predicate, h.object) if p)))
+    return any(not _covers(w, terms) for w in asked)
 
 
 # ---------------------------------------------------------------- measuring
