@@ -2,6 +2,16 @@
 
 Newest first. One short entry after each merged entry, written for the owner, without jargon.
 
+## 2027-01-02 (afternoon, India time): every Level 3 job now has a build
+- The Mac restarted this morning and wiped some test results in progress. They are being run again.
+- The evolution engine (F23) is now built: all 34 of its "now" checks pass, checked by an agent who did not build it.
+- The rehearsal (F10), where she tries to improve herself and the judge decides, passed its whole exam: 36 of 36.
+  One more test-strength check and it can be marked passing.
+- The first full mission (F17) is built. An attacker found six holes, three of them ways around the safety guard, so
+  they are being fixed before the one real run, which can only be tried once per set of secret objectives.
+- Next: the test-strength checks for F03 to F07, F10 and F15, then marking them passing.
+- Waiting on you: the Warden patches (F01), the second computer account (F03), the CI patch (F03).
+
 ## 2027-01-02, about 6 hours in: the first two entries pass
 - F02 (honest failures feed needs) and F08 (privacy completes) now pass. A checker who had no part in them ran each exam
   on a fresh copy of the code and got a clean pass, and a mutation test showed their tests catch deliberate bugs.
@@ -22,16 +32,6 @@ Newest first. One short entry after each merged entry, written for the owner, wi
   the safety guard, and lessons that could be judged again and again until they passed. Each break is now a test,
   and most are fixed. Nothing counts as built until a separate checker confirms it.
 - Waiting on you, as before: the two Warden patches, and the things in "Needs the owner" in PROGRESS.md.
-
-## 2027-01-02 (afternoon, India time): every Level 3 job now has a build
-- The Mac restarted this morning and wiped some test results in progress. They are being run again.
-- The evolution engine (F23) is now built: all 34 of its "now" checks pass, checked by an agent who did not build it.
-- The rehearsal (F10), where she tries to improve herself and the judge decides, passed its whole exam: 36 of 36.
-  One more test-strength check and it can be marked passing.
-- The first full mission (F17) is built. An attacker found six holes, three of them ways around the safety guard, so
-  they are being fixed before the one real run, which can only be tried once per set of secret objectives.
-- Next: the test-strength checks for F03 to F07, F10 and F15, then marking them passing.
-- Waiting on you: the Warden patches (F01), the second computer account (F03), the CI patch (F03).
 
 ## 2027-01-01: the 48-hour sprint is ready to start
 - Level 3 is now 15 jobs, F12 to F26. The plan is to build all of them in 48 hours. None is built yet.
