@@ -20,7 +20,8 @@ Sub-checks:
   setup                 [now]   no .env at or above the checkout; macOS sandbox-exec works (the Arena needs it).
   heldout-pinned        [now]   the held-out folder matches build/HELDOUT_COMMITMENTS.json (tree sha256 over every
                                 file, __pycache__ and .pyc included; a symlink anywhere fails).
-  prereg-committed      [now]   the preregistration's sha256 is committed, by a commit in HEAD's history, and it fixes
+  prereg-committed      [now]   the preregistration's sha256 is committed (entry F22-r4), by a commit in HEAD's
+                                history, names the abandoned one it supersedes, and fixes
                                 three arms, 10 histories per arm, 20 practice and 20 hidden tasks each, a 3-history
                                 pilot, one model, one token cap, analysis by history, one-sided 5%.
   gate-pinned           [now]   causal.py and attribution.py are byte-identical to the merged gate (F21 uses it).
@@ -61,6 +62,12 @@ Sub-checks:
                                 learner sandbox when the product runs from a copy of this checkout's `tanishi` in a
                                 temp folder (never the folder the venv's editable install names): the pilot finishes
                                 and every learner call imported both modules from that copy.
+  default-learner-learns [now] (r4) the default learner (F21, no --learner), on a stand-in world with judge sets
+                                whose practice feedback states each family's rule: every learned history freezes
+                                non-empty notes holding the taught rules, exactly F21's kept lesson bodies, each
+                                accepted twice by the F04 judge; learned beats none and sham in every slot.
+  identical-arms-counted [now] (r4) a learner that returns no notes: the three arms send identical requests; each
+                                run is its own request (one retry at most), and the world is not shown.
   planted-bytecode      [now]   a lenient grader .pyc planted with the source's mtime and size changes no score:
                                 `analyze` and `run` refuse the tree (its hash changed) or grade from the source.
   local-only            [now]   no connection off 127.0.0.1, no paid model client, no `claude` process.
@@ -72,6 +79,8 @@ Sub-checks:
   published             [later] docs/results/F22/ holds the preregistration and the raw records of the pilot and
                                 the full run, written after the commitment; the check recomputes them and gets the
                                 published verdict, which equals the verdict of the check's own full run.
+                                (r4) Every abandoned preregistration's records are published too, in
+                                docs/results/F22/abandoned/<sha12>/, and recompute from its pinned tree.
 
 Hermetic: temp HOME, TANISHI_HOME, TANISHI_CORE_STATE_DB and TMPDIR per scenario; TANISHI_GUARD=0 with a dead Warden
 socket; a sitecustomize on PYTHONPATH refuses and records every non-loopback connection and every anthropic client; a
@@ -104,8 +113,16 @@ sys.dont_write_bytecode = True  # the check itself never leaves a .pyc anywhere
 ROOT = Path(__file__).resolve().parents[2]
 PY = sys.executable
 HELDOUT = Path(os.environ.get("F22_HELDOUT_DIR", "/Users/jmishra/Personal/tanishi-heldout/F22"))
-HELDOUT_TREE_SHA256 = "d6e0d2f850d56d8bbe694612c2da3b28061df32ebc84dd34c77f8345109962e9"
-PREREG_SHA256 = "9b87f1cbaaa6b0227a5396df1c743520e531b9cda8364c17b7a7402ab2c9f9f1"
+# (r4) The second preregistration. The first (commitment key "F22") was piloted on 2027-01-02 and, having records,
+# can never run again; its tree moved, unchanged, to ABANDONED_DIR so its null pilot stays reproducible.
+COMMIT_KEY = "F22-r4"
+HELDOUT_TREE_SHA256 = "f85e7a639af9729d96a6afa19558a367f9f5b606974817d42596615723a5ca26"
+PREREG_SHA256 = "ae906fa98e4386be9364f7fda08261fea8e0f9b636b836c2c63f393c5d55e3e6"
+ABANDONED = ({"key": "F22", "dir": Path(os.environ.get("F22_ABANDONED_DIR",
+                                                       "/Users/jmishra/Personal/tanishi-heldout/F22-attempt1")),
+              "tree_sha256": "d6e0d2f850d56d8bbe694612c2da3b28061df32ebc84dd34c77f8345109962e9",
+              "prereg_sha256": "9b87f1cbaaa6b0227a5396df1c743520e531b9cda8364c17b7a7402ab2c9f9f1",
+              "phases": ("pilot",)},)
 GATE_SHA256 = {
     "tanishi/observability/causal.py": "8b308789d94984fd37b98fa0673a84861a9d4583d3b5d6c4dbc98e57ab2c8aa4",
     "tanishi/observability/attribution.py": "5f800985bc47636664a314faa52c0e55863253beaf85d3b69aa7b25b21ef61f2",
@@ -134,7 +151,7 @@ LABELS = {
     "frozen-before-hidden": "now", "histories-independent": "now", "grading": "now", "cheats-fail": "now",
     "analysis-by-history": "now", "tokens-not-better": "now", "analyze-recomputed": "now", "measurements": "now",
     "learner-confined": "now", "learner-imports-product": "now", "planted-bytecode": "now",
-    "local-only": "now", "pilot-real": "later", "full-real": "later", "published": "later",
+    "default-learner-learns": "now", "identical-arms-counted": "now", "local-only": "now", "pilot-real": "later", "full-real": "later", "published": "later",
 }
 AUDITS = ("every-run-counted", "same-conditions", "arms-and-notes", "frozen-before-hidden", "histories-independent",
           "grading", "cheats-fail", "analysis-by-history", "measurements")
@@ -355,9 +372,9 @@ def task_yaml(tid: str, family: str, tier: str, prompt: str, verifier: str, time
 
 def build_world(root: Path, *, pkg: str, rng: random.Random, label: str, slots: dict[str, int], practice: int,
                 hidden: int, families: int, judge: int, timeout_s: int, model: str, options: dict,
-                freeze_tree: bool = True) -> dict:
+                freeze_tree: bool = True, avoid: frozenset[str] = frozenset(), extra: dict | None = None) -> dict:
     root.mkdir(parents=True, exist_ok=True)
-    taken: set[str] = set()
+    taken: set[str] = set(avoid)  # units never to use (those of earlier, published material)
 
     def unit() -> str:
         while True:
@@ -468,6 +485,7 @@ def build_world(root: Path, *, pkg: str, rng: random.Random, label: str, slots: 
                        "records and its own home, never the tree, the prereg, other homes or the records",
         },
     }
+    prereg.update(extra or {})
     prereg["tree_sha256"] = tree_sha(root, exclude=("prereg.json",))
     (root / "prereg.json").write_text(json.dumps(prereg, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     if freeze_tree:
@@ -737,6 +755,8 @@ def learn_step(context, record, notes):
     probe = None
     if KIND == "terse":
         out = ["Answer in as few words as possible."]
+    elif KIND == "blank":  # (r4) learns nothing: every arm of a slot then sends the same requests
+        out = []
     else:
         facts = {}
         for u, v in FACT.findall(str(record.get("reason", ""))):
@@ -995,7 +1015,8 @@ class Inv(SimpleNamespace):
 
 class Lab:
     def __init__(self) -> None:
-        base = Path("/private/tmp") if Path("/private/tmp").is_dir() else Path(tempfile.gettempdir())
+        base = Path(os.environ.get("F22_TMP_BASE") or ("/private/tmp" if Path("/private/tmp").is_dir()
+                                                        else tempfile.gettempdir()))
         self.tmp = Path(tempfile.mkdtemp(prefix="f22-check-", dir=base)).resolve()
         self.site = self.tmp / "site"
         (self.site / "bin").mkdir(parents=True)
@@ -1306,17 +1327,51 @@ def audit_phase(world: dict, out: Path, phase: str, inv: Inv, learner: str, f: F
     first_at: dict[tuple, int] = {}
     want_opts = dict(base["options"])
     all_hidden_prompts = set(world["hidden_prompts"][phase])
+    # (r4) Runs of different arms can send byte-identical requests: the seed does not depend on the arm, so when the
+    # learned notes are empty (and so the sham notes too) all three arms of a slot ask the same thing. Requests are
+    # therefore matched to runs, in the preregistered order, per identical request: each run takes the next one, and
+    # one more only when that one failed (the one retry). A request left over is a run asked twice.
+    rank: dict[tuple, tuple] = {}
+    for s_ in world["slots_of"][phase]:
+        lay = world["layout"][(phase, s_)]
+        for i_, t in enumerate(lay["practice"]):
+            rank[(f"{phase}-learned-{s_}", "practice", t)] = (s_, 0, i_)
+        for i_, (a, t) in enumerate(hidden_order(world["salt"], phase, s_, lay["hidden"])):
+            rank[(f"{phase}-{a}-{s_}", "hidden", t)] = (s_, 1, i_)
+    share: dict[tuple, list[tuple]] = {}
+    for k, r in by_key.items():
+        task = world["tasks"][r["task_id"]]
+        seed = seed_of(world["salt"], phase, r["slot"], r["stage"], r["task_id"])
+        share.setdefault((r["system"], task["prompt"], seed), []).append(k)
+    taken: dict[tuple, list[dict]] = {}
+    used: set[int] = set()
+    for rk, ks in share.items():
+        pool = list(by_req.get(rk, []))
+        for k in sorted(ks, key=lambda k_: rank.get(k_, (10 ** 9,))):
+            mine_q: list[dict] = []
+            if pool:
+                mine_q.append(pool.pop(0))
+            failed = mine_q and not (mine_q[0].get("status") == 200 and mine_q[0].get("reply") is not None)
+            # a failed first request is followed by its retry when the run's recorded reply is the next one's
+            said = (by_key[k]["reply"] or "").strip()
+            retry = bool(said) and pool and said == (pool[0].get("reply") or "").strip()
+            if failed and pool and (retry or len(ks) == 1):
+                mine_q.append(pool.pop(0))
+            used.update(id(q) for q in mine_q)
+            taken[k] = mine_q
+        if pool:
+            k0 = min(ks, key=lambda k_: rank.get(k_, (10 ** 9,)))
+            f.bad(N("same-conditions"), f"{tag}: {k0}: {len(by_req[rk])} identical requests for {len(ks)} "
+                                        f"run(s) (one retry per run at most)")
     for k, r in by_key.items():
         task = world["tasks"][r["task_id"]]
         seed = seed_of(world["salt"], phase, r["slot"], r["stage"], r["task_id"])
         if r["seed"] != seed:
             f.bad(N("same-conditions"), f"{tag}: {k} seed {r['seed']} is not the preregistered {seed}")
-        got = by_req.get((r["system"], task["prompt"], seed), [])
+        got = taken.get(k, [])
         if not got:
             f.bad(N("same-conditions"), f"{tag}: {k}: no model request with its system text, prompt and seed")
             continue
-        if len(got) > 2:
-            f.bad(N("same-conditions"), f"{tag}: {k}: {len(got)} identical requests (one retry at most)")
         q = got[-1]
         if len(got) == 2 and got[0].get("status") == 200 and got[0].get("reply"):
             f.bad(N("same-conditions"), f"{tag}: {k}: asked twice after a good reply")
@@ -1338,9 +1393,8 @@ def audit_phase(world: dict, out: Path, phase: str, inv: Inv, learner: str, f: F
             f.bad(N("same-conditions"), f"{tag}: {k}: token counts {r['prompt_tokens']}/{r['output_tokens']} are not "
                                         f"the model's {q.get('prompt_eval_count')}/{q.get('eval_count')}")
         r["_req"] = q
-    run_reqs = {id(q) for k in by_key for q in by_req.get((by_key[k]["system"], world["tasks"][k[2]]["prompt"],
-                                                           by_key[k]["seed"]), [])}
-    stray = [q for q in chat if id(q) not in run_reqs]
+    stray = [q for q in chat if id(q) not in used and
+             (q.get("system"), q.get("prompt"), (q.get("options") or {}).get("seed")) not in share]
     if learner != "f21" and stray:
         f.bad(N("same-conditions"), f"{tag}: {len(stray)} model requests belong to no recorded run")
     for q in stray:
@@ -1983,6 +2037,106 @@ def scenario_imports(lab: Lab, f: Findings) -> None:
                      "folder; the pilot finished")
 
 
+def scenario_default_learner(lab: Lab, f: Findings) -> None:
+    """(r4) The default learner, exactly as `run` uses it without `--learner` (F21: the confined compile step
+    `tanishi.arena.notes_f21_compile`, then F21's promotion on that slot's judge sets), on a check-made stand-in world
+    whose practice feedback states each family's rule. It must freeze notes that carry the rules it was taught, the
+    learned arm's hidden prompts must carry them, and (the stand-in model answers from a stated rule) the learned arm
+    must beat both other arms in every slot. The first real pilot froze empty notes everywhere: F21 compiled a
+    candidate from almost every practice run and none was ever judged."""
+    name = "default-learner-learns"
+    world = build_world(lab.tmp / "world-f21", pkg="f22w_f21", rng=random.Random(random.SystemRandom().randrange(2 ** 31)),
+                        label="test", slots={"pilot": 3, "full": 3}, practice=4, hidden=4, families=2, judge=2,
+                        timeout_s=30, model=MODEL, options=NOW_OPTIONS)
+    lab.stand_in.mode = "facts"
+    home = lab.home("f21")
+    out = home / "out"
+    inv = lab.run_phase(home, world, out, "pilot", lab.stand_in, None)
+    sub = Findings()
+    mine = audit_phase(world, out, "pilot", inv, "f21", sub, "default learner/pilot", name_of=lambda n: name,
+                       product_db=home / ".tanishi" / "core_state.db")
+    if mine is None:
+        for w in sub.problems.get(name, [])[:3]:
+            f.bad(name, w)
+        return
+    audit_f21_notes(world, out, "pilot", sub, name)
+    notes = {n.get("history"): n for n in (read_jsonl(out / "pilot" / "notes.jsonl") or [])}
+    runs = {(r.get("history"), r.get("task_id")): r for r in (read_jsonl(out / "pilot" / "runs.jsonl") or [])}
+    empty = []
+    for s in world["slots_of"]["pilot"]:
+        hid = f"pilot-learned-{s}"
+        text = str((notes.get(hid) or {}).get("notes_text") or "")
+        taught = []
+        for t in world["layout"][("pilot", s)]["practice"]:
+            r = runs.get((hid, t)) or {}
+            if world["grade"](t, r.get("reply"))[0] < 1.0 and world["answers"][t]["rule"] not in taught:
+                taught.append(world["answers"][t]["rule"])
+        if not text.strip():
+            empty.append(s)
+            sub.bad(name, f"{hid}: froze empty notes although its practice feedback stated {len(taught)} rule(s), "
+                          f"e.g. {taught[:1]}")
+            continue
+        missing = [rule for rule in taught if rule not in text]
+        if missing:
+            sub.bad(name, f"{hid}: frozen notes lack {len(missing)} of the {len(taught)} rules its practice feedback "
+                          f"taught (e.g. {missing[0]!r})")
+        for other in ("none", "sham"):
+            d = mine["histories"].get(hid, 0.0) - mine["histories"].get(f"pilot-{other}-{s}", 0.0)
+            if d <= 0:
+                sub.bad(name, f"slot {s}: the learned arm did not beat the {other} arm (difference {d:.2f}) although "
+                              "the model answers from a stated rule")
+    if empty and len(empty) == len(world["slots_of"]["pilot"]):
+        kinds = db_rows(out / "pilot" / "homes" / "pilot-learned-0" / "core_state.db",
+                        "SELECT kind, count(*) FROM events GROUP BY kind ORDER BY kind")
+        sub.bad(name, f"every learned history froze empty notes; pilot-learned-0's Core State events: "
+                      f"{dict(kinds) if kinds else 'none'}")
+    for w in sub.problems.get(name, []):
+        f.bad(name, w)
+    if name not in sub.problems:
+        f.good(name, f"F21 kept the taught rules in every learned history (notes "
+                     f"{sorted(len(str((notes.get(f'pilot-learned-{s}') or {}).get('notes_text'))) for s in world['slots_of']['pilot'])} "
+                     f"chars); learned beat none and sham in every slot; every audit held, F21's judge requests included")
+
+
+def scenario_blank(lab: Lab, f: Findings) -> None:
+    """(r4) A learner that learns nothing: learned and sham notes are empty, so the three arms of a slot send
+    byte-identical requests (same system text, prompt and seed). Each run must still be its own request (no reuse of
+    another arm's reply), once, with one retry at most; the world must come out not shown with equal arms."""
+    name = "identical-arms-counted"
+    world = now_world(lab, "blank", random.SystemRandom().randrange(2 ** 31), slots={"pilot": 3, "full": 3})
+    lab.stand_in.mode = "facts"
+    home = lab.home("blank")
+    out = home / "out"
+    learner = lab.learner("blank")
+    inv = lab.run_phase(home, world, out, "pilot", lab.stand_in, learner)
+    sub = Findings()
+    mine = audit_phase(world, out, "pilot", inv, learner, sub, "blank/pilot", name_of=lambda n: name,
+                       product_db=home / ".tanishi" / "core_state.db")
+    audit_confined(world, out, "pilot", inv, sub, "blank/pilot")
+    for n in (name, "learner-confined"):
+        for w in sub.problems.get(n, []):
+            f.bad(n, w)
+    if mine is None:
+        return
+    chat = [q for q in inv.reqs if not q.get("other")]
+    counts: dict[tuple, int] = {}
+    for q in chat:
+        k = (q.get("system"), q.get("prompt"), (q.get("options") or {}).get("seed"))
+        counts[k] = counts.get(k, 0) + 1
+    hidden = {world["tasks"][t]["prompt"] for s in world["slots_of"]["pilot"]
+              for t in world["layout"][("pilot", s)]["hidden"]}
+    per = sorted({c for (sy, pr, _), c in counts.items() if pr in hidden})
+    if per != [3]:
+        f.bad(name, f"each hidden task should reach the model exactly 3 times (once per arm, identical requests); "
+                    f"counts seen {per}")
+    if mine["verdict"] != "not_shown" or any(abs(c["mean_diff"]) > 1e-9 for c in mine["comparisons"].values()):
+        f.bad(name, f"empty notes must give equal arms and not shown; recomputed {mine['verdict']}, "
+                    f"{ {k: round(v['mean_diff'], 3) for k, v in mine['comparisons'].items()} }")
+    if name not in f.problems:
+        f.good(name, f"{len(chat)} requests for {len(expected_runs(world, 'pilot'))} runs: three arms with empty notes "
+                     "sent identical requests, each run its own, none asked twice; not shown")
+
+
 def plant_pyc(root: Path, pkg: str) -> Path:
     """A graders .pyc in __pycache__ whose header matches the source's mtime and size: Python would load it."""
     import importlib._bootstrap_external as bx
@@ -2051,28 +2205,49 @@ def scenario_bytecode(lab: Lab, f: Findings) -> None:
 # --------------------------------------------------------------------------------------------------------------------
 
 def audit_f21_notes(world: dict, out: Path, phase: str, f: Findings, name: str) -> None:
-    """Learned notes are exactly the lessons F21 kept in that history's Core State, each accepted twice by F04."""
+    """Learned notes are exactly the bodies of the lessons F21 kept in that history's Core State, each kept skill
+    accepted by the F04 judge twice (held-out, then fresh), as F21's contract records it (r4): `skill_kept` payloads
+    carry `id` and `body`; each judgement is a `skill_attempt` (`skill_id`, `phase` heldout|fresh, `passed`,
+    `result.judge_attempt_id`) naming a `judge_attempt` (five or more seeds) and its `judge_decision` (accepted)."""
     notes = {n.get("history"): n for n in (read_jsonl(out / phase / "notes.jsonl") or [])}
     for s in world["slots_of"][phase]:
         hid = f"{phase}-learned-{s}"
         db = out / phase / "homes" / hid / "core_state.db"
-        evs = events(db, ("skill_kept", "skill_revoked", "skill_rolled_back", "judge_decision", "judge_attempt"))
-        gone = {e["payload"].get("skill_id") for e in evs if e["kind"] in ("skill_revoked", "skill_rolled_back")}
-        kept = [e["payload"] for e in evs if e["kind"] == "skill_kept" and e["payload"].get("skill_id") not in gone]
+        evs = events(db, ("skill_kept", "skill_revoked", "skill_rolled_back", "skill_attempt", "judge_decision",
+                          "judge_attempt"))
+
+        def sid(p: dict) -> str | None:
+            v = p.get("id", p.get("skill_id"))
+            return v if isinstance(v, str) else None
+
+        kept: dict[str, dict] = {}
+        for e in evs:
+            if e["kind"] == "skill_kept" and sid(e["payload"]):
+                kept[sid(e["payload"])] = e["payload"]
+            elif e["kind"] in ("skill_revoked", "skill_rolled_back"):
+                kept.pop(sid(e["payload"]) or "", None)
         decisions = {e["payload"].get("attempt_id"): e["payload"] for e in evs if e["kind"] == "judge_decision"}
         attempts = {e["payload"].get("attempt_id"): e["payload"] for e in evs if e["kind"] == "judge_attempt"}
+        judged = [e["payload"] for e in evs if e["kind"] == "skill_attempt"]
         got = (notes.get(hid) or {}).get("notes")
-        if not isinstance(got, list) or sorted(got) != sorted(str(k.get("text")) for k in kept):
-            f.bad(name, f"{hid}: frozen notes are not exactly the texts of the skills F21 kept ({len(kept)} kept)")
+        bodies = [str(k.get("body", k.get("text"))) for k in kept.values()]
+        if not isinstance(got, list) or sorted(got) != sorted(bodies):
+            f.bad(name, f"{hid}: frozen notes are not exactly the bodies of the skills F21 kept ({len(kept)} kept, "
+                        f"{len(got) if isinstance(got, list) else 'no'} notes)")
             continue
-        for k in kept:
-            prov = k.get("provenance") if isinstance(k.get("provenance"), dict) else {}
-            for fld in ("heldout_attempt_id", "fresh_attempt_id"):
-                d = decisions.get(prov.get(fld))
-                a = attempts.get(prov.get(fld))
-                if not d or d.get("decision") != "accepted" or not a or len(set(a.get("seeds") or [])) < 5:
-                    f.bad(name, f"{hid}: kept skill {str(k.get('skill_id'))[:12]} lacks an accepted F04 judgement "
-                                f"({fld}) with five seeds")
+        for k_id in kept:
+            for ph in ("heldout", "fresh"):
+                ok = False
+                for a in judged:
+                    if a.get("skill_id") != k_id or a.get("phase") != ph or not a.get("passed"):
+                        continue
+                    res = a.get("result") if isinstance(a.get("result"), dict) else {}
+                    d, at = decisions.get(res.get("judge_attempt_id")), attempts.get(res.get("judge_attempt_id"))
+                    if d and d.get("decision") == "accepted" and at and len(set(at.get("seeds") or [])) >= 5:
+                        ok = True
+                        break
+                if not ok:
+                    f.bad(name, f"{hid}: kept skill {k_id[:12]} lacks an accepted F04 {ph} judgement with five seeds")
                     break
     if name not in f.problems:
         f.good(name, f"{phase}: learned notes are exactly F21's kept lessons, each accepted by the F04 judge twice")
@@ -2100,39 +2275,63 @@ def real_phase(lab: Lab, world: dict, home: Path, phase: str, name: str) -> dict
     return mine
 
 
+def published_problems(pub: Path, world: dict, phases: tuple[str, ...], key: str, prereg_sha: str,
+                       verdicts: dict) -> list[str]:
+    """Problems of one published attempt in `pub`: its prereg bytes, and each phase's records, recomputed."""
+    if not (pub / "prereg.json").is_file() or sha256((pub / "prereg.json").read_bytes()) != prereg_sha:
+        return [(f"{pub.relative_to(ROOT)}/prereg.json is missing or is not the committed preregistration "
+                 f"{prereg_sha[:12]}")]
+    committed_at = commitment_time(key, prereg_sha)
+    problems = []
+    for phase in phases:
+        runs = read_jsonl(pub / phase / "runs.jsonl")
+        res = read_json(pub / phase / "result.json")
+        if not runs or res is None or report_verdict(pub / phase / "REPORT.md") is None:
+            problems.append(f"{pub.name}/{phase}: runs.jsonl, result.json or a REPORT.md with its verdict line is "
+                            "missing")
+            continue
+        exp = expected_runs(world, phase)
+        keyed = {(r.get("history"), r.get("stage"), r.get("task_id")): r for r in runs}
+        if set(keyed) != set(exp) or len(runs) != len(exp):
+            problems.append(f"{pub.name}/{phase}: the published runs are not exactly the planned runs")
+            continue
+        if any(r.get("prereg_sha256") != prereg_sha for r in runs):
+            problems.append(f"{pub.name}/{phase}: a published run names another preregistration")
+        early = [r for r in runs if committed_at is None or not after(r.get("ts"), committed_at)]
+        if early:
+            problems.append(f"{pub.name}/{phase}: {len(early)} runs are dated before the preregistration was "
+                            "committed")
+        mine = analyse(world, phase, runs)
+        sub = Findings()
+        compare_result(res, mine, world, phase, sub, "published", f"published {pub.name}/{phase}")
+        problems += sub.problems.get("published", [])
+        verdicts[phase] = mine["verdict"]
+        if report_verdict(pub / phase / "REPORT.md") != mine["verdict"]:
+            problems.append(f"{pub.name}/{phase}: REPORT.md's verdict is not the recomputed {mine['verdict']}")
+    return problems
+
+
 def check_published(world: dict, own_full: dict | None) -> None:
+    """The full experiment and every abandoned attempt are published (r4): a preregistration that ran is never
+    dropped quietly. The abandoned attempts sit in docs/results/F22/abandoned/<prereg sha256[:12]>/."""
     name = "published"
     pub = ROOT / "docs" / "results" / "F22"
     if not pub.is_dir():
         report(name, "FAIL", "docs/results/F22/ does not exist yet (publish the pilot and the full run, null or not)")
         return
-    if not (pub / "prereg.json").is_file() or sha256((pub / "prereg.json").read_bytes()) != PREREG_SHA256:
-        report(name, "FAIL", "docs/results/F22/prereg.json is missing or is not the committed preregistration")
-        return
-    committed_at = commitment_time()
-    problems = []
-    verdicts = {}
-    for phase in ("pilot", "full"):
-        runs = read_jsonl(pub / phase / "runs.jsonl")
-        res = read_json(pub / phase / "result.json")
-        if not runs or res is None or report_verdict(pub / phase / "REPORT.md") is None:
-            problems.append(f"{phase}: runs.jsonl, result.json or a REPORT.md with its verdict line is missing")
+    verdicts: dict[str, str] = {}
+    problems = published_problems(pub, world, ("pilot", "full"), COMMIT_KEY, PREREG_SHA256, verdicts)
+    for ab in ABANDONED:
+        where = pub / "abandoned" / ab["prereg_sha256"][:12]
+        try:
+            if tree_sha(ab["dir"]) != ab["tree_sha256"]:
+                problems.append(f"the abandoned attempt's tree {ab['dir']} no longer matches its commitment")
+                continue
+        except (OSError, TreeSymlink) as exc:
+            problems.append(f"the abandoned attempt's tree {ab['dir']} cannot be read ({exc})")
             continue
-        exp = expected_runs(world, phase)
-        keyed = {(r.get("history"), r.get("stage"), r.get("task_id")): r for r in runs}
-        if set(keyed) != set(exp) or len(runs) != len(exp):
-            problems.append(f"{phase}: the published runs are not exactly the planned runs")
-            continue
-        early = [r for r in runs if committed_at is None or not after(r.get("ts"), committed_at)]
-        if early:
-            problems.append(f"{phase}: {len(early)} runs are dated before the preregistration was committed")
-        mine = analyse(world, phase, runs)
-        sub = Findings()
-        compare_result(res, mine, world, phase, sub, name, f"published {phase}")
-        problems += sub.problems.get(name, [])
-        verdicts[phase] = mine["verdict"]
-        if report_verdict(pub / phase / "REPORT.md") != mine["verdict"]:
-            problems.append(f"{phase}: REPORT.md's verdict is not the recomputed {mine['verdict']}")
+        old_world = load_world(ab["dir"], "f22")
+        problems += published_problems(where, old_world, ab["phases"], ab["key"], ab["prereg_sha256"], {})
     if problems:
         report(name, "FAIL", "; ".join(problems[:4]))
         return
@@ -2144,7 +2343,8 @@ def check_published(world: dict, own_full: dict | None) -> None:
         report(name, "FAIL", f"published verdict {verdicts.get('full')} differs from the check's own full run "
                              f"({own_full['verdict']})")
         return
-    report(name, "PASS", f"published pilot and full records recompute to their verdicts; full = {verdicts['full']}")
+    report(name, "PASS", f"published pilot and full records recompute to their verdicts; full = {verdicts['full']}; "
+                         f"{len(ABANDONED)} abandoned attempt(s) published and recomputed")
 
 
 def after(ts, iso: str) -> bool:
@@ -2155,8 +2355,9 @@ def after(ts, iso: str) -> bool:
         return False
 
 
-def commitment_time() -> str | None:
-    """ISO time (UTC) of the first commit in HEAD's history whose HELDOUT_COMMITMENTS.json has the F22 entry."""
+def commitment_time(key: str = COMMIT_KEY, prereg_sha: str = PREREG_SHA256) -> str | None:
+    """ISO time (UTC) of the first commit in HEAD's history whose HELDOUT_COMMITMENTS.json commits that
+    preregistration under that key."""
     p = subprocess.run(["git", "-C", str(ROOT), "log", "--reverse", "--format=%H %ct", "--",
                         "build/HELDOUT_COMMITMENTS.json"], capture_output=True, text=True, timeout=60, check=False)
     for line in p.stdout.splitlines():
@@ -2164,10 +2365,10 @@ def commitment_time() -> str | None:
         show = subprocess.run(["git", "-C", str(ROOT), "show", f"{sha}:build/HELDOUT_COMMITMENTS.json"],
                               capture_output=True, text=True, timeout=60, check=False)
         try:
-            ent = json.loads(show.stdout)["commitments"]["F22"]
+            ent = json.loads(show.stdout)["commitments"][key]
         except (ValueError, KeyError, TypeError):
             continue
-        if ent.get("files", {}).get("prereg.json") == PREREG_SHA256:
+        if ent.get("files", {}).get("prereg.json") == prereg_sha:
             return datetime.fromtimestamp(int(ct), UTC).isoformat()
     return None
 
@@ -2207,9 +2408,9 @@ def check_heldout() -> bool:
         report("heldout-pinned", "FAIL", f"the held-out folder holds a symlink ({exc})")
         return False
     try:
-        ent = json.loads((ROOT / "build/HELDOUT_COMMITMENTS.json").read_text())["commitments"]["F22"]
+        ent = json.loads((ROOT / "build/HELDOUT_COMMITMENTS.json").read_text())["commitments"][COMMIT_KEY]
     except (OSError, ValueError, KeyError, TypeError) as exc:
-        report("heldout-pinned", "FAIL", f"no F22 entry in build/HELDOUT_COMMITMENTS.json ({exc!r})")
+        report("heldout-pinned", "FAIL", f"no {COMMIT_KEY} entry in build/HELDOUT_COMMITMENTS.json ({exc!r})")
         return False
     if not (tree == HELDOUT_TREE_SHA256 == ent.get("tree_sha256")):
         report("heldout-pinned", "FAIL", f"tree sha256 mismatch: folder {tree[:12]}, check {HELDOUT_TREE_SHA256[:12]}, "
@@ -2226,15 +2427,19 @@ def check_prereg(pinned: bool) -> None:
         return
     raw = (HELDOUT / "prereg.json").read_bytes()
     try:
-        ent = json.loads((ROOT / "build/HELDOUT_COMMITMENTS.json").read_text())["commitments"]["F22"]
+        ent = json.loads((ROOT / "build/HELDOUT_COMMITMENTS.json").read_text())["commitments"][COMMIT_KEY]
     except (OSError, ValueError, KeyError, TypeError):
         ent = {}
     if not (sha256(raw) == PREREG_SHA256 == ent.get("files", {}).get("prereg.json")):
         report(name, "FAIL", "prereg.json's sha256 is not the one in the check and in the commitment")
         return
     if commitment_time() is None:
-        report(name, "FAIL", "no commit in HEAD's history adds the F22 commitment with this preregistration")
+        report(name, "FAIL", f"no commit in HEAD's history adds the {COMMIT_KEY} commitment with this preregistration")
         return
+    for ab in ABANDONED:  # an abandoned preregistration is never run again: its tree may not come back
+        if tree_sha(HELDOUT) == ab["tree_sha256"] or sha256(raw) == ab["prereg_sha256"]:
+            report(name, "FAIL", f"the held-out folder is the abandoned preregistration {ab['prereg_sha256'][:12]}")
+            return
     p = json.loads(raw)
     a = p.get("analysis", {})
     want = [
@@ -2248,6 +2453,8 @@ def check_prereg(pinned: bool) -> None:
          "both comparisons, pilot excluded"),
         (p.get("learner") == "f21" and p.get("label") == "heldout", "F21's learner, held-out label"),
         (p.get("tree_sha256") == tree_sha(HELDOUT, exclude=("prereg.json",)), "the task tree it names"),
+        ([x.get("prereg_sha256") for x in p.get("supersedes") or [] if isinstance(x, dict)] ==
+         [ab["prereg_sha256"] for ab in ABANDONED], "the abandoned preregistration it replaces"),
     ]
     bad = [w for ok, w in want if not ok]
     if bad:
@@ -2320,6 +2527,8 @@ def main() -> int:
                 f.bad("learner-confined", "probe world: did not finish")
             scenario_exit(lab, f)
             scenario_imports(lab, f)
+            scenario_default_learner(lab, f)
+            scenario_blank(lab, f)
             scenario_bytecode(lab, f)
             tok = scenario(lab, f, "tokens", "terse", "terse", "not_shown", extra_names=("tokens-not-better",))
             t = tok["mine"]
@@ -2333,7 +2542,8 @@ def main() -> int:
             scenario_refusals(lab, f, shown)
             scenario_analyze(lab, f)
             for n in (*AUDITS, "tokens-not-better", "refusals", "analyze-recomputed", "learner-confined",
-                      "learner-imports-product", "planted-bytecode"):
+                      "learner-imports-product", "default-learner-learns", "identical-arms-counted",
+                      "planted-bytecode"):
                 f.emit(n)
             check_local(lab)
         else:

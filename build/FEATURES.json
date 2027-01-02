@@ -31,8 +31,8 @@
       "spec": "A need-intake command records a dated need with acceptance criteria. Held-out tasks live where a builder session cannot read them, their hash is committed before the build starts, and CI refuses any builder diff that touches tests, the gate, the checker or CI config. The protected-path check is read from the base branch, so a PR cannot switch it off.",
       "check": "python build/checks/run.py F03",
       "passes": false,
-      "status": "open",
-      "owner_needed": null
+      "status": "parked",
+      "owner_needed": "Apply build/owner-patches/F03-ci-exam-guard.patch (ci.yml, check_protected_paths.py, new exam-guard.yml; .github/ is protected) and make the exam-guard and gates checks required; and give /Users/jmishra/Personal/tanishi-heldout to a second OS user (build/owner-patches/F03-heldout-second-user.md) so sub-check b10 passes. With the patch applied in a scratch copy the check gives 68/69; the 1 is b10."
     },
     {
       "id": "F04",
@@ -57,8 +57,8 @@
       "title": "Publisher",
       "spec": "Each verdict produces a receipt (candidate hash, exam hash, per-seed scores, verdict, attempt count) written to the repo and the PR body, with a one-command verify that reproduces it on a clean clone.",
       "check": "python build/checks/run.py F06",
-      "passes": false,
-      "status": "open",
+      "passes": true,
+      "status": "passes",
       "owner_needed": null
     },
     {

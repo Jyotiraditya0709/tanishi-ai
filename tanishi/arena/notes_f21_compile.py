@@ -19,6 +19,11 @@ def learn_step(context: dict, record: dict, notes: list[str]) -> list[str]:
     work = Path(context["workdir"])
     work.mkdir(parents=True, exist_ok=True)
     ids = learn.compile_mission(mission_of(context, record), Path(context["baseline"]))
+    if not ids:  # say so: a history that learned nothing must show why, not only an empty notes list
+        with (work / "failures.jsonl").open("a", encoding="utf-8") as f:
+            f.write(json.dumps({"run_key": record.get("run_key"), "step": "compile",
+                                "error": "nothing learned from this run: " + str(record.get("reason") or "")[:200]})
+                    + "\n")
     (work / "candidates.json").write_text(json.dumps({"candidates": list(ids), "family": record["family"]}),
                                           encoding="utf-8")
     return kept_notes(work.parent / "core_state.db")
