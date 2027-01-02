@@ -553,7 +553,14 @@ class HostedLearner:
             tags = (str(home / ".tag-yes"), str(home / ".tag-no"))
             for t in tags:
                 Path(t).touch()
-            profile = backends.darwin_profile(str(home), self._reads(), False, tags)
+            reads = self._reads()
+            # Python lists each import-path folder to find a package in it: grant those listings (names only, never
+            # contents, as the Arena's sandbox does), so `import tanishi` resolves from this checkout and not from
+            # an editable install that points at another one. A listing inside a forbidden folder stays closed.
+            from tanishi.sandbox.core import _listable_parents
+            listed = [p for p in _listable_parents(tuple(reads))
+                      if not any(os.path.realpath(p).startswith(os.path.realpath(f) + os.sep) for f in self.forbidden)]
+            profile = backends.darwin_profile(str(home), reads, False, tags, list_paths=listed)
             argv = [backends.SANDBOX_EXEC, "-p", profile, *argv]
         proc = subprocess.Popen(argv, cwd=home / "learner", env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, start_new_session=True)
