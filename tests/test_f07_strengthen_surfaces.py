@@ -11,6 +11,7 @@ import math
 import re
 import sys
 import types
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -112,7 +113,7 @@ class _Shot:
         if hasattr(target, "write"):
             target.write(data)
         else:
-            open(target, "wb").write(data)
+            Path(target).write_bytes(data)
 
 
 @pytest.fixture
@@ -153,7 +154,7 @@ def test_a_capture_is_saved_under_tanishi_home_and_described(capture):
     path = saved.group(1)
     assert path.startswith(str(capture.home / "screenshots" / "screen_")) and path.endswith(".jpg")
     assert (capture.home / "screenshots").is_dir()
-    assert open(path, "rb").read() == b"JPEGDATA"
+    assert Path(path).read_bytes() == b"JPEGDATA"
     assert ("resize", (640, 400)) in capture.log           # a 1280-wide capture is shrunk to 640 wide
     assert ("convert", "RGB") not in capture.log            # already RGB
     assert capture.log.count(("save", "JPEG", 40, True, "RGB")) == 2

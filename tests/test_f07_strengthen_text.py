@@ -11,6 +11,7 @@ import inspect
 import logging
 import math
 import re
+import sqlite3
 import sys
 import typing
 from pathlib import Path
@@ -144,7 +145,7 @@ def test_saved_facts_constants_and_annotations():
     assert inspect.signature(chat_context.saved_facts_context).parameters["limit"].default == 8
     manager_cls = manager.MemoryManager
     hints = typing.get_type_hints(chat_context.saved_facts_context, localns={"MemoryManager": manager_cls})
-    assert hints["memory"] == typing.Optional[manager_cls]
+    assert hints["memory"] == typing.Optional[manager_cls]  # noqa: UP045 (the source writes X | None)
     assert hints["limit"] is int and hints["return"] is str
 
 
@@ -222,7 +223,7 @@ def test_relevant_does_no_database_work_for_a_zero_limit_or_a_blank_query(tmp_pa
     assert mm.relevant("   ") == []
     assert mm.relevant("") == []
     assert mm.relevant(None) == []
-    with pytest.raises(Exception):
+    with pytest.raises(sqlite3.OperationalError):
         mm.relevant("parrot", limit=1)
 
 
