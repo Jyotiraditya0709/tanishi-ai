@@ -1569,11 +1569,11 @@ def test_receipts_turn_record_and_transcript_without_git(light, monkeypatch):
     monkeypatch.setattr(fmt, "tree_hash", lambda store, commit: "ab" * 32)
     monkeypatch.setattr(fmt, "file_set_hash", lambda store, commit, paths: "cd" * 32)
     monkeypatch.setattr(fmt, "judge", lambda store, base, b, c: fmt.verdict_dict(causal.is_real_gain(b, c)))
-    res = light["run"](controls=[light["good"]], seeds=SEEDS5)
+    res = light["run"](controls=[light["good"], light["unnamed"]], seeds=SEEDS5)
     repo = light["repo"]
     tid = res.turn_id
     commits = {f"{i:040x}" for i in range(1, 10)}
-    assert len(res.receipts) == 2
+    assert len(res.receipts) == 3
     for i, rel in enumerate(res.receipts, 1):
         head, name = rel.rsplit("/", 1)
         assert head == f"rehearsal/{tid}/receipts" and name.startswith(f"attempt-0{i}-") and name.endswith(".json")
@@ -1582,10 +1582,23 @@ def test_receipts_turn_record_and_transcript_without_git(light, monkeypatch):
         assert (repo / rel).is_file()
     turn = json.loads((repo / res.turn).read_text())
     assert turn["cost_usd"] == 0 and type(turn["cost_usd"]) is int
-    assert turn["counts"] == {"built": 1, "controls": 1, "accepted": 1, "rejected": 1, "built_rejected": 1}
+    assert turn["counts"] == {"built": 1, "controls": 2, "accepted": 1, "rejected": 2, "built_rejected": 1}
     raw = (repo / turn["transcript"]).read_text(encoding="utf-8")
     first = raw.splitlines()[0]
     assert "é" in first and first.startswith('{"attempt": 1, "arm": "baseline", "commit": "' + f"{1:040x}" + '", "task_id": "q1"')
     assert list(json.loads(first)) == ["attempt", "arm", "commit", "task_id", "seed", "endpoint", "model", "system",
                                        "prompt", "options", "reply", "score"]
     assert commits  # the stub hands out 40-hex ids
+    label = f"REHEARSAL (rehearsal turn {tid})"
+    msgs = [m for m, _ in light["rec"]["commits"]]
+    assert len(msgs) == 6
+    assert msgs[4] == f"{label}: 3 receipt(s), one per attempt (1 accepted, 2 rejected)\n"
+    assert msgs[5] == f"{label}: publish the held-out set, transcript, turn record and README\n"
+
+
+def test_a_heldout_folder_that_does_not_exist_is_refused_before_anything(light):
+    base = light["repo"].parent
+    with pytest.raises(Usage) as e:
+        turn_mod.run_turn(repo=light["repo"], need=base / "need.json", heldout=base / "nope", baseline=base / "baseline.json")
+    assert str(e.value) == f"--heldout {base / 'nope'} does not exist"
+    assert not list(events.iter_events("need_recorded")) and not light["rec"]["git"]
