@@ -70,3 +70,28 @@ def test_keyword_only_markers_are_kept():
     for name in ("name", "version", "why", "kind"):
         assert inspect.signature(core._pre_act_refusal).parameters[name].kind is (
             inspect.Parameter.POSITIONAL_OR_KEYWORD)
+
+
+def test_the_annotations_of_the_function_nested_in_an_attempt():
+    """`row` is defined each time _attempt runs, so this test runs a call and reads the annotations of that def."""
+    import asyncio
+
+    from tanishi.core_state import l3
+    from tanishi.tools.registry import ToolRegistry
+
+    contract = l3.CapabilityContract(
+        name="r3_ann", version=1, tool_name="r3_ann", adapter="fake", description="d",
+        args_schema={"type": "object", "properties": {}, "required": [], "additionalProperties": False},
+        timeout_s=2, permission=l3.Permission.ALONE, cost=l3.CostEstimate(), retry=l3.RetryPolicy(),
+        idempotency=l3.Idempotency.PURE, has_lookup=False, verify="v", migrated=l3.MigrationStatus.CONTRACT,
+        updated_at=l3.now_iso(), personal=False)
+    r = ToolRegistry()
+    core.register_capability(r, contract, lambda: "x", persist=False,
+                             verify=lambda a, b, res: l3.Verification(ok=True, checked="c"))
+    assert asyncio.run(core.call(r, "r3_ann", {})).status == l3.CallStatus.OK
+    attempt = next(n for n in ast.walk(ast.parse(inspect.getsource(core)))
+                   if isinstance(n, ast.AsyncFunctionDef) and n.name == "_attempt")
+    row = next(n for n in ast.walk(attempt) if isinstance(n, ast.FunctionDef) and n.name == "row")
+    shown = {a.arg: ast.unparse(a.annotation) for a in row.args.kwonlyargs}
+    assert shown == {"s": "l3.CallStatus", "k": "str | None", "out": "Any", "v": "l3.Verification | None"}
+    assert ast.unparse(row.returns) == "l3.CallResult"
