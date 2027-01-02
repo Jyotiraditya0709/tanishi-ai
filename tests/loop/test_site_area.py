@@ -246,7 +246,11 @@ print(0.9)
 # ---------------------------------------------------------------- the watch itself
 
 
-def test_the_hook_reports_the_interpreter_and_leaves_sys_path_and_its_sitecustomize_as_without_it(tmp_path, venv):
+def test_the_hook_reports_the_interpreter_and_leaves_sys_path_and_its_sitecustomize_as_without_it(tmp_path, venv,
+                                                                                                  monkeypatch):
+    # D58: the venv's own sitecustomize must be the only one; an outer PYTHONPATH (e.g. a test harness's tracing hook)
+    # would shadow it. Setup only.
+    monkeypatch.delenv("PYTHONPATH", raising=False)
     python, site = venv
     (site / "sitecustomize.py").write_text("import os\nos.environ['F05_VENV_SITECUSTOMIZE'] = 'ran'\n")
     try:
