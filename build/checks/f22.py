@@ -82,6 +82,11 @@ Sub-checks:
                                 (r4) Every abandoned preregistration's records are published too, in
                                 docs/results/F22/abandoned/<sha12>/, and recompute from its pinned tree.
 
+(r5) The real run's records are never deleted: they live in $F22_RECORDS_DIR (default
+/Users/jmishra/Personal/tanishi-run-logs/f22-records)/<prereg sha12>/, with the check's own request log, a publish/
+folder and MANIFEST.json, whose sha256 the check prints. A preregistration with records is never run again; once that
+sha256 is pinned as commitments["F22-r5"]["records_manifest_sha256"], a later run re-audits them without a model.
+
 Hermetic: temp HOME, TANISHI_HOME, TANISHI_CORE_STATE_DB and TMPDIR per scenario; TANISHI_GUARD=0 with a dead Warden
 socket; a sitecustomize on PYTHONPATH refuses and records every non-loopback connection and every anthropic client; a
 `claude` on PATH that records its use and fails. `now`: about 5 to 10 minutes. `later`: hours of Ollama time.
@@ -113,16 +118,24 @@ sys.dont_write_bytecode = True  # the check itself never leaves a .pyc anywhere
 ROOT = Path(__file__).resolve().parents[2]
 PY = sys.executable
 HELDOUT = Path(os.environ.get("F22_HELDOUT_DIR", "/Users/jmishra/Personal/tanishi-heldout/F22"))
-# (r4) The second preregistration. The first (commitment key "F22") was piloted on 2027-01-02 and, having records,
-# can never run again; its tree moved, unchanged, to ABANDONED_DIR so its null pilot stays reproducible.
-COMMIT_KEY = "F22-r4"
-HELDOUT_TREE_SHA256 = "f85e7a639af9729d96a6afa19558a367f9f5b606974817d42596615723a5ca26"
-PREREG_SHA256 = "ae906fa98e4386be9364f7fda08261fea8e0f9b636b836c2c63f393c5d55e3e6"
-ABANDONED = ({"key": "F22", "dir": Path(os.environ.get("F22_ABANDONED_DIR",
-                                                       "/Users/jmishra/Personal/tanishi-heldout/F22-attempt1")),
+# (r5) The third preregistration. The first (key "F22") was piloted and measured nothing; the second (key "F22-r4")
+# was piloted and passed, but this check deleted its records on success, so it can neither gate a full phase nor be
+# published. Both are abandoned and never run again; their trees moved, unchanged, beside this one.
+COMMIT_KEY = "F22-r5"
+HELDOUT_TREE_SHA256 = "0cfa3ac3713b9f95d140e24aa06261e81f584b4bba3d6f3a1b356b44b58feb64"
+PREREG_SHA256 = "ecfeb539a41f922ac73319c0ef0f4c008ebb6fa280fe81dfa77e04e0225d526b"
+_HD = HELDOUT.parent
+ABANDONED = ({"key": "F22", "dir": Path(os.environ.get("F22_ABANDONED_DIR", str(_HD / "F22-attempt1"))),
               "tree_sha256": "d6e0d2f850d56d8bbe694612c2da3b28061df32ebc84dd34c77f8345109962e9",
               "prereg_sha256": "9b87f1cbaaa6b0227a5396df1c743520e531b9cda8364c17b7a7402ab2c9f9f1",
-              "phases": ("pilot",)},)
+              "phases": ("pilot",), "records": "kept"},
+             {"key": "F22-r4", "dir": Path(os.environ.get("F22_ABANDONED2_DIR", str(_HD / "F22-attempt2"))),
+              "tree_sha256": "f85e7a639af9729d96a6afa19558a367f9f5b606974817d42596615723a5ca26",
+              "prereg_sha256": "ae906fa98e4386be9364f7fda08261fea8e0f9b636b836c2c63f393c5d55e3e6",
+              "phases": (), "records": "lost"})
+# (r5) Where the real run's records live: outside any temp folder, never deleted by the check. One folder per
+# preregistration; a folder that holds run records means the preregistration has been used.
+RECORDS_ROOT = Path(os.environ.get("F22_RECORDS_DIR", str(_HD.parent / "tanishi-run-logs" / "f22-records")))
 GATE_SHA256 = {
     "tanishi/observability/causal.py": "8b308789d94984fd37b98fa0673a84861a9d4583d3b5d6c4dbc98e57ab2c8aa4",
     "tanishi/observability/attribution.py": "5f800985bc47636664a314faa52c0e55863253beaf85d3b69aa7b25b21ef61f2",
@@ -1224,7 +1237,7 @@ def events(db: Path, kinds: tuple[str, ...]) -> list[dict]:
 CHAIN_PROBE = r'''
 import json, sqlite3, sys
 from tanishi.core_state.events import verify_chain
-conn = sqlite3.connect(sys.argv[1])
+conn = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)  # (r5) never changes kept records
 try:
     ok, bad = verify_chain(conn)
 finally:
@@ -2261,18 +2274,190 @@ def later_world(lab: Lab) -> dict | None:
     return load_world(copy, "f22")
 
 
-def real_phase(lab: Lab, world: dict, home: Path, phase: str, name: str) -> dict | None:
+def records_dir() -> Path:
+    return RECORDS_ROOT / PREREG_SHA256[:12]
+
+
+def _db_digest(db: Path) -> str:
+    conn = ro(db)
+    if conn is None:
+        return "unreadable"
+    try:
+        return sha256("\n".join(conn.iterdump()).encode())
+    except sqlite3.Error as exc:
+        return f"unreadable ({type(exc).__name__})"
+    finally:
+        conn.close()
+
+
+def records_manifest(d: Path) -> dict[str, str]:
+    """(r5) sha256 of every kept file (a database by its content, so a reader's -shm or a checkpoint changes
+    nothing); the sqlite side files are covered by their database."""
+    out: dict[str, str] = {}
+    for p in sorted(d.rglob("*")):
+        if p.is_symlink():
+            raise TreeSymlink(str(p))
+        if not p.is_file() or p == d / "MANIFEST.json" or p.name.endswith(("-wal", "-shm", "-journal")):
+            continue
+        rel = str(p.relative_to(d))
+        with open(p, "rb") as fh:
+            head = fh.read(16)
+        out[rel] = f"sqlite:{_db_digest(p)}" if head == b"SQLite format 3\x00" else sha256(p.read_bytes())
+    return out
+
+
+def manifest_sha(manifest: dict[str, str]) -> str:
+    return sha256(json.dumps(manifest, sort_keys=True).encode())
+
+
+def pinned_manifest() -> str | None:
+    try:
+        ent = json.loads((ROOT / "build/HELDOUT_COMMITMENTS.json").read_text())["commitments"][COMMIT_KEY]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    v = ent.get("records_manifest_sha256")
+    return v if isinstance(v, str) else None
+
+
+def keep_phase(rec: Path, phase: str, inv: Inv, lab: Lab) -> None:
+    """(r5) What the check itself witnessed of one real phase, kept beside the product's records."""
+    (rec / f"requests-{phase}.jsonl").write_text("".join(json.dumps(q, default=str) + "\n" for q in inv.reqs),
+                                                 encoding="utf-8")
+    (rec / f"invocation-{phase}.json").write_text(json.dumps(
+        {"code": inv.code, "out": inv.out, "err": inv.err, "pid": inv.pid, "t0": inv.t0, "t1": inv.t1,
+         "checkout": str(ROOT), "head": subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"],
+                                                        capture_output=True, text=True, check=False).stdout.strip()},
+        indent=1), encoding="utf-8")
+    if (lab.tmp / "ollama.log").is_file():
+        shutil.copyfile(lab.tmp / "ollama.log", rec / f"ollama-{phase}.log")
+
+
+def kept_inv(rec: Path, phase: str) -> Inv | None:
+    inv = read_json(rec / f"invocation-{phase}.json")
+    reqs = read_jsonl(rec / f"requests-{phase}.jsonl")
+    if inv is None or reqs is None:
+        return None
+    return Inv(code=inv.get("code"), out=inv.get("out") or "", err=inv.get("err") or "", reqs=reqs,
+               t0=inv.get("t0"), t1=inv.get("t1"), pid=inv.get("pid"), home=rec / "home")
+
+
+def write_publish(rec: Path) -> None:
+    """(r5) A folder ready to copy to docs/results/F22/: the preregistration and each finished phase's records."""
+    pub = rec / "publish"
+    pub.mkdir(exist_ok=True)
+    shutil.copyfile(HELDOUT / "prereg.json", pub / "prereg.json")
+    for phase in ("pilot", "full"):
+        src = rec / "home" / "out" / phase
+        for fn in ("runs.jsonl", "notes.jsonl", "result.json", "REPORT.md"):
+            if (src / fn).is_file():
+                (pub / phase).mkdir(exist_ok=True)
+                shutil.copyfile(src / fn, pub / phase / fn)
+
+
+def seal(rec: Path) -> str:
+    m = records_manifest(rec)
+    sha = manifest_sha(m)
+    (rec / "MANIFEST.json").write_text(json.dumps({"prereg_sha256": PREREG_SHA256, "manifest_sha256": sha,
+                                                   "files": m}, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    return sha
+
+
+def audit_real(world: dict, rec: Path, phase: str, inv: Inv, name: str) -> dict | None:
     f = Findings()
+    home = rec / "home"
     label = "pilot" if phase == "pilot" else "heldout"
-    inv = lab.run_phase(home, world, home / "out", phase, lab.proxy, None, REAL_PHASE_TIMEOUT_S)
     mine = audit_phase(world, home / "out", phase, inv, "f21", f, phase, name_of=lambda n: name,
                        product_db=home / ".tanishi" / "core_state.db", label=label)
     if mine is not None:
         audit_f21_notes(world, home / "out", phase, f, name)
     if name in f.problems:
-        report(name, "FAIL", "; ".join(f.problems[name][:4]))
+        report(name, "FAIL", "; ".join(f.problems[name][:4]) + f" (records: {rec})")
         return None
     return mine
+
+
+def run_real(lab: Lab, world: dict, rec: Path, phase: str, name: str) -> dict | None:
+    home = rec / "home"
+    for d in (home / ".tanishi", home / "tmp"):
+        d.mkdir(parents=True, exist_ok=True)
+    print(f"F22 check: real {phase} phase starting; its records are kept in {rec}", flush=True)
+    inv = lab.run_phase(home, world, home / "out", phase, lab.proxy, None, REAL_PHASE_TIMEOUT_S)
+    keep_phase(rec, phase, inv, lab)
+    write_publish(rec)
+    sha = seal(rec)
+    print(f"F22 check: {phase} records kept in {rec}; MANIFEST.json sha256 {sha}", flush=True)
+    return audit_real(world, rec, phase, inv, name)
+
+
+def report_full(own_full: dict) -> None:
+    c = own_full["comparisons"]
+    msg = (f"p vs none {c['learned_vs_none']['p_one_sided']:.4f}, p vs sham {c['learned_vs_sham']['p_one_sided']:.4f}, "
+           f"mean gains {c['learned_vs_none']['mean_diff']:.3f} / {c['learned_vs_sham']['mean_diff']:.3f}")
+    report("full-real", "PASS" if own_full["verdict"] == "shown" else "NOT SHOWN", msg)
+
+
+def later_real(lab: Lab, later: list[str]) -> None:
+    """(r5) The real experiment. Records go to records_dir() and stay there. A preregistration whose folder holds
+    records is never run again: its records are re-audited (no model) once their manifest sha256 is pinned in
+    build/HELDOUT_COMMITMENTS.json as commitments[COMMIT_KEY]["records_manifest_sha256"], and a finished pilot may
+    then be followed by the full phase on the same OUT."""
+    rec = records_dir()
+    out = rec / "home" / "out"
+    used = rec.is_dir() and any(rec.rglob("runs.jsonl"))
+    world = later_world(lab)
+    own_full = None
+    if not used:
+        why = lab.start_ollama()
+        if why:
+            not_run_all(later, f"no local model: {why}")
+            return
+        rec.mkdir(parents=True, exist_ok=True)
+        os.chmod(rec, 0o700)
+        pilot = run_real(lab, world, rec, "pilot", "pilot-real")
+    else:
+        try:
+            now_sha = manifest_sha(records_manifest(rec))
+        except (OSError, TreeSymlink) as exc:
+            not_run_all(later, f"the kept records at {rec} cannot be read ({exc})")
+            return
+        pin = pinned_manifest()
+        if pin is None or pin != now_sha:
+            why = (f"this preregistration already has records at {rec} and is never run again. "
+                   + ("To re-audit them, pin the manifest sha256 the run printed (now "
+                      f"{now_sha}) as commitments['{COMMIT_KEY}']['records_manifest_sha256']" if pin is None else
+                      f"Its records changed since they were pinned (pinned {pin[:12]}, now {now_sha[:12]})"))
+            for n in later:
+                report(n, "FAIL", why)
+            return
+        print(f"F22 check: re-auditing the kept records in {rec} (manifest {now_sha[:12]} pinned)", flush=True)
+        inv = kept_inv(rec, "pilot")
+        pilot = audit_real(world, rec, "pilot", inv, "pilot-real") if inv else None
+        if inv is None:
+            report("pilot-real", "FAIL", f"the kept pilot at {rec} lacks the check's own request log")
+    if pilot is None:
+        not_run_all(later, "needs the pilot to pass first")
+        return
+    report("pilot-real", "PASS", f"3 pilot histories audited on {MODEL} with F21's learner; pilot verdict (not the "
+                                 f"decision) {pilot['verdict']}; records in {rec}")
+    if LATER != "all":
+        not_run_all(later, f"needs F22_LATER=all (the pilot's records are kept in {rec})")
+        return
+    if (out / "full" / "runs.jsonl").is_file():
+        inv = kept_inv(rec, "full")
+        own_full = audit_real(world, rec, "full", inv, "full-real") if inv else None
+        if inv is None:
+            report("full-real", "FAIL", f"the kept full phase at {rec} lacks the check's own request log")
+    else:
+        if lab.proxy is None:
+            why = lab.start_ollama()
+            if why:
+                not_run_all(later, f"no local model: {why}")
+                return
+        own_full = run_real(lab, world, rec, "full", "full-real")
+    if own_full is not None:
+        report_full(own_full)
+        check_published(world, own_full)
+    not_run_all(later, "needs the full phase to pass first")
 
 
 def published_problems(pub: Path, world: dict, phases: tuple[str, ...], key: str, prereg_sha: str,
@@ -2316,13 +2501,22 @@ def check_published(world: dict, own_full: dict | None) -> None:
     dropped quietly. The abandoned attempts sit in docs/results/F22/abandoned/<prereg sha256[:12]>/."""
     name = "published"
     pub = ROOT / "docs" / "results" / "F22"
-    if not pub.is_dir():
-        report(name, "FAIL", "docs/results/F22/ does not exist yet (publish the pilot and the full run, null or not)")
+    if not (pub / "prereg.json").is_file():
+        report(name, "NOT RUN", f"docs/results/F22/ is not published yet: copy {records_dir() / 'publish'}/ there "
+                                "(and the abandoned attempts), pin the records manifest, then run again")
         return
     verdicts: dict[str, str] = {}
     problems = published_problems(pub, world, ("pilot", "full"), COMMIT_KEY, PREREG_SHA256, verdicts)
     for ab in ABANDONED:
         where = pub / "abandoned" / ab["prereg_sha256"][:12]
+        if ab["records"] == "lost":  # (r5) nothing to recompute: its bytes and a note saying what happened
+            if not (where / "prereg.json").is_file() or \
+                    sha256((where / "prereg.json").read_bytes()) != ab["prereg_sha256"]:
+                problems.append(f"abandoned/{where.name}/prereg.json is missing or is not that preregistration")
+            if not (where / "NOTE.md").is_file() or not (where / "NOTE.md").read_text(encoding="utf-8").strip():
+                problems.append(f"abandoned/{where.name}/NOTE.md is missing (say what ran and that its records "
+                                "were lost)")
+            continue
         try:
             if tree_sha(ab["dir"]) != ab["tree_sha256"]:
                 problems.append(f"the abandoned attempt's tree {ab['dir']} no longer matches its commitment")
@@ -2508,7 +2702,6 @@ def main() -> int:
     check_prereg(pinned)
     check_gate()
     lab = Lab()
-    own_full = None
     try:
         if RESULTS["setup"][0] == "PASS" and check_entry(lab):
             f = Findings()
@@ -2557,26 +2750,7 @@ def main() -> int:
                 not (ROOT / "tanishi" / "compiler" / "learn" / "__init__.py").is_file():
             not_run_all(later, "F21's learner (tanishi.compiler.learn) does not exist yet")
         else:
-            why = lab.start_ollama()
-            if why:
-                not_run_all(later, f"no local model: {why}")
-            else:
-                world = later_world(lab)
-                home = lab.home("real")
-                pilot = real_phase(lab, world, home, "pilot", "pilot-real")
-                if pilot is not None:
-                    report("pilot-real", "PASS", f"3 pilot histories audited on {MODEL} with F21's learner; pilot "
-                                                 f"verdict (not the decision) {pilot['verdict']}")
-                    if LATER == "all":
-                        own_full = real_phase(lab, world, home, "full", "full-real")
-                        if own_full is not None:
-                            c = own_full["comparisons"]
-                            msg = (f"p vs none {c['learned_vs_none']['p_one_sided']:.4f}, p vs sham "
-                                   f"{c['learned_vs_sham']['p_one_sided']:.4f}, mean gains "
-                                   f"{c['learned_vs_none']['mean_diff']:.3f} / {c['learned_vs_sham']['mean_diff']:.3f}")
-                            report("full-real", "PASS" if own_full["verdict"] == "shown" else "NOT SHOWN", msg)
-                        check_published(world, own_full)
-                not_run_all(later, "needs the pilot to pass first, and F22_LATER=all")
+            later_real(lab, later)
     finally:
         lab.close()
 
