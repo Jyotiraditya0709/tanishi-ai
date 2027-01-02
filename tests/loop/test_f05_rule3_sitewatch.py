@@ -5,7 +5,6 @@ has to be exact. No interpreter is started.
 """
 from __future__ import annotations
 
-import importlib
 import inspect
 import os
 import site
@@ -16,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-S = importlib.import_module("tanishi.loop.sitewatch")
+from tanishi.loop import sitewatch as S
 
 
 def _watch():

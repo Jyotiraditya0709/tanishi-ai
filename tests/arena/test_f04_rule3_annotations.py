@@ -9,18 +9,15 @@ must pass arguments.
 from __future__ import annotations
 
 import collections.abc
-import importlib
 import inspect
 import os
 import typing
 
 import pytest
 
-judge = importlib.import_module("tanishi.arena.judge")
-ollama = importlib.import_module("tanishi.arena.ollama")
-arena_runner = importlib.import_module("tanishi.arena.runner")
-backends = importlib.import_module("tanishi.sandbox.backends")
-core = importlib.import_module("tanishi.sandbox.core")
+from tanishi.arena import judge, ollama
+from tanishi.arena import runner as arena_runner
+from tanishi.sandbox import backends, core
 
 MODULES = [judge, ollama, arena_runner, backends, core]
 

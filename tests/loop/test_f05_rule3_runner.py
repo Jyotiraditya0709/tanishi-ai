@@ -4,7 +4,6 @@ as the workspace; the scorer, analyst and proposer are stand-ins. No model, no n
 """
 from __future__ import annotations
 
-import importlib
 import inspect
 import json
 import re
@@ -18,10 +17,9 @@ import pytest
 
 from tanishi.core_state import events
 from tanishi.core_state.db import migrate, open_db
+from tanishi.loop import runner as R
+from tanishi.loop import workspace as W
 from tanishi.observability.attribution import Verdict
-
-R = importlib.import_module("tanishi.loop.runner")
-W = importlib.import_module("tanishi.loop.workspace")
 
 PRACTICE = ["p-1", "p-2", "p-3"]
 FRONTIER = ["f-1", "f-2"]

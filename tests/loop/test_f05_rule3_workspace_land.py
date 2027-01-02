@@ -4,7 +4,6 @@ where a line of its output cannot be made to occur.
 """
 from __future__ import annotations
 
-import importlib
 import inspect
 import os
 import typing
@@ -12,9 +11,9 @@ from dataclasses import FrozenInstanceError
 
 import pytest
 
-W = importlib.import_module("tanishi.loop.workspace")
-L = importlib.import_module("tanishi.loop.land")
-P = importlib.import_module("tanishi.core_state.predictions")
+from tanishi.core_state import predictions as P
+from tanishi.loop import land as L
+from tanishi.loop import workspace as W
 
 
 @pytest.mark.parametrize("mod", [W, L, P], ids=lambda m: m.__name__)
