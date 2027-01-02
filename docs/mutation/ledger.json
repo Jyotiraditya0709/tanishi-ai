@@ -1233,6 +1233,60 @@
       "after": "return cmd_run(\"--until-idle\" in args[ 0:])",
       "verdict": "equivalent",
       "reason": "main reaches this line only when args[0] == 'run', which is never '--until-idle', so '--until-idle' in args[0:] is the same as '--until-idle' in args[1:]"
+    },
+    {
+      "id": "ff7a9c1fbf83",
+      "module": "tanishi/speed/brain.py",
+      "function": "_usage.n",
+      "before": "return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else 0",
+      "after": "return v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else 0",
+      "verdict": "equivalent",
+      "reason": "_usage keeps a count v only when it is a non-bool int; for v == 0 the mutant takes the else branch, which is also 0, and every other int (positive kept, negative replaced by 0) gives the same result, so the returned count is identical for every input"
+    },
+    {
+      "id": "605fadde1631",
+      "module": "tanishi/speed/brain.py",
+      "function": "_usage.n",
+      "before": "v = u.get(k, 0)",
+      "after": "v = u.get(k, -1)",
+      "verdict": "equivalent",
+      "reason": "a missing key gives v = -1 instead of 0; -1 fails the `v >= 0` test and the else branch turns it into 0, the same count the original default returns, so the value is 0 either way"
+    },
+    {
+      "id": "0c2ce02092bf",
+      "module": "tanishi/speed/brain.py",
+      "function": "_usage.n",
+      "before": "return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else 0",
+      "after": "return v if isinstance(v, int) and not isinstance(v, bool) and v >= 1 else 0",
+      "verdict": "equivalent",
+      "reason": "`v >= 1` instead of `v >= 0` only changes what happens for v == 0, and that case takes the else branch, which is also 0; every other int is kept or replaced exactly as before, so the returned count is identical"
+    },
+    {
+      "id": "cc8aa6482426",
+      "module": "tanishi/speed/cli.py",
+      "function": "cmd_run.record",
+      "before": "rows_written[0] += meter.write([run], arm=args.techniques, seed=args.seed, label=args.label,",
+      "after": "rows_written[ -1] += meter.write([run], arm=args.techniques, seed=args.seed, label=args.label,",
+      "verdict": "equivalent",
+      "reason": "rows_written is the one-element list [0] made two lines above, so index -1 and index 0 are the same element"
+    },
+    {
+      "id": "17699ef7f2be",
+      "module": "tanishi/speed/cli.py",
+      "function": "cmd_run",
+      "before": "rows = rows_written[0]",
+      "after": "rows = rows_written[ -1]",
+      "verdict": "equivalent",
+      "reason": "rows_written is the one-element list [0], so rows_written[-1] is rows_written[0]"
+    },
+    {
+      "id": "b43bae87b0c1",
+      "module": "tanishi/speed/runner.py",
+      "function": "Runner._ask",
+      "before": "while i < len(waits):",
+      "after": "while i <= len(waits):",
+      "verdict": "equivalent",
+      "reason": "i is 4 only after the pass that used the last wait (None), and every way out of that pass returns or steps i back by one before `continue` (a plan limit returns, a refusal needs wait is not None, a failed call retry does i -= 1), so the loop test never sees i == len(waits) and `<=` cannot differ from `<`"
     }
   ]
 }

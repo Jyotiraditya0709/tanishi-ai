@@ -103,6 +103,7 @@ class FakeTools:
         self.raw = True
         self.output = None  # when set, the result's output (instead of the text)
         self.twice = False
+        self.record_steps = 2  # loop turns the recording takes after the text was handed over
         monkeypatch.setattr(capabilities, "call", self.call)
 
     async def call(self, registry, tool, args, *, mission_id, brain, model, personal):
@@ -125,8 +126,8 @@ class FakeTools:
                 give(text, self.give_at if self.give_at is not None else time.perf_counter())
                 if self.twice:
                     give("second text", 99.0)
-            await asyncio.sleep(0)
-            await asyncio.sleep(0)
+            for _ in range(self.record_steps):
+                await asyncio.sleep(0)
             self.recorded.append((tool, dict(args)))
             ok = tool != "sub" or mission_id in text
             return types.SimpleNamespace(status=l3.CallStatus.OK if ok else l3.CallStatus.FAILED,
@@ -230,6 +231,15 @@ def test_runner_annotations_evaluate():
     assert typing.get_type_hints(Runner._decide)["return"] == typing.Optional[Reply]  # noqa: UP045
     assert typing.get_type_hints(MissionRun)["error"] == typing.Optional[str]  # noqa: UP045
     assert typing.get_type_hints(Runner.run_mission)["return"] is MissionRun
+
+
+def test_runner_takes_its_brain_and_callback_by_keyword_only():
+    params = inspect.signature(Runner.__init__).parameters
+    assert params["brain"].kind is inspect.Parameter.KEYWORD_ONLY and params["brain"].default is None
+    assert params["on_done"].kind is inspect.Parameter.KEYWORD_ONLY and params["on_done"].default is None
+    assert params["workload"].kind is inspect.Parameter.POSITIONAL_OR_KEYWORD
+    with pytest.raises(TypeError):
+        Runner(make_workload(), prompts.Config(), ScriptBrain())  # type: ignore[misc]
 
 
 def test_runner_keeps_its_parts_and_registers_the_workload_tools():
@@ -357,7 +367,7 @@ def test_ask_a_failed_call_is_recorded_with_cost_and_asked_again():
 
 
 def test_ask_gives_up_after_two_retries_and_keeps_the_tail_of_the_error():
-    msg = "A" * 200 + "B" * 400
+    msg = "A" * 250 + "B" * 150 + "C" * 300
     got, run, brain = _ask([_failed(cp.BrainError(msg)) for _ in range(3)] + [({"never": 1}, USAGE)])
     assert got is None and len(brain.asked) == 3 and len(brain.script) == 1
     assert len(run.calls) == 3 and all(c.kept is False for c in run.calls)
@@ -632,6 +642,14 @@ def test_act_a_delivery_is_awaited_in_full_and_confirmed_by_the_receipt(tools):
     assert t["t0"] == rec.t_start and t["t1"] == rec.t_end and rec.t_start <= rec.t_end
 
 
+def test_act_a_long_receipt_goes_whole_to_the_brain_and_clipped_to_the_trace(tools):
+    text = "RECEIPT[M-0] " + "r" * 700
+    tools.handlers["sub"] = lambda a: text
+    entry, run, *_ = _act(tools, "sub", {"text": "A"})
+    assert entry.text == text and entry.ok is True
+    assert run.trace[0]["text"] == text[:600] and len(run.trace[0]["text"]) == 600
+
+
 def test_act_a_delivery_takes_the_end_time_from_the_server_answer(tools):
     tools.give_at = 55.0
     _entry, run, *_ = _act(tools, "sub", {"text": "A"})
@@ -781,8 +799,10 @@ def test_a_failure_inside_a_tool_step_does_not_escape(tools):
 
 
 def test_the_loop_waits_for_the_records_of_lookups_handed_on_early(tools):
+    tools.record_steps = 12  # much longer than the loop needs to end: it must wait for them
     _r, _brain, run = do_mission([many(look("a"), look("b"), done=True)], prompts.Config(parallel=True))
-    assert len(run.pending) == 2 and all(p.done() for p in run.pending) and len(tools.recorded) == 2
+    assert len(run.pending) == 2 and all(p.done() and not p.cancelled() for p in run.pending)
+    assert len(tools.recorded) == 2
 
 
 def test_a_record_that_fails_in_the_background_does_not_fail_the_mission(monkeypatch):
