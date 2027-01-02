@@ -95,9 +95,9 @@ BAD_NUMBERS = ["true", "false", '"5"', "[1]", "{}", "-0.5", "-1", "Infinity", "-
                                    "lookback_days", "performance_drop"])
 def test_every_number_refuses_non_numbers_negatives_and_non_finite(tmp_path: Path, where: str, raw: str) -> None:
     if where in ("usd", "tokens", "seconds", "window_hours"):
-        text = '{"budget": {"%s": %s}}' % (where, raw)
+        text = f'{{"budget": {{"{where}": {raw}}}}}'
     else:
-        text = '{"%s": %s}' % (where, raw)
+        text = f'{{"{where}": {raw}}}'
     with pytest.raises(PolicyError, match="finite number"):
         load(write(tmp_path, text))
 

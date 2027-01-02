@@ -457,7 +457,7 @@ def test_leftovers_decides_what_a_crashed_pass_left_proposed(conn: sqlite3.Conne
     d2 = decided_events(p2)[0]
     assert d2.payload["capabilities"] == ["files.read", "plan"]                    # the union, sorted
     assert decided_events(p1)[0].payload["capabilities"] == ["plan"]
-    made1 = [e for e in ev("proposal_made") if e.payload["id"] == p1][0]
+    made1 = next(e for e in ev("proposal_made") if e.payload["id"] == p1)
     assert made1.payload["capabilities"] == ["plan"]
     assert conn.execute("SELECT goal_id FROM missions WHERE proposal_id = ?", (p1,)).fetchone()[0] == g1
     assert _leftovers(conn, pol, "event") == []
@@ -481,7 +481,7 @@ def test_a_pass_sorts_its_proposals_into_started_and_waiting(conn: sqlite3.Conne
     assert json.loads(goal_prop["evidence"]) == [{"kind": "goal", "ref": g}]
     assert json.loads(goal_prop["cost"]) == {"usd": 0.0, "tokens": 40000, "seconds": 1800.0, "brain_calls": 4}
     made = {e.payload["id"]: e for e in ev("proposal_made")}
-    for pid, e in made.items():                                       # what was written before it was decided
+    for e in made.values():                                       # what was written before it was decided
         assert e.payload["in_policy"] == 0 and e.payload["in_budget"] == 0
         assert e.payload["state"] == "proposed"
     assert made[letter_prop["id"]].payload["capabilities"] == ["payments.send"]

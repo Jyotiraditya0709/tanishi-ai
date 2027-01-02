@@ -28,7 +28,7 @@ def test_parse_naive_text_is_read_as_utc() -> None:
 
 
 def test_parse_datetime_objects() -> None:
-    naive = datetime(2027, 1, 2, 3, 4, 5)
+    naive = datetime(2027, 1, 2, 3, 4, 5)  # noqa: DTZ001 (a naive value is the point)
     assert parse(naive) == naive.replace(tzinfo=UTC)
     assert parse(naive).tzinfo is not None
     plus5 = timezone(timedelta(hours=5))

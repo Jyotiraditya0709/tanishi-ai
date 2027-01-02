@@ -1233,6 +1233,258 @@
       "after": "return cmd_run(\"--until-idle\" in args[ 0:])",
       "verdict": "equivalent",
       "reason": "main reaches this line only when args[0] == 'run', which is never '--until-idle', so '--until-idle' in args[0:] is the same as '--until-idle' in args[1:]"
+    },
+    {
+      "id": "9de65eee7dd0",
+      "module": "tanishi/initiative/cli.py",
+      "function": "<module>",
+      "before": "def make_plist(python: str, home: str, policy: str | None = None) -> str:",
+      "after": "def make_plist(python: str, home: str, policy: str & None = None) -> str:",
+      "verdict": "equivalent",
+      "reason": "a type annotation in a module that starts with `from __future__ import annotations`: annotations are stored as strings and never evaluated, so `|` against `&` changes nothing that runs"
+    },
+    {
+      "id": "905037b3ea15",
+      "module": "tanishi/initiative/cli.py",
+      "function": "<module>",
+      "before": "def main(argv: Sequence[str] | None = None) -> int:",
+      "after": "def main(argv: Sequence[str] & None = None) -> int:",
+      "verdict": "equivalent",
+      "reason": "a type annotation in a module that starts with `from __future__ import annotations`: annotations are stored as strings and never evaluated, so `|` against `&` changes nothing that runs"
+    },
+    {
+      "id": "b5f85745cd88",
+      "module": "tanishi/initiative/policy.py",
+      "function": "<module>",
+      "before": "def load(path: str | Path) -> Policy:",
+      "after": "def load(path: str & Path) -> Policy:",
+      "verdict": "equivalent",
+      "reason": "a type annotation in a module that starts with `from __future__ import annotations`: annotations are stored as strings and never evaluated, so `|` against `&` changes nothing that runs"
+    },
+    {
+      "id": "0438039cfc16",
+      "module": "tanishi/initiative/timeutil.py",
+      "function": "<module>",
+      "before": "def parse(value: Any) -> datetime | None:",
+      "after": "def parse(value: Any) -> datetime & None:",
+      "verdict": "equivalent",
+      "reason": "a type annotation in a module that starts with `from __future__ import annotations`: annotations are stored as strings and never evaluated, so `|` against `&` changes nothing that runs"
+    },
+    {
+      "id": "d9aa715c6fa5",
+      "module": "tanishi/initiative/daemon.py",
+      "function": "<module>",
+      "before": "def _last_report_end(conn: sqlite3.Connection) -> datetime | None:",
+      "after": "def _last_report_end(conn: sqlite3.Connection) -> datetime & None:",
+      "verdict": "equivalent",
+      "reason": "a type annotation in a module that starts with `from __future__ import annotations`: annotations are stored as strings and never evaluated, so `|` against `&` changes nothing that runs"
+    },
+    {
+      "id": "abf002e10061",
+      "module": "tanishi/initiative/daemon.py",
+      "function": "<module>",
+      "before": "def run(policy: Policy, interval: float, report_every: float, stop: threading.Event | None = None) -> int:",
+      "after": "def run(policy: Policy, interval: float, report_every: float, stop: threading.Event & None = None) -> int:",
+      "verdict": "equivalent",
+      "reason": "a type annotation in a module that starts with `from __future__ import annotations`: annotations are stored as strings and never evaluated, so `|` against `&` changes nothing that runs"
+    },
+    {
+      "id": "3a9164f0e80c",
+      "module": "tanishi/initiative/report.py",
+      "function": "<module>",
+      "before": "def build(since: datetime, until: datetime, since_text: str | None = None, until_text: str | None = None) -> dict:",
+      "after": "def build(since: datetime, until: datetime, since_text: str & None = None, until_text: str | None = None) -> dict:",
+      "verdict": "equivalent",
+      "reason": "a type annotation in a module that starts with `from __future__ import annotations`: annotations are stored as strings and never evaluated, so `|` against `&` changes nothing that runs"
+    },
+    {
+      "id": "ccd85b385893",
+      "module": "tanishi/initiative/report.py",
+      "function": "<module>",
+      "before": "def build(since: datetime, until: datetime, since_text: str | None = None, until_text: str | None = None) -> dict:",
+      "after": "def build(since: datetime, until: datetime, since_text: str | None = None, until_text: str & None = None) -> dict:",
+      "verdict": "equivalent",
+      "reason": "a type annotation in a module that starts with `from __future__ import annotations`: annotations are stored as strings and never evaluated, so `|` against `&` changes nothing that runs"
+    },
+    {
+      "id": "6f550ac0ffa9",
+      "module": "tanishi/initiative/propose.py",
+      "function": "<module>",
+      "before": "def _made_caps(conn: sqlite3.Connection, pid: str) -> list[str] | None:",
+      "after": "def _made_caps(conn: sqlite3.Connection, pid: str) -> list[str] & None:",
+      "verdict": "equivalent",
+      "reason": "a type annotation in a module that starts with `from __future__ import annotations`: annotations are stored as strings and never evaluated, so `|` against `&` changes nothing that runs"
+    },
+    {
+      "id": "bb5b66a7f826",
+      "module": "tanishi/initiative/needs.py",
+      "function": "<module>",
+      "before": "def evidence_node(item: dict[str, Any], series_of: dict[int, str]) -> str | None:",
+      "after": "def evidence_node(item: dict[str, Any], series_of: dict[int, str]) -> str & None:",
+      "verdict": "equivalent",
+      "reason": "a type annotation in a module that starts with `from __future__ import annotations`: annotations are stored as strings and never evaluated, so `|` against `&` changes nothing that runs"
+    },
+    {
+      "id": "daac4c0873af",
+      "module": "tanishi/initiative/needs.py",
+      "function": "<module>",
+      "before": "def evidence_capabilities(conn: sqlite3.Connection, evidence: list[dict[str, Any]]) -> tuple[list[str], list[int], str | None]:",
+      "after": "def evidence_capabilities(conn: sqlite3.Connection, evidence: list[dict[str, Any]]) -> tuple[list[str], list[int], str & None]:",
+      "verdict": "equivalent",
+      "reason": "a type annotation in a module that starts with `from __future__ import annotations`: annotations are stored as strings and never evaluated, so `|` against `&` changes nothing that runs"
+    },
+    {
+      "id": "9c35a84bd0bf",
+      "module": "tanishi/initiative/daemon.py",
+      "function": "_last_event_id",
+      "before": "return conn.execute(\"SELECT COALESCE(MAX(id), 0) FROM events\").fetchone()[0]",
+      "after": "return conn.execute(\"SELECT COALESCE(MAX(id), 0) FROM events\").fetchone()[ -1]",
+      "verdict": "equivalent",
+      "reason": "the query is `SELECT COALESCE(MAX(id), 0) FROM events`, one column, so fetchone()[-1] is fetchone()[0], the same value"
+    },
+    {
+      "id": "907dbe4081c1",
+      "module": "tanishi/initiative/daemon.py",
+      "function": "_last_report_end",
+      "before": "return parse(json.loads(row[0]).get(\"until\")) if row else None",
+      "after": "return parse(json.loads(row[ -1]).get(\"until\")) if row else None",
+      "verdict": "equivalent",
+      "reason": "the row is the result of `SELECT payload ...`, one column, so row[-1] is row[0], the same value"
+    },
+    {
+      "id": "720123abb956",
+      "module": "tanishi/initiative/daemon.py",
+      "function": "run",
+      "before": "next_pass = 0.0  # a pass at once",
+      "after": "next_pass = -1.0  # a pass at once",
+      "verdict": "equivalent",
+      "reason": "time.monotonic() is never negative on macOS or Linux (it counts from boot), so `now_m >= next_pass` is true on the first loop turn for next_pass 0.0 and for -1.0 alike; only a clock that reads below zero could tell them apart"
+    },
+    {
+      "id": "6bdea7e757b3",
+      "module": "tanishi/initiative/propose.py",
+      "function": "_late",
+      "before": "payload[\"mission_id\"] = mission[0]",
+      "after": "payload[\"mission_id\"] = mission[ -1]",
+      "verdict": "equivalent",
+      "reason": "`SELECT id FROM missions ...` returns one column, so mission[-1] is mission[0], the same value"
+    },
+    {
+      "id": "9137461180a5",
+      "module": "tanishi/initiative/propose.py",
+      "function": "_late",
+      "before": "\"SELECT 1 FROM events WHERE kind = 'mission_created' AND session_id = ?\", (mission[0],)).fetchone():",
+      "after": "\"SELECT 1 FROM events WHERE kind = 'mission_created' AND session_id = ?\", (mission[ -1],)).fetchone():",
+      "verdict": "equivalent",
+      "reason": "`SELECT id FROM missions ...` returns one column, so mission[-1] is mission[0], the same value"
+    },
+    {
+      "id": "398be13ddadf",
+      "module": "tanishi/initiative/propose.py",
+      "function": "_late",
+      "before": "m = l3.get(conn, l3.Mission, mission[0])",
+      "after": "m = l3.get(conn, l3.Mission, mission[ -1])",
+      "verdict": "equivalent",
+      "reason": "`SELECT id FROM missions ...` returns one column, so mission[-1] is mission[0], the same value"
+    },
+    {
+      "id": "f201ce0e6710",
+      "module": "tanishi/initiative/propose.py",
+      "function": "_late",
+      "before": "session_id=mission[0])",
+      "after": "session_id=mission[ -1])",
+      "verdict": "equivalent",
+      "reason": "`SELECT id FROM missions ...` returns one column, so mission[-1] is mission[0], the same value"
+    },
+    {
+      "id": "b28271377e8f",
+      "module": "tanishi/initiative/needs.py",
+      "function": "_performance",
+      "before": "worse = (me - mr) * sign  # positive when the recent mean is worse",
+      "after": "worse = (me - mr) / sign  # positive when the recent mean is worse",
+      "verdict": "equivalent",
+      "reason": "sign is always exactly 1.0 or -1.0, and x / 1.0 == x * 1.0 and x / -1.0 == x * -1.0 for every float x"
+    },
+    {
+      "id": "4defd136e4d4",
+      "module": "tanishi/initiative/needs.py",
+      "function": "detect",
+      "before": "uf.join(need.nodes[0], *need.nodes[1:])",
+      "after": "uf.join(need.nodes[0], *need.nodes[ 2:])",
+      "verdict": "equivalent",
+      "reason": "every need with a second node is a plan-node need (nodes [goal, mission]); the plan_nodes loop above has already joined those two in the union-find for every plan node, so joining them again here changes no root"
+    },
+    {
+      "id": "2d7fcfe14e4e",
+      "module": "tanishi/initiative/needs.py",
+      "function": "detect",
+      "before": "uf.join(need.nodes[0], *need.nodes[1:])",
+      "after": "uf.join(need.nodes[0], *need.nodes[ 0:])",
+      "verdict": "equivalent",
+      "reason": "every need with a second node is a plan-node need (nodes [goal, mission]); the plan_nodes loop above has already joined those two for every plan node, and slicing from 0 only joins the first node with itself first, which changes no root"
+    },
+    {
+      "id": "cd14edc4ac1a",
+      "module": "tanishi/initiative/needs.py",
+      "function": "detect",
+      "before": "root = uf.find(need.nodes[0])",
+      "after": "root = uf.find(need.nodes[ -1])",
+      "verdict": "equivalent",
+      "reason": "every need has either one node, or two nodes that the plan_nodes loop has already joined, so find() of the last node returns the same root as find() of the first"
+    },
+    {
+      "id": "4fc393efa50d",
+      "module": "tanishi/initiative/needs.py",
+      "function": "_performance",
+      "before": "unit, metric = recent[-1][1][\"unit\"], recent[-1][1][\"metric\"]",
+      "after": "unit, metric = recent[-1][1][\"unit\"], recent[- 2][1][\"metric\"]",
+      "verdict": "equivalent",
+      "reason": "the metric is part of the series key (_series_key), so every row of one series has the same metric, whichever row is read"
+    },
+    {
+      "id": "cb4fabe046c6",
+      "module": "tanishi/initiative/needs.py",
+      "function": "_performance",
+      "before": "unit, metric = recent[-1][1][\"unit\"], recent[-1][1][\"metric\"]",
+      "after": "unit, metric = recent[-1][1][\"unit\"], recent[- 0][1][\"metric\"]",
+      "verdict": "equivalent",
+      "reason": "the metric is part of the series key (_series_key), so every row of one series has the same metric, whichever row is read"
+    },
+    {
+      "id": "282285ba9623",
+      "module": "tanishi/initiative/needs.py",
+      "function": "_performance",
+      "before": "unit, metric = recent[-1][1][\"unit\"], recent[-1][1][\"metric\"]",
+      "after": "unit, metric = recent[-1][1][\"unit\"], recent[+1][1][\"metric\"]",
+      "verdict": "equivalent",
+      "reason": "the metric is part of the series key (_series_key), so every row of one series has the same metric, whichever row is read"
+    },
+    {
+      "id": "ac9f54f187d6",
+      "module": "tanishi/initiative/needs.py",
+      "function": "evidence_capabilities.of_mission",
+      "before": "found = [r[0] for r in conn.execute(\"SELECT capability FROM mission_steps WHERE mission_id = ? \"",
+      "after": "found = [r[ -1] for r in conn.execute(\"SELECT capability FROM mission_steps WHERE mission_id = ? \"",
+      "verdict": "equivalent",
+      "reason": "`SELECT capability FROM mission_steps ...` returns one column, so r[-1] is r[0], the same value"
+    },
+    {
+      "id": "002b7a879027",
+      "module": "tanishi/initiative/needs.py",
+      "function": "evidence_capabilities.of_mission",
+      "before": "found += [r[0] for r in conn.execute(\"SELECT capability FROM plan_nodes WHERE mission_id = ? \"",
+      "after": "found += [r[ -1] for r in conn.execute(\"SELECT capability FROM plan_nodes WHERE mission_id = ? \"",
+      "verdict": "equivalent",
+      "reason": "`SELECT capability FROM plan_nodes ...` returns one column, so r[-1] is r[0], the same value"
+    },
+    {
+      "id": "fe2894872835",
+      "module": "tanishi/initiative/needs.py",
+      "function": "evidence_capabilities",
+      "before": "caps.add(r[0])",
+      "after": "caps.add(r[ -1])",
+      "verdict": "equivalent",
+      "reason": "`SELECT capability FROM mission_steps ...` returns one column, so r[-1] is r[0], the same value"
     }
   ]
 }

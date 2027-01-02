@@ -824,3 +824,15 @@ def test_evidence_capabilities_several_items_combine_sorted(conn: sqlite3.Connec
     caps, letters, goal_id = evidence_capabilities(conn, [
         {"kind": "measurement", "ref": 1}, {"kind": "goal", "ref": g}, {"kind": "mission", "ref": m}])
     assert (caps, letters, goal_id) == (["plan", "research", "z.cap"], [], g)
+
+
+def test_a_row_exactly_seven_days_old_counts_as_earlier(conn: sqlite3.Connection, w: W) -> None:
+    for i in range(3):
+        w.meas(0.5, -(i + 1) * D, wl="edge")
+    w.meas(0.9, -7 * D, wl="edge")               # the third earlier row, exactly on the boundary
+    w.meas(0.9, -10 * D, wl="edge")
+    assert perf(conn) == []                      # only two earlier rows so far besides it
+    w.meas(0.9, -11 * D, wl="edge")
+    assert len(perf(conn)) == 1
+    (n,) = perf(conn)
+    assert n.evidence[1]["ref"] == conn.execute("SELECT id FROM measurements WHERE ts = ?", (t(-7 * D),)).fetchone()[0]
