@@ -1,42 +1,45 @@
 # Progress
 
-Rewritten, not appended. Last update: 2027-01-02 ~08:30 UTC, lead session after the reboot.
+Rewritten, not appended. Last update: 2027-01-02 ~10:30 UTC.
 
-## Now (2027-01-02 ~08:30 UTC; sprint deadline 1798998907 = 2027-01-03 17:55 UTC)
+## Now (2027-01-02 ~10:30 UTC; sprint deadline 1798998907 = 2027-01-03 17:55 UTC)
 - The lead session restarted at 07:39 UTC after the owner stopped the run at 05:04 UTC and the Mac rebooted. The reboot
   wiped /private/tmp, so every in-flight result from before it (rule-3 runs for F04, F05, F07, F06) was lost and is being
   re-run. Docker and Ollama are running again (Ollama started by the lead; Docker opened by the lead).
 - Landed today: #90 (F03 rule-3 tests and ledger, D58, D60), #92 (landing 5: F12 r2 fixes, F24 build + exam r2 + its five
   break fixes, F15 and F01 strengthener tests, D59, D61). agent/land/sprint-2 is fully on main; new work starts from main.
 - Every Level 3 entry now has a build. What is left is verification, rule 3 and the real runs.
+- Landed since: #93 (F23 built, this file), #94 (F22 exam r3 + learner-sandbox fix), #95 (F17 build, six breaks, fixes).
+- Lesson: f09.py writes $TMPDIR/tanishi-f09-report.json; parallel rule-3 runs must each set their own TMPDIR. Results are
+  copied to ~/Personal/tanishi-run-logs/ (outside /tmp) as they finish.
 
 ### State per entry (verdicts by verifiers who built none of the entry, fresh clones)
 | Entry | State | Next |
 |---|---|---|
 | F01 | 33/37 with the live Warden; 37/37 with the owner's two Warden patches (59804cc) | rule 3 on e9fb625..b937ad3 with the F01b strengthener tests (on main since #92), then park |
 | F02 | **passes** (#86) | - |
-| F03 | 38/69 on main; 68/69 with the owner CI patch in a scratch copy, the 1 is b10 (second OS user) | rule 3 (55c523b..b74888c, tests from #90) running, then park |
-| F04 | check exit 0 on main 26cbb59 (18/18) | rule 3 (55c523b..7ef49b2) running, then flip |
-| F05 | check exit 0 on main 26cbb59 (11/11) | rule 3 (599e0a8..e9fb625 and 55c523b..ac041b7) running, then flip |
-| F06 | check exit 0 (60/60) | rule 3 (55c523b..7221090) after #89 running, then flip |
-| F07 | check exit 0 on main 59804cc (24/24) | rule 3 (55c523b..0258601) running, then flip |
+| F03 | 38/69 on main; 68/69 with the owner CI patch in a scratch copy, the 1 is b10 (second OS user) | rule 3 at ff4af43 (55c523b..b74888c): FAIL, 391 mutants, **1 unexplained** (needs/gate.py:97 `>=`->`>` at query_cap); strengthener running, then park |
+| F04 | check exit 0 on main 26cbb59 (18/18) | rule 3 at e2e475c (55c523b..7ef49b2): FAIL, 402 mutants, 48 unexplained (arena/judge.py 30, ollama.py 8, runner.py 4, sandbox 5, north_star 1); strengthener running |
+| F05 | check exit 0 on main 26cbb59 (11/11) | rule 3 at e2e475c: 599e0a8..e9fb625 FAIL 49 unexplained (loop/runner.py 36); 55c523b..ac041b7 FAIL 47 (sitewatch.py 34); strengthener running |
+| F06 | check exit 0 (60/60) | rule 3 at e2e475c (55c523b..7221090): FAIL, 622 mutants, **1 unexplained** (publisher/publish.py:206 exist_ok); strengthener running, then flip |
+| F07 | check exit 0 on main 59804cc (24/24) | rule 3 at e2e475c (55c523b..0258601): FAIL, 349 mutants, 215 unexplained (brain.py 67, relevance.py 56, manager.py 20, cli.py 18); strengthener running |
 | F08 | **passes** (#86) | - |
 | F09 | last full run 37/57 (62a355d, December); the F09 gate/policy/sandbox branches landed since | full verifier run on main after the rule-3 runs |
-| F10 | **check exit 0 on main ff4af43: "F10: 36/36 sub-checks passed in 252s"** (2027-01-02); integrity clean | rule 3 (D56 synthetic base from d9dc635, 9411685, 0ff4f1a) running, then flip |
+| F10 | **check exit 0 on main ff4af43: "F10: 36/36 sub-checks passed in 252s"** (2027-01-02); integrity clean | rule 3 (D62 synthetic base 255cbb2): FAIL, 413 mutants, 351 unexplained (rehearsal/turn.py 299: its tests barely reach it); strengthener running |
 | F11 | exit 0 on c8f6368; runs last (D10) | re-run at the end |
-| F12 | builder 31/31 now on r2; landed in #92 | verifier running on aa908e9 |
+| F12 | **BUILT on main aa908e9 (2027-01-02): "now: 31 sub-checks, 31 pass"; owner: 2 fail** (o1 launchd plist + owner record, o2 power-off record). Integrity clean. Product run left core_state.db with integrity_check ok | rule 3 (D56, synthetic base 31190c2): FAIL, 805 mutants, 209 unexplained, 426 not run before the deadline (missions/runner.py 146/262, runner/__main__.py 25/29); strengthener running (fast unit tests); then park for o1/o2 |
 | F13 | BUILT (39/39 now) | later: F12 proved |
 | F14 | BUILT (28/28 now) | later: F01 Warden patches, F12; owner: one real `claude` call |
 | F15 | check exit 0 on 59804cc (31/31) | rule 3 (D56) with the F15 strengthener tests (on main since #92), then flip |
 | F16 | BUILT (27/27 now) | later: one real planning run on the owner's plan |
-| F17 | builder: now 7/7 on practice (650ff14); breaker found 6 breaks (agent/break/f17, 1a8bf01), 3 of them around the Warden | fixer running; then land, then the one real run on the owner's plan (burns a sealed set) |
+| F17 | on main (#95) with round-1 fixes; practice now 7/7 (builder's run). Breaker round 2: 9 breaks (agent/break/f17-r2), 5 would block the real run (re-applied effects across replans, speculation-rule prefetch past the Warden) | fixer r2 running; then verify, then the one real run on the owner's plan |
 | F18 | BUILT (72/72 now) | later: F14, F17; owner: Accessibility grant |
 | F19 | BUILT (26/26 now) | later: mission runs; owner: launch agent |
 | F20 | BUILT (21/21 now) | later L1 on gemma3:4b (Ollama is up now) |
 | F21 | BUILT (19/19 now) | later: after each mission (F12) |
-| F22 | BUILT (20/20 now) | later: pilot, full run, publication (hours of local-model time) |
+| F22 | BUILT (20/20 now; 21/21 on r3). **Real pilot attempt 1 (d311e15, 2027-01-02 09:39-09:56 UTC, gemma3:4b, 240 runs): "not shown", p = 1.0, but every learned history froze EMPTY notes (sha256 of ''), so it measured nothing about learning;** pilot-real also failed "3 identical requests (one retry at most)". Records: ~/Personal/tanishi-run-logs/f22-pilot-b-20270102/. That preregistration is used up | examiner r4 (new preregistration and tasks, now sub-checks with the real learner) and a learner fixer running; attempt 2 after both |
 | F23 | **BUILT on main e2e475c (2027-01-02): "now: 34 sub-checks (PASS 34)"**, later L1/L2 (a real cycle on this repo, judged by F04 on a local model), owner O1 (that promotion's CI). Integrity clean (1f87df9, 4edd0cc, 98a69f2); a0 tree hash matches | status built (this PR); the real cycle later |
-| F24 | built by its builder on r2 with five break fixes; landed in #92 | verifier running on aa908e9 |
+| F24 | **NOT BUILT on main aa908e9: now 11/20** (live-baseline "baseline verified only 12/16 on the fake brain"; live-brain-errors no recovery; live-wrong-notes delivered nothing; targets) | fixer running (agent/measure/f24-fix) |
 | F25 | BUILT (19/19 now) | later L5: records on main; owner O1 launchd |
 | F26 | BUILT (9/9 now) | later: the 7/30-day run; owner: real objectives, unannounced kills |
 

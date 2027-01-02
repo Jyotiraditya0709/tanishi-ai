@@ -112,7 +112,7 @@
       "spec": "Missions and steps live in tables inside Core State, with state, output, idempotency key, lease and fencing number. One runner, started by launchd at login, commits intent, rechecks the fence, acts, then commits the result and its verification in one transaction with the event log. The database sets synchronous=FULL and fullfsync=ON. A step whose outcome is unknown after a restart is looked up, never rerun blindly; if it cannot be looked up, the mission pauses for the owner. Against a fake service that counts calls: kill -9 at every step boundary gives exactly one effect and no verified step reruns; a runner that wakes after its lease expired has its write refused; integrity_check and verify_chain pass after every crash. A real power-off test is run once by the owner and recorded.",
       "check": "python build/checks/run.py F12",
       "passes": false,
-      "status": "open",
+      "status": "built",
       "owner_needed": null,
       "milestone": "M1",
       "after": [
