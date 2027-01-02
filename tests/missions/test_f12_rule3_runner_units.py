@@ -25,7 +25,8 @@ runner = importlib.import_module("tanishi.missions.runner")
 
 @pytest.fixture
 def rn(fresh):
-    """A copy of tanishi.missions.runner executed inside the test: its def lines, defaults and constants run here."""
+    """tanishi.missions.runner, and a second copy of it executed inside the test (so its def lines, defaults and
+    constants run here): the test runs once against the imported module and once against the copy."""
     return fresh(runner)
 
 

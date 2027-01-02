@@ -316,7 +316,8 @@ def test_set_durable_default_true_and_coerces():
 
 def test_durable_starts_off_in_a_fresh_copy_of_the_module(fresh):
     copy = fresh(db)
-    assert copy is not db and copy._durable is False
+    if copy is not db:  # the imported module's flag is whatever earlier tests left; a new copy starts clean
+        assert copy._durable is False
     assert copy.DURABLE_PRAGMAS == ("synchronous=FULL", "fullfsync=ON", "checkpoint_fullfsync=ON")
 
 
@@ -741,3 +742,14 @@ def test_a_fresh_copy_of_the_store_and_create_modules(fresh, tmp_path):
     assert fresh_create.CAP_RESOURCES == ("seconds", "tokens", "usd", "attempts")
     assert fresh_create.OPTIONAL_CAPS == ("brain_calls",)
     assert fresh_create._check_caps(CAPS)["usd"] == 1.0
+
+
+def test_durable_is_off_when_a_new_process_imports_the_module():
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    root = Path(db.__file__).resolve().parents[2]
+    out = subprocess.run([sys.executable, "-c", "from tanishi.core_state import db; print(db._durable)"], cwd=root,
+                         capture_output=True, text=True, check=True, env={**__import__("os").environ, "PYTHONPATH": str(root)})
+    assert out.stdout.strip() == "False"

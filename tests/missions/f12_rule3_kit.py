@@ -213,9 +213,14 @@ def fresh_copy(module):
     return mod
 
 
-@pytest.fixture
-def fresh():
+@pytest.fixture(params=["shared", "copy"])
+def fresh(request):
+    """`fresh(module)` runs the module's top-level lines again inside the test (so the test counts as running them)
+    and returns what to check: the module everyone imported ("shared": it carries whatever the import saw) or the
+    copy just executed. Every test that uses it runs once against each."""
     def make(module):
-        return fresh_copy(module)
+        copy = fresh_copy(module)
+        return module if request.param == "shared" else copy
 
+    make.param = request.param
     return make
