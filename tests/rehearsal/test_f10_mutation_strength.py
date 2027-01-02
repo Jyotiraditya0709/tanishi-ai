@@ -597,3 +597,227 @@ def test_transcript_rows_refusals():
         call(res=empty)
     with pytest.raises(ValueError):
         call(b=(0.375,))  # one score for two seeds: zip is strict
+
+
+# ------------------------------------------------------------------------------------------------------- cli
+
+
+REQUIRED = ["--repo", "R", "--need", "N", "--heldout", "H", "--baseline", "B"]
+
+
+@pytest.fixture
+def cli_calls(monkeypatch):
+    calls = []
+
+    def fake(**kw):
+        calls.append(kw)
+        return turn_mod.TurnResult("t1", "n1", "rehearsal-t1", "rehearsal/t1", "rehearsal/t1/turn.json", ["r/a.json"])
+
+    monkeypatch.setattr(cli_mod, "run_turn", fake)
+    return calls
+
+
+def test_cli_run_passes_every_option_through(cli_calls, capsys):
+    rc = cli_mod.main(["run", *REQUIRED, "--control", "c1", "--control", "c2", "--seeds", "1,2,3,4,5",
+                       "--max-candidates", "3", "--model", "m:1b"])
+    out, err = capsys.readouterr()
+    assert rc == 0
+    kw = cli_calls[0]
+    log = kw.pop("log")
+    assert kw == {"repo": "R", "need": "N", "heldout": "H", "baseline": "B", "controls": ["c1", "c2"],
+                  "seeds": [1, 2, 3, 4, 5], "max_candidates": 3, "model": "m:1b"}
+    assert isinstance(kw["max_candidates"], int)
+    assert out == json.dumps({"entry": "rehearsal-t1", "branch": "rehearsal/t1", "need_id": "n1",
+                              "receipts": ["r/a.json"], "turn": "rehearsal/t1/turn.json", "turn_id": "t1"},
+                              sort_keys=True) + "\n"
+    assert err == ""
+    log("hello")
+    assert capsys.readouterr().err == "rehearsal: hello\n"
+
+
+def test_cli_defaults(cli_calls, capsys):
+    assert cli_mod.main(["run", *REQUIRED]) == 0
+    kw = cli_calls[0]
+    kw.pop("log")
+    assert kw == {"repo": "R", "need": "N", "heldout": "H", "baseline": "B", "controls": [],
+                  "seeds": [11, 12, 13, 14, 15], "max_candidates": 1, "model": "gemma3:4b"}
+    cli_mod.main(["run", *REQUIRED])
+    assert cli_calls[1]["controls"] == [] and cli_calls[0]["controls"] is not cli_calls[1]["controls"]
+
+
+@pytest.mark.parametrize("drop", ["--repo", "--need", "--heldout", "--baseline"])
+def test_cli_each_required_option_is_required(cli_calls, capsys, drop):
+    argv = list(REQUIRED)
+    i = argv.index(drop)
+    del argv[i:i + 2]
+    with pytest.raises(SystemExit) as e:
+        cli_mod.main(["run", *argv])
+    assert e.value.code == 2 and drop in capsys.readouterr().err and not cli_calls
+
+
+def test_cli_needs_a_subcommand_and_a_known_one(cli_calls, capsys):
+    for argv in ([], ["walk", *REQUIRED]):
+        with pytest.raises(SystemExit) as e:
+            cli_mod.main(argv)
+        assert e.value.code == 2
+    assert "python -m tanishi.rehearsal" in capsys.readouterr().err
+    assert not cli_calls
+
+
+def test_cli_parser_texts():
+    ap = cli_mod._parser()
+    assert ap.prog == "python -m tanishi.rehearsal"
+    assert ap.description == "A rehearsal of one loop turn on a synthetic need (local model only)."
+    sub = next(a for a in ap._actions if a.dest == "cmd")
+    assert sub.required is True
+    run = sub.choices["run"]
+    assert run.description == "Run one rehearsal turn: need, exam, build, judge, receipt, publish."
+    helps = {a.dest: a.help for a in run._actions}
+    assert sub._choices_actions[0].help == "run one full rehearsal turn and publish it under rehearsal/<turn_id>/"
+    assert helps["repo"] == "git clone with main checked out, a clean tree and an origin"
+    assert helps["need"] == 'synthetic need JSON: {"title": str, "criteria": [str, ...]}'
+    assert helps["heldout"] == "held-out folder (tasks/*.yaml and their verifier package), outside every worktree of --repo"
+    assert helps["baseline"] == "baseline candidate config (F04 format)"
+    assert helps["control"] == "a seeded control config; repeat for more"
+    assert helps["seeds"] == "comma-separated distinct gate seeds, at least 5 (default 11,12,13,14,15)"
+    assert helps["max_candidates"] == ("how many candidates the build stage proposes, 1 to 4 (default 1)")
+    assert helps["model"] == "local Ollama model the judge uses (default gemma3:4b)"
+    by = {a.dest: a for a in run._actions}
+    assert by["control"].default == [] and by["seeds"].default is None and by["max_candidates"].type is int
+    assert by["max_candidates"].default == 1 and by["model"].default == "gemma3:4b"
+    assert all(by[d].required for d in ("repo", "need", "heldout", "baseline"))
+    assert not by["control"].required and not by["seeds"].required
+
+
+def test_cli_usage_error_exits_2_and_says_refused(monkeypatch, capsys):
+    def boom(**kw):
+        raise Usage("bad input")
+
+    monkeypatch.setattr(cli_mod, "run_turn", boom)
+    assert cli_mod.main(["run", *REQUIRED]) == 2
+    out, err = capsys.readouterr()
+    assert out == "" and err == "rehearsal: refused: bad input\n"
+
+
+def test_cli_turn_failure_exits_1_and_says_which(monkeypatch, capsys):
+    def boom(**kw):
+        raise Failed("judge: nope")
+
+    monkeypatch.setattr(cli_mod, "run_turn", boom)
+    assert cli_mod.main(["run", *REQUIRED]) == 1
+    out, err = capsys.readouterr()
+    assert out == "" and err == "rehearsal: the turn did not finish: judge: nope\n"
+
+
+def test_cli_bad_seeds_are_a_usage_refusal_before_the_turn(cli_calls, capsys):
+    assert cli_mod.main(["run", *REQUIRED, "--seeds", "1,2"]) == 2
+    assert "refused: the gate needs at least 5 distinct seeds, got 2" in capsys.readouterr().err
+    assert not cli_calls
+
+
+def test_cli_reads_sys_argv_by_default(cli_calls, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["prog", "run", *REQUIRED])
+    assert cli_mod.main() == 0 and len(cli_calls) == 1
+
+
+def test_python_dash_m_entry_point(tmp_path):
+    p = subprocess.run([sys.executable, "-m", "tanishi.rehearsal", "run", "--repo", str(tmp_path / "nope"), "--need",
+                        "n", "--heldout", "h", "--baseline", "b"], capture_output=True, text=True, cwd=REPO_ROOT,
+                       env={**os.environ, "PYTHONPATH": str(REPO_ROOT)})
+    assert p.returncode == 2 and p.stdout == ""
+    assert "rehearsal: refused: --repo" in p.stderr and "is not a git clone" in p.stderr
+
+
+# ----------------------------------------------------------------------------------------------- judge_step
+
+
+class _Row:
+    def __init__(self, task_id, seed, score, output, error=None, failure_kind=None):
+        self.task_id, self.seed, self.score, self.output = task_id, seed, score, output
+        self.error, self.failure_kind = error, failure_kind
+
+
+class _Run:
+    def __init__(self, run_id, score, results):
+        self.run_id, self.score, self.results = run_id, score, results
+
+
+class _Decision:
+    decision = "accepted"
+    payload = {"decision": "accepted", "reason": "because é", "attempt_id": "a1"}
+
+
+STEP_ARGV = ["--need", "N1", "--baseline", "b.json", "--candidate", "c.json", "--tasks", "T", "--seeds", "1,2",
+             "--out", "OUT"]
+
+
+def test_judge_step_records_decision_and_every_run(tmp_path, monkeypatch, capsys):
+    seen = {}
+
+    def fake_judge(need, baseline, candidate, tasks, seeds, *, on_run):
+        seen["args"] = (need, baseline, candidate, tasks, seeds)
+        on_run("baseline", 1, _Run("r1", 0.5, [_Row("q1", 1, 0.5, "out é", None, None),
+                                               _Row("q2", 1, 0.5, None, "ModelError", "infra")]))
+        on_run("candidate", 2, _Run("r2", 1.0, []))
+        return _Decision()
+
+    monkeypatch.setattr(step_mod.judge_mod, "judge", fake_judge)
+    out = tmp_path / "res.json"
+    argv = [*STEP_ARGV[:-1], str(out)]
+    assert step_mod.main(argv) == 0
+    assert seen["args"] == ("N1", "b.json", "c.json", "T", "1,2")
+    raw = out.read_text(encoding="utf-8")
+    assert "é" in raw and "\\u00e9" not in raw
+    assert json.loads(raw) == {
+        "decision": _Decision.payload,
+        "runs": [{"role": "baseline", "seed": 1, "run_id": "r1", "score": 0.5, "results": [
+            {"task_id": "q1", "seed": 1, "score": 0.5, "output": "out é", "error": None, "failure_kind": None},
+            {"task_id": "q2", "seed": 1, "score": 0.5, "output": None, "error": "ModelError",
+             "failure_kind": "infra"}]},
+            {"role": "candidate", "seed": 2, "run_id": "r2", "score": 1.0, "results": []}]}
+    assert list(json.loads(raw)) == ["decision", "runs"]
+    assert capsys.readouterr().err == "judge_step: accepted: because é\n"
+
+
+def test_judge_step_refuses_nan_scores(tmp_path, monkeypatch):
+    def fake_judge(*a, on_run):
+        on_run("baseline", 1, _Run("r", float("nan"), []))
+        return _Decision()
+
+    monkeypatch.setattr(step_mod.judge_mod, "judge", fake_judge)
+    with pytest.raises(ValueError):
+        step_mod.main([*STEP_ARGV[:-1], str(tmp_path / "o.json")])
+
+
+def test_judge_step_error_exits_1_without_a_file(tmp_path, monkeypatch, capsys):
+    def boom(*a, on_run):
+        raise RuntimeError("no gate")
+
+    monkeypatch.setattr(step_mod.judge_mod, "judge", boom)
+    out = tmp_path / "o.json"
+    assert step_mod.main([*STEP_ARGV[:-1], str(out)]) == 1
+    assert capsys.readouterr().err == "judge_step: error (RuntimeError: no gate)\n" and not out.exists()
+
+
+@pytest.mark.parametrize("drop", ["--need", "--baseline", "--candidate", "--tasks", "--seeds", "--out"])
+def test_judge_step_every_option_is_required(drop, capsys):
+    argv = list(STEP_ARGV)
+    i = argv.index(drop)
+    del argv[i:i + 2]
+    with pytest.raises(SystemExit) as e:
+        step_mod.main(argv)
+    assert e.value.code == 2 and drop in capsys.readouterr().err
+
+
+def test_judge_step_prog_and_module_switches():
+    assert step_mod.sys.dont_write_bytecode is True
+    with pytest.raises(SystemExit):
+        step_mod.main(["--help"])
+    src = inspect.getsource(step_mod)
+    assert 'prog="python -m tanishi.rehearsal.judge_step"' in src
+    p = subprocess.run([sys.executable, "-m", "tanishi.rehearsal.judge_step", "--help"], capture_output=True,
+                       text=True, cwd=REPO_ROOT, env={**os.environ, "PYTHONPATH": str(REPO_ROOT)})
+    assert p.returncode == 0 and "usage: python -m tanishi.rehearsal.judge_step" in p.stdout
+    p = subprocess.run([sys.executable, "-m", "tanishi.rehearsal.judge_step"], capture_output=True, text=True,
+                       cwd=REPO_ROOT, env={**os.environ, "PYTHONPATH": str(REPO_ROOT)})
+    assert p.returncode == 2  # __main__ exits with main's code (argparse refusal)
