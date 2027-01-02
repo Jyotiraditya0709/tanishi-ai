@@ -78,6 +78,12 @@ Rewritten, not appended. Last update: 2027-01-01, Level 3 setup (no agents ran; 
   Hypothesis tests ~87 s, per-step workspace fingerprint and sitewatch scans), so any load tips it over. A quieter run of
   c8f6368 gave "F05: 11/11 sub-checks passed" (builder's run, not a verdict). The check is not changed: the formal
   verification runs in a quiet window, after #85 brings F05's strengthener tests for rule 3.
+- F07 PROVED on main 59804cc: `run.py F07` "F07: 24 passed, 0 failed", hermetic, real CLI and API server started. Integrity
+  clean (#67; test edits are the lead's D26 follow-up 0258601). Rule 3 (D52: merge-base(55c523b, agent/assistant/f07)..head)
+  queued behind the four mutation runs now going.
+- F04 on main 59804cc: 13/18; a-model-executor, b-verify-gain, c-every-attempt-counted, d-real-accept, d-real-reject failed
+  with no verdict (the judge on its private gemma3:4b never answered in time; load average 35-70 then). Not yet a verdict
+  on the product: rerun in a quiet window.
 - F03: with the owner CI patch applied in a scratch clone only: "F03: 68 passed, 1 failed"; the one failure is b10
   (second OS user), owner-only. Rule 3 (D52, 55c523b..b74888c): FAIL: baseline red on tests/loop/test_site_area.py (one
   test, unmutated code), 229 unexplained survivors (needs/cli 92/92, heldout 61, records 51, gate 23, loop/runner 2).
