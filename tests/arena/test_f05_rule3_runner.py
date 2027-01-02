@@ -172,6 +172,8 @@ def _landing(monkeypatch, effect=0.2, summary="raise it"):
     run.analysis = {"diagnosis": "d", "hypothesis": "h", "predicted_gain": 0.1}
     change = W.Change("app/core.py", "edit", W.Entry(W.MODE_FILE, b"LEVEL = 2\n"))
     sealed = Verdict(False, -0.3, 0.02, 0.05, 5, 5, "no drop")
+    for fn in (R.LoopRunner._land, R.LoopRunner._decide):
+        typing.get_type_hints(fn, localns=vars(R))
     return seen, run, (lambda: obj._land(run, [change], "accepted: ok", _verdict(effect), _verdict(effect), sealed, 0.3))
 
 
@@ -539,3 +541,53 @@ def test_a_run_with_no_prediction_resolves_nothing():
         assert conn.execute("SELECT COUNT(*) FROM predictions").fetchone() == (0,)
     finally:
         conn.close()
+
+
+# ---------------------------------------------------------------- the real functions, run here and checked where they run
+# (a test that runs a function is the one the mutation harness credits for its signature line)
+
+
+def test_loop_runner_is_built_with_keywords_and_its_signatures_mean_something(tmp_path):
+    repo = _make_repo(tmp_path / "repo", FILES)
+    kw = {"repo": repo, "analyst": len, "proposer": len, "unit_tests": len, "regression": len, "scorer": len,
+          "sealed": len, "practice_tasks": ["p-1"], "frontier_tasks": ["f-1"], "seeds": [1, 2, 3, 4, 5],
+          "confirm_seeds": [6, 7, 8, 9, 10]}
+    built = R.LoopRunner(**kw)
+    assert built.repo == repo.resolve() and built.need is None and built.workspace_factory is W.sandbox_workspace
+    with pytest.raises(TypeError):
+        R.LoopRunner(repo, **{k: v for k, v in kw.items() if k != "repo"})  # the repo is not positional
+    assert R._task_list("t", ["a", "b"]) == ["a", "b"] and R._task_list("t", [], allow_empty=True) == []
+    with pytest.raises(TypeError):
+        R._task_list("t", [], True)  # allow_empty is keyword-only
+    for fn in (R.LoopRunner.__init__, R._task_list, R.LoopRunner._check_unchanged, R.LoopRunner._decide,
+               R.LoopRunner._land, R.LoopRunner._expected, R.LoopRunner._untouched, R.LoopRunner._site):
+        typing.get_type_hints(fn, localns=vars(R))
+    kinds = {n: p.kind for n, p in inspect.signature(R.LoopRunner.__init__).parameters.items() if n != "self"}
+    assert set(kinds.values()) == {inspect.Parameter.KEYWORD_ONLY}
+    assert inspect.signature(R.LoopRunner._untouched).parameters["bytes_too"].kind is inspect.Parameter.KEYWORD_ONLY
+    assert inspect.signature(R.LoopRunner._site).parameters["deep"].kind is inspect.Parameter.KEYWORD_ONLY
+    assert inspect.signature(R.LoopRunner._site).parameters["deep"].default is False
+
+
+def test_check_unchanged_and_expected_run_and_keep_their_annotations(tmp_path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "a.txt").write_text("a")
+    obj = _bare()
+    run = R._Run(run_id="x", failure={})
+    run.parent_sha, run.candidate_sha = "pp", "cc"
+    assert obj._expected(run, "parent") == "pp" and obj._expected(run, "candidate") == "cc"
+    good = W.digest(W.manifest(ws))
+    obj._check_unchanged(run, ws, good, "the candidate")
+    with pytest.raises(R._Rejected, match="changed after it was built"):
+        obj._check_unchanged(run, ws, "0" * 64, "the candidate")
+    assert typing.get_type_hints(R.LoopRunner._check_unchanged, localns=vars(R))["expected"] == str | None
+    assert typing.get_type_hints(R.LoopRunner._expected, localns=vars(R))["return"] == str | None
+
+
+def test_a_loop_result_made_with_the_defaults_is_frozen_and_free():
+    res = R.LoopResult(accepted=True, reason="r", run_id="x")
+    assert (res.human_minutes, res.cost, res.branch, res.commit, res.evidence_path) == (0.0, 0.0, None, None, None)
+    assert (res.candidate_sha, res.stage, res.effect, res.confirm_effect) == (None, "", None, None)
+    with pytest.raises(FrozenInstanceError):
+        res.accepted = False

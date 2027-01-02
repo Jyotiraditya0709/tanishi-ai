@@ -343,3 +343,22 @@ def test_the_call_cleans_up_leniently_even_with_a_long_temp_path(tmp_path, monke
     with w.call():
         assert len(os.environ[S.SOCKET_ENV].encode()) <= 100  # it fell back to a short path
     assert removed == [{"ignore_errors": True}, {"ignore_errors": True}]
+
+
+def test_the_watch_methods_run_here_and_keep_annotations_that_resolve(tmp_path):
+    w = _watch()
+    w._add(["/tmp/tanishi-sw-x"], ["/tmp/tanishi-sw-y"], own=None)
+    w._accept(b'{"deep": ["/tmp/tanishi-sw-z"], "executable": "/x/python"}', own=tmp_path)
+    assert {p.name for p in w.deep} == {"tanishi-sw-x", "tanishi-sw-z"} and "/x/python" in w.interpreters
+    f = tmp_path / "f"
+    f.write_text("x")
+    out: list[str] = []
+    assert w._changed(str(f), None, out) is not None
+    assert w.problems(deep=False, skip=[tmp_path], around=[tmp_path]) == []
+    for fn in (S.SiteWatch._add, S.SiteWatch._accept, S.SiteWatch._changed, S.SiteWatch.problems,
+               S.SiteWatch._check_root, S.SiteWatch._drain, S.SiteWatch.call.__wrapped__, S.own_roots, S._startup):
+        typing.get_type_hints(fn)
+    assert typing.get_type_hints(S.SiteWatch._add)["own"] == Path | None
+    assert typing.get_type_hints(S.SiteWatch._changed)["entry"] == os.DirEntry | None
+    kinds = {n: p.kind for n, p in inspect.signature(S.SiteWatch.problems).parameters.items()}
+    assert kinds["deep"] is inspect.Parameter.KEYWORD_ONLY and kinds["skip"] is inspect.Parameter.KEYWORD_ONLY

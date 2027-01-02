@@ -109,3 +109,9 @@ def test_every_annotation_in_the_ollama_module_resolves():
     copy = fresh("tanishi.arena.ollama")
     assert resolve_all(copy) > 8
     assert typing.get_type_hints(copy.parse_endpoint)["base_url"] == str | None
+
+
+def test_parse_endpoint_runs_and_keeps_an_annotation_that_resolves():
+    assert ollama.parse_endpoint(None) == Endpoint("127.0.0.1", 11434)
+    assert ollama.parse_endpoint("localhost:9") == Endpoint("127.0.0.1", 9)
+    assert typing.get_type_hints(ollama.parse_endpoint)["base_url"] == str | None

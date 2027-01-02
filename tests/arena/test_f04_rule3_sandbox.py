@@ -7,6 +7,7 @@ import typing
 from f04_rule3_helpers import fresh, resolve_all
 
 import tanishi.sandbox
+from tanishi.sandbox import backends, core
 
 
 def test_every_annotation_in_the_sandbox_modules_resolves():
@@ -22,3 +23,14 @@ def test_sandbox_defaults_are_the_documented_limits():
     assert p["max_processes"].default == 64 and p["max_disk_mb"].default == 128
     box = core.Sandbox()
     assert box.max_processes == 64 and box.max_disk_mb == 128
+
+
+def test_a_sandbox_made_now_has_the_documented_limits_and_keeps_its_annotations():
+    import pytest
+
+    box = core.Sandbox()
+    assert box.max_processes == 64 and box.max_disk_mb == 128
+    assert typing.get_type_hints(core.Sandbox.__init__)["max_processes"] is int
+    with pytest.raises(backends.SandboxUnavailable):
+        backends.pick_loopback_backend(False)  # code a model wrote never gets the loopback grant
+    assert typing.get_type_hints(backends.pick_loopback_backend)["trusted"] == bool | None

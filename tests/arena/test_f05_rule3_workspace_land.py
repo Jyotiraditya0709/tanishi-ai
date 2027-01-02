@@ -13,6 +13,7 @@ from dataclasses import FrozenInstanceError
 import pytest
 from f04_rule3_helpers import fresh
 
+from tanishi.core_state import predictions as P
 from tanishi.loop import land as L
 from tanishi.loop import workspace as W
 
@@ -166,3 +167,30 @@ def test_land_commits_edits_deletions_and_extra_files_and_leaves_no_index_behind
     assert list(scratch.iterdir()) == []  # the temporary index (and its lock) are gone
     with pytest.raises(L.GitError):
         L.land(repo, parent, changes, {}, "loop/t-1", "again\n")  # a branch is never moved
+
+
+def test_land_helpers_run_here_and_keep_annotations_that_resolve(tmp_path):
+    assert L._env()["LC_ALL"] == "C" and L._env({"X": "1"})["X"] == "1"
+    assert L.git(tmp_path, "--version").startswith("git version")
+    assert L.git(tmp_path, "--version", input=None, env={"GIT_TERMINAL_PROMPT": "1"}).startswith("git version")
+    assert L.show(tmp_path, "HEAD:nothing") is None
+    assert typing.get_type_hints(L._env)["extra"] == dict[str, str] | None
+    hints = typing.get_type_hints(L.git)
+    assert hints["input"] == bytes | None and hints["env"] == dict[str, str] | None
+    assert typing.get_type_hints(L.show)["return"] == str | None
+
+
+def test_a_prediction_is_resolved_through_the_real_resolver_and_keeps_its_annotations():
+    pid = P.predict_value("loop:x", {"gain": 0.1}, 0.5)
+    P.resolve_value(pid, {"gain": 0.2})
+    hints = typing.get_type_hints(P._resolve)
+    assert hints["prediction_id"] is str and "score_of" in hints
+
+
+def test_describe_clips_at_its_default_and_keeps_its_annotations():
+    assert typing.get_type_hints(W.describe)["max_chars"] is int
+    assert inspect.signature(W.describe).parameters["max_chars"].default == 20000
+    (item,) = W.describe([W.Change("big.txt", "add", W.Entry(W.MODE_FILE, b"a" * 20001))])
+    assert len(item["text"]) == 20000 and item["clipped"] == 1
+    (item,) = W.describe([W.Change("ok.txt", "add", W.Entry(W.MODE_FILE, b"a" * 20000))])
+    assert len(item["text"]) == 20000 and "clipped" not in item

@@ -48,6 +48,13 @@ def test_no_reply_message_names_the_first_silent_attempt_and_the_counts(tmp_path
     text = str(err.value)
     assert text.startswith("2 of 3 attempts for the ")
     assert "(ModelError)" in text and "ModelUnreachable" not in text
+    # the functions that just ran keep annotations that mean something (a test that runs them is what the mutation
+    # harness credits for their signature lines)
+    for fn in (judge_mod.judge, judge_mod._config, judge_mod._seeds, judge_mod._tasks, judge_mod._load_tasks,
+               judge_mod._counted_before):
+        typing.get_type_hints(fn, localns=dict(vars(runner)))
+    kinds = {n: p.kind for n, p in inspect.signature(judge_mod.judge).parameters.items()}
+    assert [n for n, k in kinds.items() if k is inspect.Parameter.KEYWORD_ONLY] == ["executor_for", "environ", "on_run"]
 
 
 def test_a_task_file_linked_from_the_checkout_is_refused_for_being_inside_it(tmp_path):
