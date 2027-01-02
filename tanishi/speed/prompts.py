@@ -142,6 +142,7 @@ class MissionContext:
     entries: list[Entry] = field(default_factory=list)
     notes: str = ""
     dropped: int = 0  # results cleared from the prompt so far; numbering goes on after them
+    history: list[Entry] = field(default_factory=list)  # every result of the mission, never cleared
 
 
 def _entry_text(i: int, e: Entry) -> str:

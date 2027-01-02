@@ -61,11 +61,18 @@ def cmd_run(args: argparse.Namespace) -> int:
         return 2
     os.environ[cp.ENV_SWITCH] = "1"  # the plan brain is on for this run only
     meter.ensure_missions(wl.missions, label=args.label)
-    runner = Runner(wl, cfg)
+    rows_written = [0]
+
+    def record(run) -> None:  # each mission's rows and final state are written as it ends
+        rows_written[0] += meter.write([run], arm=args.techniques, seed=args.seed, label=args.label,
+                                       workload=wl.name)
+        meter.finish_mission(run)
+
+    runner = Runner(wl, cfg, on_done=record)
     t0 = time.perf_counter()
     runs = asyncio.run(runner.run_all(args.concurrency, args.seed))
     wall = time.perf_counter() - t0
-    rows = meter.write(runs, arm=args.techniques, seed=args.seed, label=args.label, workload=wl.name)
+    rows = rows_written[0]
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     summary = _summary(runs, cfg, args, wall)
