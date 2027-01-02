@@ -142,7 +142,7 @@ def _tr(t0, t1, *, read_only, ok=True):
 
 
 def _args(**kw):
-    base = dict(seed=5, concurrency=2, label="test", techniques="caching")
+    base = {"seed": 5, "concurrency": 2, "label": "test", "techniques": "caching"}
     base.update(kw)
     return argparse.Namespace(**base)
 
@@ -204,8 +204,8 @@ def _workload_dir(tmp_path, n=2):
 class FakeRunner:
     """Takes the place of Runner: hands back prepared runs, and calls on_done for each as the real one does."""
 
-    instances: list = []
-    runs: list = []
+    instances: typing.ClassVar[list] = []
+    runs: typing.ClassVar[list] = []
 
     def __init__(self, workload, cfg, *, on_done=None):
         self.workload, self.cfg, self.on_done = workload, cfg, on_done
@@ -229,8 +229,8 @@ def fake_runner(monkeypatch):
 
 
 def _ns(tmp_path, **kw):
-    base = dict(command="run", workload=str(_workload_dir(tmp_path)), techniques="none", seed=0, concurrency=1,
-                brain="plan", label="test", out=str(tmp_path / "out"))
+    base = {"command": "run", "workload": str(_workload_dir(tmp_path)), "techniques": "none", "seed": 0, "concurrency": 1,
+                "brain": "plan", "label": "test", "out": str(tmp_path / "out")}
     base.update(kw)
     return argparse.Namespace(**base)
 

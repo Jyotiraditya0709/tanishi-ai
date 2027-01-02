@@ -3,7 +3,6 @@ steps and the capability contracts). The HTTP call is faked at urlopen; nothing 
 from __future__ import annotations
 
 import dataclasses
-import io
 import json
 import time
 import typing

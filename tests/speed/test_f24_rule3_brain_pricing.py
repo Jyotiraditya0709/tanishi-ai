@@ -14,7 +14,15 @@ import pytest
 from tanishi.brains import claude_plan as cp
 from tanishi.speed import brain as speed_brain  # tanishi.speed.brain
 from tanishi.speed import pricing  # tanishi.speed.pricing
-from tanishi.speed.brain import BrainCall, FailedCall, PlanBrain, Usage, _estimate, _usage, ask_sync
+from tanishi.speed.brain import (
+    BrainCall,
+    FailedCall,
+    PlanBrain,
+    Usage,
+    _estimate,
+    _usage,
+    ask_sync,
+)
 
 # ------------------------------------------------------------------ tanishi.speed.pricing
 
