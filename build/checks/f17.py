@@ -1013,6 +1013,89 @@ def group_alive(pgid: int) -> bool:
         return True
 
 
+# After SIGKILL, members of the killed group can no longer run (the signal cannot be caught), but the kernel's teardown
+# and the reaping of the dead take time: Chromium was measured at up to ~65 ms. So a killed group gets a bounded grace to
+# disappear (zombies count as gone: they run nothing). 2 s is about 30 times the worst case seen and costs nothing when
+# the group is already gone. It does not weaken the check: a process the SIGKILL reached cannot act during the grace,
+# and one it did not reach (outside the group) fails on sight, whether or not it exits later (kill_and_watch).
+KILL_GRACE_S = 2.0
+
+Row = tuple[int, int, str, str]  # ppid, pgid, stat, command
+
+
+def ps_table() -> dict[int, Row] | None:
+    """pid -> (ppid, pgid, stat, command) for every process, or None when ps cannot be read."""
+    try:
+        p = subprocess.run(["ps", "-axww", "-o", "pid=,ppid=,pgid=,stat=,command="], capture_output=True, text=True,
+                           timeout=10, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if p.returncode != 0:
+        return None
+    out: dict[int, Row] = {}
+    for line in p.stdout.splitlines():
+        f = line.split(None, 4)
+        if len(f) >= 4 and f[0].isdigit() and f[1].isdigit() and f[2].isdigit():
+            out[int(f[0])] = (int(f[1]), int(f[2]), f[3], f[4] if len(f) > 4 else "")
+    return out
+
+
+def runner_family(table: dict[int, Row], root: int, pgid: int, marker: str, known: dict[int, Row]) -> dict[int, Row]:
+    """Live (non-zombie) processes of one runner: its group, its descendants by parent, the processes seen as such
+    before the kill (same pid and command line), and any process whose command line names the objective's private
+    folder (e.g. a browser profile under its TANISHI_HOME)."""
+    kids: dict[int, list[int]] = {}
+    for pid, row in table.items():
+        kids.setdefault(row[0], []).append(pid)
+    tree, todo = set(), [root]
+    while todo:
+        x = todo.pop()
+        if x not in tree:
+            tree.add(x)
+            todo.extend(kids.get(x, []))
+    me = os.getpid()
+    return {pid: row for pid, row in table.items()
+            if not row[2].startswith("Z") and pid != me
+            and (pid in tree or row[1] == pgid or (marker and marker in row[3])
+                 or (pid in known and known[pid][3] == row[3]))}
+
+
+def kill_and_watch(p: subprocess.Popen, marker: str) -> tuple[bool, dict]:
+    """SIGKILL the runner's group (as launchd would) and decide whether nothing of it is left.
+
+    Fails when (a) a live descendant or marked process is outside the runner's group just before the kill, or shows
+    up outside it afterwards (the SIGKILL never reached it: the round-2 browser in its own session), even if it exits
+    by itself later; (b) anything of the runner is still alive KILL_GRACE_S after the kill; (c) ps cannot be read."""
+    pgid = p.pid
+    before = ps_table()
+    pre = runner_family(before, p.pid, pgid, marker, {}) if before is not None else {}
+    outside = {pid: row for pid, row in pre.items() if row[1] != pgid}
+    t_kill = time.time()
+    kill_group(p)
+    ok_ps = before is not None
+    left: dict[int, Row] = {}
+    while True:
+        table = ps_table()
+        if table is None:
+            ok_ps = False
+            break
+        left = runner_family(table, p.pid, pgid, marker, pre)
+        outside.update({pid: row for pid, row in left.items() if row[1] != pgid})
+        if not left or time.time() - t_kill >= KILL_GRACE_S:
+            break
+        time.sleep(0.02)
+    waited = round(time.time() - t_kill, 3)
+
+    def show(rows: dict[int, Row]) -> list[str]:
+        return [f"{pid} pgid={r[1]} {r[3][:100]}" for pid, r in sorted(rows.items())[:5]]
+
+    info = {"grace_s": KILL_GRACE_S, "before_kill": len(pre),
+            "browsers_before_kill": sum(1 for r in pre.values() if re.search(r"(?i)chrom", r[3])),
+            "gone_after_s": None if left else waited, "outside_group": show(outside),
+            "left_after_grace": show(left), "ps_ok": ok_ps}
+    return ok_ps and not outside and not left, info
+
+
 def mission_id_from(stdout: str) -> str | None:
     for line in reversed([x for x in stdout.strip().splitlines() if x.strip()]):
         try:
@@ -1111,12 +1194,11 @@ def run_objective(lab: Lab, obj: dict, rng: random.Random, budget_s: float, on_s
                 before = state_of(db, mid)
                 if before in TERMINAL_STATES:
                     continue
-                kill_group(runner)
-                alive = group_alive(runner.pid)
+                gone, kwatch = kill_and_watch(runner, str(base))
                 snap = world.snapshot()
                 ok, why = inspect_db(db, logs / f"after-kill-{kills + 1}")
                 rec["kills"].append({"t": round(time.time() - t0, 2), "at": fire, "signal": "SIGKILL",
-                                     "process_group_gone": not alive, "mission_state": before,
+                                     "process_group_gone": gone, "kill_watch": kwatch, "mission_state": before,
                                      "effects_applied": len(snap["effects"]), "db_ok": ok, "db": why})
                 effects_at_k1 = world.effect_posts()
                 runner = lab.spawn_runner(env, logs)
@@ -1337,15 +1419,40 @@ def check_selftest_warden(lab: Lab) -> bool:
 
 
 def check_selftest_kill(lab: Lab) -> bool:
-    code = "import subprocess,time;subprocess.Popen(['sleep','300']);time.sleep(300)"
-    p = subprocess.Popen([PY, "-c", code], start_new_session=True)
-    time.sleep(0.5)
-    alive_before = group_alive(p.pid)
-    kill_group(p)
-    time.sleep(0.2)
-    gone = not group_alive(p.pid)
-    ok = alive_before and gone and p.returncode == -signal.SIGKILL
-    return report("selftest-kill", ok, f"SIGKILL of a runner's process group (with a child) leaves nothing: {gone}")
+    folder = lab.tmp / "kill-selftest"
+    folder.mkdir(exist_ok=True)
+    marker = str(folder)
+    pidfile = folder / "child.pid"
+    # 1: a child in the runner's group. 2: a child in its own session that exits by itself about 0.7 s after the kill (the round-2
+    # browser). 3: a double-forked, setsid child that lingers, reparented away from the runner, found by the marker.
+    kids = {
+        "in-group": "import subprocess,time;subprocess.Popen(['sleep','300']);time.sleep(300)",
+        "own-session": ("import subprocess,time,sys;c=subprocess.Popen([sys.executable,'-c','import time;"
+                        "time.sleep(1.3)'],start_new_session=True);open(sys.argv[1],'w').write(str(c.pid));"
+                        "time.sleep(300)"),
+        "daemonised": ("import os,sys,time\nif os.fork()==0:\n os.setsid()\n if os.fork()==0:\n"
+                       "  open(sys.argv[1],'w').write(str(os.getpid()));os.execvp(sys.executable,[sys.executable,'-c',"
+                       f"'import time;time.sleep(300) # {marker}'])\n os._exit(0)\ntime.sleep(300)\n"),
+    }
+    got = {}
+    for name, code in kids.items():
+        pidfile.unlink(missing_ok=True)
+        p = subprocess.Popen([PY, "-c", code, str(pidfile)], start_new_session=True)
+        time.sleep(0.6)
+        alive_before = group_alive(p.pid)
+        gone, info = kill_and_watch(p, marker)
+        got[name] = (alive_before and p.returncode == -signal.SIGKILL, gone, info)
+        try:
+            os.kill(int(pidfile.read_text()), signal.SIGKILL)
+        except (OSError, ValueError):
+            pass
+    ok = (all(g[0] for g in got.values()) and got["in-group"][1] and not got["own-session"][1]
+          and not got["daemonised"][1] and bool(got["own-session"][2]["outside_group"])
+          and bool(got["daemonised"][2]["outside_group"]))
+    return report("selftest-kill", ok, f"SIGKILL of a runner's group with a child in it leaves nothing "
+                                       f"({got['in-group'][1]}, gone after {got['in-group'][2]['gone_after_s']} s of "
+                                       f"{KILL_GRACE_S} s grace); a child in its own session (gone={got['own-session'][1]})"
+                                       f" and a daemonised one (gone={got['daemonised'][1]}) are caught")
 
 
 def check_selftest_chain(lab: Lab) -> bool:
