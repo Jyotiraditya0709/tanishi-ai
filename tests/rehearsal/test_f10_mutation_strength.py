@@ -1458,6 +1458,7 @@ def light(tmp_path, monkeypatch):
     heldout = tmp_path / "heldout"
     (heldout / "tasks").mkdir(parents=True)
     _task_file(heldout, "q1.yaml")
+    _task_file(heldout, "q2.yaml")
     need = tmp_path / "need.json"
     need.write_text(json.dumps({"title": "Add", "criteria": ["one", "two"]}))
     baseline = write_cfg(tmp_path / "baseline.json", name="baseline", system="base")
@@ -1467,9 +1468,15 @@ def light(tmp_path, monkeypatch):
     rec = {"git": [], "commits": [], "queries": [], "grants": [], "logs": [], "judged": []}
     hashes = iter(f"{i:040x}" for i in range(1, 99))
 
+    blobs: dict[str, bytes] = {}
+
     def commit(repo_, message, paths):
         rec["commits"].append((message, list(paths)))
-        return next(hashes)
+        h = next(hashes)
+        for rel in paths:
+            if rel.endswith("/config.json"):
+                blobs[h] = (repo_ / rel).read_bytes()
+        return h
 
     def git_(repo_, *args, check=True):
         rec["git"].append(args)
@@ -1485,7 +1492,7 @@ def light(tmp_path, monkeypatch):
     monkeypatch.setattr(turn_mod, "ollama_digest", lambda model, base_url: DIGEST)
     monkeypatch.setattr(turn_mod, "_commit", commit)
     monkeypatch.setattr(turn_mod, "_git", git_)
-    monkeypatch.setattr(turn_mod, "_git_blob", lambda repo_, c, p: b"{}")
+    monkeypatch.setattr(turn_mod, "_git_blob", lambda repo_, c, p: blobs.get(c, b"{}"))
     monkeypatch.setattr(turn_mod.need_gate, "start_build", lambda need_id, **kw: None)
     monkeypatch.setattr(turn_mod.need_gate, "begin_query",
                         lambda need_id, **kw: rec["queries"].append((need_id, kw["purpose"])))
@@ -1542,3 +1549,43 @@ def test_four_candidates_are_the_most_a_turn_may_build(light):
         "4, built candidate built-4"]
     with pytest.raises(Usage):
         light["run"](max_candidates=5)
+
+
+def test_exactly_the_per_need_cap_of_attempts_is_allowed(light, monkeypatch):
+    monkeypatch.setenv("TANISHI_JUDGE_MAX_PER_NEED", "2")
+    with pytest.raises(_Stop):
+        light["run"](controls=[light["good"]], seeds=[1, 2, 3, 4, 5])
+    monkeypatch.setenv("TANISHI_JUDGE_MAX_PER_NEED", "1")
+    with pytest.raises(Usage, match="2 attempts exceed the judge's per-need cap of 1"):
+        light["run"](controls=[light["good"]], seeds=[1, 2, 3, 4, 5])
+
+
+def test_receipts_turn_record_and_transcript_without_git(light, monkeypatch):
+    fake = Env.__new__(Env)
+    fake.judge_calls, fake.scripts = [], {"good": GOOD_SCORES}
+    monkeypatch.setattr(turn_mod, "_run_judge", fake.fake_judge)
+    monkeypatch.setattr(turn_mod, "ObjectStore", lambda repo: object())
+    monkeypatch.setattr(fmt, "prefetch", lambda store, commits: None)
+    monkeypatch.setattr(fmt, "tree_hash", lambda store, commit: "ab" * 32)
+    monkeypatch.setattr(fmt, "file_set_hash", lambda store, commit, paths: "cd" * 32)
+    monkeypatch.setattr(fmt, "judge", lambda store, base, b, c: fmt.verdict_dict(causal.is_real_gain(b, c)))
+    res = light["run"](controls=[light["good"]], seeds=SEEDS5)
+    repo = light["repo"]
+    tid = res.turn_id
+    commits = {f"{i:040x}" for i in range(1, 10)}
+    assert len(res.receipts) == 2
+    for i, rel in enumerate(res.receipts, 1):
+        head, name = rel.rsplit("/", 1)
+        assert head == f"rehearsal/{tid}/receipts" and name.startswith(f"attempt-0{i}-") and name.endswith(".json")
+        digits = name[len(f"attempt-0{i}-"):-len(".json")]
+        assert len(digits) == 12 and all(f"{n:040x}"[:12] == digits for n in [i + 1])  # i+1: the exam was commit 1
+        assert (repo / rel).is_file()
+    turn = json.loads((repo / res.turn).read_text())
+    assert turn["cost_usd"] == 0 and type(turn["cost_usd"]) is int
+    assert turn["counts"] == {"built": 1, "controls": 1, "accepted": 1, "rejected": 1, "built_rejected": 1}
+    raw = (repo / turn["transcript"]).read_text(encoding="utf-8")
+    first = raw.splitlines()[0]
+    assert "é" in first and first.startswith('{"attempt": 1, "arm": "baseline", "commit": "' + f"{1:040x}" + '", "task_id": "q1"')
+    assert list(json.loads(first)) == ["attempt", "arm", "commit", "task_id", "seed", "endpoint", "model", "system",
+                                       "prompt", "options", "reply", "score"]
+    assert commits  # the stub hands out 40-hex ids
