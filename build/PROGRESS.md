@@ -44,6 +44,19 @@ Rewritten, not appended. Last update: 2027-01-01, Level 3 setup (no agents ran; 
 - Running (wave 4): F10 breaker, F11 builder, F07 cross-check, rule-3 tests for F01, F04, F05, F06; F09 sandbox builder and
   integrator.
 
+## Level 3 verdicts on main (2027-01-02 ~01:00-01:20 UTC, origin/main 59804cc, fresh clones, verifiers who built none)
+- F15 PROVED on main: `run.py F15` exit 0, "F15: PASS (31/31 sub-checks passed)". Rule 3 (D56) running before the flip.
+- BUILT (every `now` sub-check passes; what remains is `later` or `owner`):
+  F13 now 39/39 (later: F12 proved); F14 now 28/28 (later: F01 guard = owner Warden patches; F12 runner; owner: one real
+  `claude` call); F18 now 72/72 (later: F14 exits 0, F17 proved; owner: real TextEdit / System Settings with the owner's
+  Accessibility grant); F19 now 26/26 (later: after-proofs, mission-runs; owner: launch agent); F20 now 21/21 (later L1 on
+  gemma3:4b not run: no Ollama server); F21 now 19/19 + real-model later passed (later: after-each-mission needs F12);
+  F25 now 19/19, later L1-L4 passed (later L5: records on main; owner O1: launchd); F26 now 9/9 (later: the 7/30-day run;
+  owner: real objectives, unannounced kills).
+- Integrity clean for all of these (builders' non-merge commits touch no exam material or protected path).
+- Cross-checked BUILT on the landing branch, landing in #87: F16 now 27/27 (later: real brain), F22 now 20/20 (later:
+  pilot, full run, publication).
+
 ## Evidence on main (2027-01-02, fresh clones of origin/main c8f6368, verifiers who built none of these)
 - **F02 PASSES (flipped by #86, 2027-01-02).** `python build/checks/run.py F02` exit 0, "F02: 21 passed, 0 failed". Integrity
   clean (#46, #77). Real path yes. Rule 3 on c8f6368: `build/checks/f09.py --changed 41ff160..4192052` exit 0, 217
@@ -65,6 +78,12 @@ Rewritten, not appended. Last update: 2027-01-01, Level 3 setup (no agents ran; 
   Hypothesis tests ~87 s, per-step workspace fingerprint and sitewatch scans), so any load tips it over. A quieter run of
   c8f6368 gave "F05: 11/11 sub-checks passed" (builder's run, not a verdict). The check is not changed: the formal
   verification runs in a quiet window, after #85 brings F05's strengthener tests for rule 3.
+- F07 PROVED on main 59804cc: `run.py F07` "F07: 24 passed, 0 failed", hermetic, real CLI and API server started. Integrity
+  clean (#67; test edits are the lead's D26 follow-up 0258601). Rule 3 (D52: merge-base(55c523b, agent/assistant/f07)..head)
+  queued behind the four mutation runs now going.
+- F04 on main 59804cc: 13/18; a-model-executor, b-verify-gain, c-every-attempt-counted, d-real-accept, d-real-reject failed
+  with no verdict (the judge on its private gemma3:4b never answered in time; load average 35-70 then). Not yet a verdict
+  on the product: rerun in a quiet window.
 - F03: with the owner CI patch applied in a scratch clone only: "F03: 68 passed, 1 failed"; the one failure is b10
   (second OS user), owner-only. Rule 3 (D52, 55c523b..b74888c): FAIL: baseline red on tests/loop/test_site_area.py (one
   test, unmutated code), 229 unexplained survivors (needs/cli 92/92, heldout 61, records 51, gate 23, loop/runner 2).
