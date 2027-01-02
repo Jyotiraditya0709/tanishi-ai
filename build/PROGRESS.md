@@ -235,6 +235,9 @@ Rewritten, not appended. Last update: 2027-01-01, Level 3 setup (no agents ran; 
   may go to the claude-plan brain. Owner text (inform, objective detail) is kept privately, never in events.
 - F25 known limit (accepted for the sprint): the two compared research processes are isolated by files (each arm's repos
   and database are removed before the other starts), not by separate processes. Real isolation needs a subprocess per arm.
+- D54 (F13): a step's timeout applies to its act; past it the act is an unknown outcome (look up, else pause). Heartbeats
+  never keep a hung act alive past its timeout, and run_until_idle(max_wall_s) always returns.
+- D55 (F13): every mission has caps; one created without caps gets the policy's default caps, stored as budgets rows.
 
 ## Incidents
 - 2027-01-02: the F25 builder grepped lines from other entries' checks in build/checks/ (their TANISHI_GUARD=0 settings)
