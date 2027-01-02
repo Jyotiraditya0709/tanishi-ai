@@ -189,19 +189,19 @@ def _handler(adapter, name="r3_h", **kw):
 
 
 def test_handler_outside_a_call_runs_the_adapter_as_before():
-    r, h = _handler(lambda n=0: f"sync {n}")
+    _, h = _handler(lambda n=0: f"sync {n}")
     assert _go(h(n=3)) == "sync 3"
 
     async def a(n=0):
         return f"async {n}"
 
-    r, h = _handler(a, "r3_h2")
+    _, h = _handler(a, "r3_h2")
     assert _go(h(n=4)) == "async 4"
 
 
 def test_handler_outside_a_call_inside_a_mission_is_refused():
     ran = []
-    r, h = _handler(lambda: ran.append(1))
+    _, h = _handler(lambda: ran.append(1))
 
     async def go():
         with core.mission_scope("r3-m"):
@@ -237,7 +237,7 @@ def test_handler_outside_a_call_keeps_the_legacy_timeout():
 
 def test_handler_with_a_context_for_another_tool_is_treated_as_no_context():
     ran = []
-    r, h = _handler(lambda: ran.append(1) or "plain")
+    _, h = _handler(lambda: ran.append(1) or "plain")
 
     async def go():
         core._in_call.set(core._CallCtx("someone_else", 1.0))
@@ -250,7 +250,7 @@ def test_handler_with_a_context_for_another_tool_is_treated_as_no_context():
 
 def test_handler_takes_the_context_and_clears_it():
     seen = []
-    r, h = _handler(lambda: seen.append(core._in_call.get()) or "x")
+    _, h = _handler(lambda: seen.append(core._in_call.get()) or "x")
 
     async def go():
         ctx = core._CallCtx("r3_h", 1.0)
@@ -271,7 +271,7 @@ def test_handler_observes_before_acting_with_a_copy_of_the_arguments():
         args["n"] = 99  # a careless observe must not change what the adapter gets
         return {"seen": 1}
 
-    r, h = _handler(lambda n: log.append(("act", n)) or "done", observe=observe)
+    _, h = _handler(lambda n: log.append(("act", n)) or "done", observe=observe)
 
     async def go():
         ctx = core._CallCtx("r3_h", 1.0, observe=observe)
@@ -287,7 +287,7 @@ def test_handler_observe_may_be_async():
     async def observe(args):
         return {"async": args["n"]}
 
-    r, h = _handler(lambda n: "x")
+    _, h = _handler(lambda n: "x")
 
     async def go():
         ctx = core._CallCtx("r3_h", 1.0, observe=observe)
@@ -304,7 +304,7 @@ def test_handler_a_failed_observe_means_the_tool_did_not_run():
     def observe(args):
         raise RuntimeError("cannot look")
 
-    r, h = _handler(lambda n: ran.append(n) or "x")
+    _, h = _handler(lambda n: ran.append(n) or "x")
 
     async def go():
         ctx = core._CallCtx("r3_h", 1.0, observe=observe)
@@ -327,7 +327,7 @@ def test_handler_turns_an_adapter_exception_into_a_typed_failure(exc, kind, text
     def boom(n):
         raise exc
 
-    r, h = _handler(boom)
+    _, h = _handler(boom)
 
     async def go():
         core._in_call.set(core._CallCtx("r3_h", 1.0))
@@ -341,7 +341,7 @@ def test_handler_timeout_in_a_call_is_a_timeout_failure():
     async def slow(n):
         await asyncio.sleep(5)
 
-    r, h = _handler(slow)
+    _, h = _handler(slow)
 
     async def go():
         ctx = core._CallCtx("r3_h", 0.02)
@@ -354,7 +354,7 @@ def test_handler_timeout_in_a_call_is_a_timeout_failure():
 
 
 def test_handler_passes_a_tool_failure_through():
-    r, h = _handler(lambda n: ToolFailure("no luck", kind="bad_status"))
+    _, h = _handler(lambda n: ToolFailure("no luck", kind="bad_status"))
 
     async def go():
         core._in_call.set(core._CallCtx("r3_h", 1.0))
@@ -483,15 +483,12 @@ def test_daemon_thread_finishing_after_the_loop_closed_is_silent(monkeypatch):
 
 
 def test_mission_scope_sets_the_mission_and_the_task():
-    with pytest.raises(ValueError):
-        with core.mission_scope(""):
-            pass
-    with pytest.raises(ValueError):
-        with core.mission_scope(None):
-            pass
-    with pytest.raises(ValueError):
-        with core.mission_scope(7):
-            pass
+    with pytest.raises(ValueError), core.mission_scope(""):
+        pass
+    with pytest.raises(ValueError), core.mission_scope(None):
+        pass
+    with pytest.raises(ValueError), core.mission_scope(7):
+        pass
     assert reg.current_mission() is None
     with core.mission_scope("r3-scope"):
         assert reg.current_mission() == "r3-scope" and events.current_task() == ("r3-scope", "r3-scope")
@@ -510,9 +507,8 @@ def test_mission_scope_keeps_an_existing_task():
 
 
 def test_mission_scope_restores_after_an_error():
-    with pytest.raises(RuntimeError):
-        with core.mission_scope("r3-err"):
-            raise RuntimeError("x")
+    with pytest.raises(RuntimeError), core.mission_scope("r3-err"):
+        raise RuntimeError("x")
     assert reg.current_mission() is None and events.current_task() == (None, None)
 
 
@@ -524,9 +520,8 @@ def test_before_verify_sets_and_restores_the_hook():
     with core.before_verify(hook):
         assert core._before_verify.get() is hook
     assert core._before_verify.get() is None
-    with pytest.raises(RuntimeError):
-        with core.before_verify(hook):
-            raise RuntimeError("x")
+    with pytest.raises(RuntimeError), core.before_verify(hook):
+        raise RuntimeError("x")
     assert core._before_verify.get() is None
 
 
@@ -580,7 +575,7 @@ def test_lookup_cannot_tell_without_a_lookup_or_an_entry_or_on_trouble():
 
 def test_swap_adapter_replaces_the_adapter_everywhere():
     r = ToolRegistry()
-    first = lambda **a: "first"  # noqa: E731
+    first = lambda **a: "first"
     core.register_capability(r, _contract("r3_swap"), first, verify=_verify, persist=True)
     old = core.swap_adapter(r, "r3_swap", lambda **a: "second", adapter_name="alt")
     assert old is first
