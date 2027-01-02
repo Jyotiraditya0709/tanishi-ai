@@ -484,6 +484,84 @@ class Http:
 # ---------------------------------------------------------------- the browser
 
 
+# Counts what a page has started and not finished: one-shot timers of up to 5 s, fetch and XHR. Read by _settled_text.
+_PENDING_PROBE = """(() => {
+  if (window.__tanishiProbe) return; window.__tanishiProbe = true; window.__tanishiPending = 0;
+  const up = () => { window.__tanishiPending++; let done = false; return () => { if (!done) { done = true; window.__tanishiPending--; } }; };
+  const st = window.setTimeout;
+  window.setTimeout = function (fn, ms, ...a) {
+    if (typeof fn !== 'function' || !(Number(ms) <= 5000)) return st.call(window, fn, ms, ...a);
+    const end = up();
+    const id = st.call(window, function () { try { return fn.apply(this, arguments); } finally { end(); } }, ms, ...a);
+    ends.set(id, end); return id;
+  };
+  const ends = new Map(), ct = window.clearTimeout;
+  window.clearTimeout = function (id) { const e = ends.get(id); if (e) e(); return ct.call(window, id); };
+  const f = window.fetch;
+  if (f) window.fetch = function (...a) { const end = up(); return f.apply(this, a).finally(end); };
+  const send = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.send = function (...a) {
+    const end = up(); this.addEventListener('loadend', end); return send.apply(this, a);
+  };
+})();"""
+
+
+# Playwright starts its browser in a process group of its own, which a kill of the runner's group cannot reach. This file,
+# loaded into Playwright's Node driver, keeps the browser in the driver's group (the runner's), so that kill takes it too.
+_KEEP_IN_GROUP = str(Path(__file__).resolve().parents[1] / "browser" / "keep_in_group.js")
+RUNNER_PID_FILE = "runner.pid"
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _reap_browsers_of_dead_runners() -> int:
+    """Kill any browser still running from a profile whose runner (the pid it wrote) is no longer alive, and remove that
+    profile. Belt and braces for a browser that got out of the runner's process group: a restarted runner starts clean."""
+    import shutil
+    import signal
+    import subprocess
+
+    from tanishi.browser.session import browser_home
+
+    dead: list[Path] = []
+    try:
+        for prof in browser_home().glob("profile-*"):
+            try:
+                pid = int((prof / RUNNER_PID_FILE).read_text().strip())
+            except (OSError, ValueError):
+                continue
+            if pid != os.getpid() and not _pid_alive(pid):
+                dead.append(prof)
+    except OSError:
+        return 0
+    if not dead:
+        return 0
+    try:
+        out = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True, timeout=10, check=False).stdout
+    except (OSError, subprocess.SubprocessError):
+        return 0
+    killed = 0
+    for line in out.splitlines():
+        parts = line.strip().split(None, 1)
+        if len(parts) == 2 and parts[0].isdigit() and any(str(p) in parts[1] for p in dead):
+            try:
+                os.kill(int(parts[0]), signal.SIGKILL)
+                killed += 1
+            except OSError:
+                pass
+    for prof in dead:
+        shutil.rmtree(prof, ignore_errors=True)
+    return killed
+
+
 class _WardenedOrigins(frozenset):
     """The origins a page may reach: those the objective names AND that the Warden allows. The objective's text can
     name a service the Warden denies (the browser must not become a way round that), so every request, form post or
@@ -522,8 +600,51 @@ class ReadingSession(BrowserSession):
         super().__init__(allowed_origins)
         self.allowed = _WardenedOrigins(self.allowed)
 
+    def _profile_ready(self) -> None:
+        try:
+            (self.profile / RUNNER_PID_FILE).write_text(str(os.getpid()))  # before the browser exists
+        except OSError:
+            pass
+
+    async def _serialised(self, coro_fn, *args) -> Any:
+        """One operation at a time, and the browser is closed when it is done. An idle Chromium is a dozen processes that
+        take their time to die when the runner is killed; with none open between operations, a kill after a write to an
+        external service (or any moment the runner is not reading a page) leaves nothing to wait for."""
+        assert self._lock is not None
+        async with self._lock:
+            try:
+                return await coro_fn(*args)
+            finally:
+                await self._teardown()
+
+    async def _ensure(self) -> None:
+        launching = self._page is None or self._page.is_closed() or self._ctx is None
+        if launching:
+            _reap_browsers_of_dead_runners()
+            previous = os.environ.get("NODE_OPTIONS")
+            os.environ["NODE_OPTIONS"] = ((previous + " ") if previous else "") + f"--require {_KEEP_IN_GROUP}"
+        try:
+            await super()._ensure()
+        finally:
+            if launching:
+                if previous is None:
+                    os.environ.pop("NODE_OPTIONS", None)
+                else:
+                    os.environ["NODE_OPTIONS"] = previous
+        ctx = self._ctx
+        if ctx is not None and getattr(ctx, "_tanishi_pending_probe", None) is None:
+            await ctx.add_init_script(_PENDING_PROBE)
+            ctx._tanishi_pending_probe = True
+            for pg in ctx.pages:  # the first page was opened before the script was added
+                try:
+                    await pg.evaluate(_PENDING_PROBE)
+                except Exception:  # noqa: BLE001, S110
+                    pass
+
     async def _settled_text(self) -> str:
-        """The body text once the page's scripts have stopped changing it (bounded)."""
+        """The body text once the page's own scripts are done with it: no timer of a few seconds or less is waiting, no
+        fetch or XHR is in flight, and the text has stopped changing (bounded). A page that renders its data after a
+        short delay or a slow API call is read after it has rendered, not while it still shows 'Loading'."""
         deadline = time.monotonic() + RENDER_WAIT_S
         last, same = None, 0
         while True:
@@ -531,9 +652,13 @@ class ReadingSession(BrowserSession):
                 text = await self._page.locator("body").inner_text(timeout=2000)
             except Exception:  # noqa: BLE001 - mid-navigation
                 text = ""
-            same = same + 1 if text == last and text else 0
+            try:
+                pending = int(await self._page.evaluate("() => (window.__tanishiPending || 0)"))
+            except Exception:  # noqa: BLE001 - mid-navigation
+                pending = 1
+            same = same + 1 if (text == last and text and pending == 0) else 0
             last = text
-            if same >= 2 or time.monotonic() >= deadline:
+            if same >= 3 or time.monotonic() >= deadline:
                 return text or ""
             await asyncio.sleep(0.25)
 
